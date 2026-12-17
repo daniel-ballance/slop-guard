@@ -28,7 +28,7 @@ Check:
 slop-guard-ts init --dry-run --github .
 ```
 
-Pass `--react` only if the repository ships React UI code. Verify `slop-guard.toml` uses `[ts]` and only configures role paths (`domain_paths`, `ui_paths`, `hooks_paths`, `bootstrap_paths`) that actually match real files (`empty-role-path` blocks vacuous paths). Replace the `REPLACE_WITH_TRUSTED_40_CHAR_COMMIT_SHA` placeholder in `.github/workflows/slop-guard-ts.yml` with the trusted `slop-guard` commit SHA before merging.
+Pass `--react` only if the repository ships React UI code. Verify `slop-guard.toml` uses `[ts]` and only configures role paths (`domain_paths`, `ui_paths`, `hooks_paths`, `bootstrap_paths`) that actually match real files (`empty-role-path` blocks vacuous paths). Verify `.github/workflows/slop-guard-ts.yml` pins `daniel-ballance/slop-guard/ts` by an immutable 40-char commit SHA before merging.
 
 ## 3. Prove the Differential Ratchet Against the Default Branch
 

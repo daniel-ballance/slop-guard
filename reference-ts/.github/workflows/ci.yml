@@ -25,7 +25,7 @@ jobs:
         with:
           node-version: "26"
       - name: Run isolated slop-guard-ts against immutable base policy
-        uses: owner/slop-guard/ts@REPLACE_WITH_TRUSTED_40_CHAR_COMMIT_SHA
+        uses: daniel-ballance/slop-guard/ts@abc26aaa577d0a17653c937bc291f396dab2623f
         with:
           path: .
           base-ref: ${{ github.event.pull_request.base.sha || github.event.before }}

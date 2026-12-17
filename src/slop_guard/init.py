@@ -9,7 +9,7 @@ from pathlib import Path
 from slop_guard.config import DEFAULT_EXCLUDE_PATHS, detect_source_roots
 
 WORKFLOW_FILENAME = ".github/workflows/slop-guard.yml"
-ACTION_REF = "daniel-ballance/slop-guard@PIN_40_CHAR_COMMIT_SHA"
+ACTION_REF = "daniel-ballance/slop-guard@abc26aaa577d0a17653c937bc291f396dab2623f"
 
 
 @dataclass(frozen=True, slots=True)

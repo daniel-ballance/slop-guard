@@ -67,7 +67,7 @@ Pin both composite actions to an immutable 40-character commit SHA of `daniel-ba
 
 ```yaml
 - name: Python slop-guard
-  uses: daniel-ballance/slop-guard@PIN_40_CHAR_COMMIT_SHA
+  uses: daniel-ballance/slop-guard@abc26aaa577d0a17653c937bc291f396dab2623f # v0.1.0
   with:
     python-version: "3.12"
     base-ref: ${{ github.event.pull_request.base.sha }}
@@ -75,7 +75,7 @@ Pin both composite actions to an immutable 40-character commit SHA of `daniel-ba
     protect-configs: "true"
 
 - name: TypeScript slop-guard
-  uses: daniel-ballance/slop-guard/ts@PIN_40_CHAR_COMMIT_SHA
+  uses: daniel-ballance/slop-guard/ts@abc26aaa577d0a17653c937bc291f396dab2623f # v0.1.0
   with:
     base-ref: ${{ github.event.pull_request.base.sha }}
     policy-ref: ${{ github.event.pull_request.base.sha }}
