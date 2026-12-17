@@ -3,7 +3,7 @@
  */
 
 const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
-const SVELTE_SCRIPT_RE = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+const SVELTE_SCRIPT_RE = /(<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>)([\s\S]*?)<\/script>/gi;
 const TS_LANG_ATTR_RE =
   /\blang\s*=\s*(?:"(?:ts|typescript)"|'(?:ts|typescript)'|(?:ts|typescript)(?=[\s/>]|$))/i;
 
@@ -17,7 +17,7 @@ function maskNonNewlines(segment: string): string {
 export function hasSvelteTypeScript(source: string): boolean {
   const withoutHtmlComments = source.replace(HTML_COMMENT_RE, maskNonNewlines);
   for (const match of withoutHtmlComments.matchAll(SVELTE_SCRIPT_RE)) {
-    if (TS_LANG_ATTR_RE.test(match[1] ?? "")) {
+    if (TS_LANG_ATTR_RE.test(match[2] ?? "")) {
       return true;
     }
   }
@@ -48,16 +48,15 @@ export function extractSvelteTypeScript(source: string): string | null {
   const parts: string[] = [];
 
   for (const match of withoutHtmlComments.matchAll(SVELTE_SCRIPT_RE)) {
-    const fullMatch = match[0];
-    const attrs = match[1] ?? "";
-    const body = match[2] ?? "";
+    const openTag = match[1] ?? "";
+    const attrs = match[2] ?? "";
+    const body = match[3] ?? "";
     const matchIndex = match.index ?? 0;
     if (!TS_LANG_ATTR_RE.test(attrs)) {
       continue;
     }
     foundTsScript = true;
-    const openTagLen = fullMatch.indexOf(">") + 1;
-    const bodyStart = matchIndex + openTagLen;
+    const bodyStart = matchIndex + openTag.length;
     const bodyEnd = bodyStart + body.length;
     parts.push(maskNonNewlines(source.slice(cursor, bodyStart)));
     parts.push(source.slice(bodyStart, bodyEnd));

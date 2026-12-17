@@ -20,7 +20,10 @@ jobs:
         with:
           version: "0.11.17"
       - name: Sync and verify Python slop-guard
+        env:
+          UV_PYTHON: "3.15"
         run: |
+          uv python install 3.15
           uv sync --locked
           uv run --locked ruff check .
           uv run --locked ruff format --check .

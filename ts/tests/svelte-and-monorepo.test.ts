@@ -59,6 +59,17 @@ describe("Svelte <script lang='ts'> support", () => {
 
     expect(hasSvelteTypeScript("<script>let x = 1;</script><p>{x}</p>")).toBe(false);
     expect(extractSvelteTypeScript("<p>markup only</p>")).toBeNull();
+
+    const genericSvelte = [
+      '<script lang="ts" generics="C extends Record<string, unknown>">',
+      "  export const ok = true;",
+      "</script>",
+      "<p>{ok}</p>",
+    ].join("\n");
+    expect(hasSvelteTypeScript(genericSvelte)).toBe(true);
+    const extractedGeneric = extractSvelteTypeScript(genericSvelte);
+    expect(extractedGeneric?.split("\n")[1]).toContain("export const ok = true;");
+    expect(extractedGeneric).not.toContain('">');
   });
 
   it("scans Svelte 5 TS components cleanly and catches comments, any, and casts with exact line numbers", () => {
