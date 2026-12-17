@@ -24,16 +24,23 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         fix="Configure `source_roots` in `slop-guard.toml` or `[tool.slop-guard]`.",
         grandfatherable=False,
     ),
+    "missing-test-tree": RuleDoc(
+        "missing-test-tree",
+        "A trusted Python test root is missing or empty.",
+        "Removing a suite bypasses its static checks.",
+        "Restore the suite or have owners review the root change.",
+        grandfatherable=False,
+    ),
     "empty-src-tree": RuleDoc(
         rule="empty-src-tree",
-        summary="No Python files were discovered under configured source roots.",
+        summary="A source root has no Python files.",
         why="Scanning zero files cannot establish compliance.",
         fix="Verify `source_roots` and `exclude_paths` in policy configuration.",
         grandfatherable=False,
     ),
     "escaping-symlink": RuleDoc(
         rule="escaping-symlink",
-        summary="Symlink detected inside scanned source or test roots.",
+        summary="Symlink detected in source, tests, tool configuration or a lockfile.",
         why="Symlinks can pull untrusted code outside the repository or disguise files.",
         fix="Replace symlinks with real tracked files inside the repository.",
         grandfatherable=False,
@@ -47,9 +54,9 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "no-shadow-tool-config": RuleDoc(
         rule="no-shadow-tool-config",
-        summary="Unallowlisted tool configuration file found outside root configs.",
+        summary="Tool configuration is absent from the trusted allowlist.",
         why="Subdirectory ruff.toml, pytest.ini, or ty.toml files silently disable root rules.",
-        fix="Delete the nested config and consolidate tool settings in allowlisted root files.",
+        fix="Remove it or review the exact project manifest in base allowed_tool_configs.",
         grandfatherable=False,
     ),
     "no-embedded-git-repo": RuleDoc(
@@ -82,9 +89,9 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "no-hash-comments": RuleDoc(
         rule="no-hash-comments",
-        summary="Inline `#` comment detected in source code.",
+        summary="A `#` comment detected in source code.",
         why="Agents use inline comments as permission slips and `# noqa`/`# type: ignore` escapes.",
-        fix="Fix the root cause, use docstrings/types for intent, or quarantine workarounds.",
+        fix="Remove comments even in shims. Express intent with names, types or docstrings.",
     ),
     "no-bare-string-comment": RuleDoc(
         rule="no-bare-string-comment",
@@ -172,7 +179,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "no-dynamic-import": RuleDoc(
         rule="no-dynamic-import",
-        summary="Dynamic import (`importlib` / `__import__`) used outside composition root.",
+        summary="Dynamic import outside configured bootstrap or shim code.",
         why="Dynamic imports silently bypass static layer boundary checkers like Tach.",
         fix="Use static imports or move dynamic plugin loading into configured bootstrap paths.",
     ),
@@ -228,7 +235,8 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         rule="shim-unknown-package",
         summary="Shim references a package not found in `uv.lock`.",
         why="Typos in package names disable automated retirement checks.",
-        fix="Use the exact package name from `uv.lock` or a `review-by: YYYY-MM-DD` deadline.",
+        fix="Restore the package in the project uv.lock. Without a lock use review-by.",
+        grandfatherable=False,
     ),
     "shim-retirement-due": RuleDoc(
         rule="shim-retirement-due",
@@ -251,13 +259,13 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "no-unapproved-test-skip": RuleDoc(
         rule="no-unapproved-test-skip",
-        summary="Unapproved `skip`, `xfail`, or `importorskip` found in tests.",
+        summary="Unapproved pytest or unittest skip or expected failure found in tests.",
         why="Agents can silence failing tests by skipping them instead of fixing the bug.",
         fix="Fix the underlying failure or record a dated waiver in `waivers.toml`.",
     ),
     "no-test-collection-tampering": RuleDoc(
         rule="no-test-collection-tampering",
-        summary="`collect_ignore` or `pytest_collection_modifyitems` detected in tests.",
+        summary="Pytest collection controls detected in tests.",
         why="Collection hooks can silently drop failing tests from CI runs.",
         fix="Remove collection-dropping hooks and run the full test suite.",
     ),
@@ -265,7 +273,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         rule="no-source-scraping-tests",
         summary="Behavioral test reads or inspects production source text.",
         why="Source-scraping tests assert syntax rather than runtime behavior.",
-        fix="Assert observable behavior through public APIs instead.",
+        fix="Run the script or call public APIs and check outputs or fixture data.",
     ),
     "waiver-expired": RuleDoc(
         rule="waiver-expired",
@@ -310,3 +318,30 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         grandfatherable=False,
     ),
 }
+
+for _rule, _summary, _fix in (
+    (
+        "mutmut-zero-mutants",
+        "No mutants were reported.",
+        "Check source_paths and run mutmut results --all true.",
+    ),
+    ("mutmut-no-tests", "Untested mutants.", "Cover untested code and rerun mutmut."),
+    ("mutmut-timeout", "Mutants timed out.", "Investigate hangs before rerunning."),
+    (
+        "mutmut-other",
+        "Unknown, duplicate or incomplete mutation results.",
+        "Rerun mutmut and use unedited results --all true output.",
+    ),
+    (
+        "mutmut-score-below-threshold",
+        "Killed fraction below --mutmut-min-score.",
+        "Add assertions for surviving mutants and review equivalent mutants.",
+    ),
+):
+    RULE_CATALOG[_rule] = RuleDoc(
+        _rule,
+        _summary,
+        "The score must account for every mutant exactly once.",
+        _fix,
+        grandfatherable=False,
+    )

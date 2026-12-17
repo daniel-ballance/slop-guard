@@ -60,14 +60,10 @@ class _WalkState:
 
 def _walk_python_files(rel_dir: str, state: _WalkState) -> None:
     abs_dir = state.root / rel_dir
-    try:
-        entries = sorted(os.scandir(abs_dir), key=lambda e: e.name)
-    except OSError:
-        return
+    with os.scandir(abs_dir) as stream:
+        entries = sorted(stream, key=lambda e: e.name)
     for entry in entries:
         child_rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
-        if is_path_excluded(child_rel, state.config.exclude_paths):
-            continue
         if entry.is_symlink():
             state.symlink_findings.append(
                 _symlink_finding(
@@ -75,6 +71,8 @@ def _walk_python_files(rel_dir: str, state: _WalkState) -> None:
                     f"Symlink {child_rel!r} is banned inside scanned source/test roots.",
                 )
             )
+            continue
+        if is_path_excluded(child_rel, state.config.exclude_paths):
             continue
         if entry.is_dir(follow_symlinks=False):
             _walk_python_files(child_rel, state)
@@ -128,21 +126,18 @@ def _collect_source_files(root: Path, config: SlopGuardConfig) -> tuple[list[Fin
                 )
             )
             continue
+        before = len(files)
         _walk_python_files(rel_root, walk_state)
-
-    if any(f.rule == "missing-src-tree" for f in root_findings):
-        return root_findings, []
-    if not files and not root_findings:
-        return [
-            Finding(
-                rule="empty-src-tree",
-                path=config.source_roots[0],
-                line=1,
-                fingerprint="empty-src",
-                blocking=True,
-                message="Configured source roots contain zero Python files.",
+        if len(files) == before:
+            root_findings.append(
+                Finding(
+                    rule="empty-src-tree",
+                    path=rel_root,
+                    line=1,
+                    blocking=True,
+                    message=f"Source root {rel_root!r} contains zero Python files.",
+                )
             )
-        ], []
     return root_findings, sorted(set(files))
 
 
@@ -169,16 +164,16 @@ def _scan_one_source_file(
             )
         )
         tree = None
-    findings.extend(check_comments(rel, text, tree))
     if tree is None:
         return findings
+    findings.extend(check_comments(rel, text, tree))
     aliases = build_aliases(tree)
     findings.extend(check_escapes_and_monkey_patches(rel, tree, aliases, config))
+    findings.extend(check_shim_policy(rel, tree, config, has_lock=has_lock, locked_versions=locked))
     if not rel.endswith(".py"):
         return findings
     findings.extend(check_bare_strings(rel, tree))
     findings.extend(check_size_and_structure(rel, text, tree, config))
-    findings.extend(check_shim_policy(rel, tree, config, has_lock=has_lock, locked_versions=locked))
     findings.extend(check_imports_and_laziness(rel, tree, config))
     return findings
 
@@ -203,9 +198,19 @@ def _scan_tests(root: Path, config: SlopGuardConfig) -> list[Finding]:
             )
             continue
         tests_dir = root / rel_root
-        if not tests_dir.is_dir():
-            continue
-        _walk_python_files(rel_root, walk_state)
+        before = len(test_files)
+        if tests_dir.is_dir():
+            _walk_python_files(rel_root, walk_state)
+        if rel_root in config.existing_test_roots and len(test_files) == before:
+            findings.append(
+                Finding(
+                    rule="missing-test-tree",
+                    path=rel_root,
+                    line=1,
+                    blocking=True,
+                    message="Restore these Python tests or review the root removal in policy.",
+                )
+            )
 
     for path in sorted(set(test_files)):
         rel = path.relative_to(root).as_posix()
@@ -228,32 +233,47 @@ def _scan_tests(root: Path, config: SlopGuardConfig) -> list[Finding]:
     return findings
 
 
+def _select_lock(root: Path, rel: str, config: SlopGuardConfig) -> Path | None:
+    for parent in Path(rel).parents:
+        lock = parent / "uv.lock"
+        if config.lock_paths is None:
+            if (root / lock).is_file():
+                return root / lock
+        elif lock.as_posix() in config.lock_paths:
+            return root / lock
+    return None
+
+
 def scan_repository(root: Path, config: SlopGuardConfig | None = None) -> list[Finding]:
     """Run all configured checks across source roots and test roots."""
     resolved = load_config(root) if config is None else config
     disabled = set(resolved.disabled_rules)
 
     findings = check_shadow_configs(root, resolved)
-    findings.extend(check_tracked_gitignored_files(root, resolved))
+    findings.extend(check_tracked_gitignored_files(root))
     root_findings, src_files = _collect_source_files(root, resolved)
     findings.extend(root_findings)
-    if not src_files:
-        return [f for f in findings if f.rule not in disabled]
 
-    has_lock, locked = load_locked_versions(root / "uv.lock")
+    locks: dict[Path, tuple[bool, dict[str, list[Version]]]] = {}
     py_texts: dict[str, str] = {}
     shim_count = 0
 
     for path in src_files:
         rel = path.relative_to(root).as_posix()
         text = path.read_text(encoding="utf-8")
+        in_shim = path_matches_prefix(rel, resolved.shim_paths)
+        has_lock, locked = False, {}
+        if in_shim and (lock := _select_lock(root, rel, resolved)) is not None:
+            if lock not in locks:
+                locks[lock] = load_locked_versions(lock)
+            has_lock, locked = locks[lock]
         findings.extend(
             _scan_one_source_file(rel, text, resolved, has_lock=has_lock, locked=locked)
         )
         if path.suffix == ".py":
             py_texts[rel] = text
-            if path_matches_prefix(rel, resolved.shim_paths) and path.name != "__init__.py":
-                shim_count += 1
+        if in_shim and path.stem != "__init__":
+            shim_count += 1
 
     if shim_count > resolved.max_shim_files:
         findings.append(
@@ -271,4 +291,4 @@ def scan_repository(root: Path, config: SlopGuardConfig | None = None) -> list[F
 
     findings.extend(check_duplication(py_texts, resolved))
     findings.extend(_scan_tests(root, resolved))
-    return [f for f in findings if f.rule not in disabled]
+    return [f for f in findings if f.blocking or f.rule not in disabled]

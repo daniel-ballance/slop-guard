@@ -36,6 +36,8 @@ class DoctorReport:
     source_roots: tuple[str, ...]
     test_roots: tuple[str, ...]
     optional_roles: dict[str, tuple[str, ...]]
+    nested_projects: tuple[str, ...]
+    warnings: tuple[str, ...]
     waiver_count: int
     available_tools: dict[str, str | None]
 
@@ -48,6 +50,8 @@ class DoctorReport:
             "source_roots": list(self.source_roots),
             "test_roots": list(self.test_roots),
             "optional_roles": {k: list(v) for k, v in self.optional_roles.items()},
+            "nested_projects": list(self.nested_projects),
+            "warnings": list(self.warnings),
             "waiver_count": self.waiver_count,
             "available_tools": self.available_tools,
         }
@@ -57,7 +61,21 @@ def run_doctor(root: Path, config: SlopGuardConfig | None = None) -> DoctorRepor
     """Inspect active interpreter, git status, resolved config roles, and local tools."""
     resolved = load_config(root) if config is None else config
     tools = {name: shutil.which(name) for name in TOOL_CANDIDATES}
+    warnings = [
+        f"Missing configured root: {p}"
+        for p in (*resolved.source_roots, *resolved.test_roots)
+        if not (root / p).is_dir()
+    ]
+    warnings.extend(
+        f"Review {p}/pyproject.toml before adding it to allowed_tool_configs."
+        for p in resolved.nested_projects
+        if f"{p}/pyproject.toml" not in resolved.allowed_tool_configs
+    )
+    if not resolved.source_roots:
+        warnings.append("No source roots detected. Set source_roots explicitly.")
     return DoctorReport(
+        nested_projects=resolved.nested_projects,
+        warnings=tuple(warnings),
         python_version=platform.python_version(),
         repo_root=str(root.resolve()),
         is_git_repo=is_git_repo(root),

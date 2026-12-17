@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 
+from slop_guard.checks.source_reads import SourceReads
 from slop_guard.config import SlopGuardConfig
 from slop_guard.findings import Finding
 from slop_guard.syntax import build_aliases, build_symbol_map, dotted_name
@@ -17,48 +18,20 @@ SKIP_TARGETS = frozenset(
         "pytest.skip",
         "pytest.skip.Exception",
         "pytest.xfail",
-    }
-)
-SCRAPE_CALLS = frozenset(
-    {
-        "inspect.getfile",
-        "inspect.getsource",
-        "inspect.getsourcefile",
-        "inspect.getsourcelines",
+        "unittest.skip",
+        "unittest.skipIf",
+        "unittest.skipUnless",
+        "unittest.expectedFailure",
+        "unittest.SkipTest",
+        "self.skipTest",
     }
 )
 COLLECTION_TAMPER_NAMES = frozenset({"collect_ignore", "collect_ignore_glob"})
 
 
-def _is_open_dunder_file(node: ast.Call, aliases: dict[str, str]) -> bool:
-    if dotted_name(node.func, aliases) not in {"open", "builtins.open"} or not node.args:
-        return False
-    return any(
-        (isinstance(sub, ast.Attribute) and sub.attr == "__file__")
-        or (isinstance(sub, ast.Name) and sub.id == "__file__")
-        for sub in ast.walk(node.args[0])
-    )
-
-
-def _is_source_read_attr(node: ast.Attribute, text: str) -> bool:
-    if node.attr not in {"read_text", "read_bytes"}:
-        return False
-    receiver = ast.unparse(node.value)
-    if "tmp_path" in receiver:
-        return False
-    return (
-        "src" in receiver
-        or "__file__" in receiver
-        or "src/" in text
-        or '"src"' in text
-        or "'src'" in text
-        or "__file__" in text
-    )
-
-
 def _check_skip_or_scrape(
     rel: str,
-    text: str,
+    reads: SourceReads,
     node: ast.AST,
     aliases: dict[str, str],
     sym: str,
@@ -77,31 +50,17 @@ def _check_skip_or_scrape(
                     message=f"{dotted} is blocked by default to prevent silent test weakening.",
                 )
             )
-    if isinstance(node, ast.Attribute) and _is_source_read_attr(node, text):
+    if isinstance(node, ast.expr) and (source_tool := reads.detect(node, aliases)):
         findings.append(
             Finding(
                 rule="no-source-scraping-tests",
                 path=rel,
                 line=node.lineno,
                 symbol=sym,
-                fingerprint=node.attr,
-                message="Behavioral tests must not read production source files.",
+                fingerprint=ast.unparse(node),
+                message=f"Tests must verify behavior, not scrape source via {source_tool}.",
             )
         )
-    if isinstance(node, ast.Call):
-        called = dotted_name(node.func, aliases)
-        if called in SCRAPE_CALLS or _is_open_dunder_file(node, aliases):
-            source_tool = called or "open"
-            findings.append(
-                Finding(
-                    rule="no-source-scraping-tests",
-                    path=rel,
-                    line=node.lineno,
-                    symbol=sym,
-                    fingerprint=source_tool,
-                    message=f"Tests must verify behavior, not scrape source via {source_tool}.",
-                )
-            )
     return findings
 
 
@@ -138,18 +97,22 @@ def _check_cross_test_import(rel: str, node: ast.AST, sym: str) -> list[Finding]
 
 
 def _check_collection_tamper(rel: str, node: ast.AST, sym: str) -> list[Finding]:
-    if isinstance(node, ast.FunctionDef) and node.name == "pytest_collection_modifyitems":
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in {
+        "pytest_collection_modifyitems",
+        "pytest_ignore_collect",
+    }:
         return [
             Finding(
                 rule="no-test-collection-tampering",
                 path=rel,
                 line=node.lineno,
                 symbol=sym,
-                fingerprint="pytest_collection_modifyitems",
+                fingerprint=node.name,
                 message="Tampering with pytest test collection is forbidden.",
             )
         ]
-    if isinstance(node, ast.Assign):
+    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         return [
             Finding(
                 rule="no-test-collection-tampering",
@@ -159,7 +122,7 @@ def _check_collection_tamper(rel: str, node: ast.AST, sym: str) -> list[Finding]
                 fingerprint=target.id,
                 message=f"Setting {target.id!r} to drop tests is forbidden.",
             )
-            for target in node.targets
+            for target in targets
             if isinstance(target, ast.Name) and target.id in COLLECTION_TAMPER_NAMES
         ]
     return []
@@ -189,9 +152,11 @@ def check_test_file(
 
     aliases = build_aliases(tree)
     sym_map = build_symbol_map(tree)
+    reads = SourceReads(config.source_roots, sym_map)
+    reads.collect(tree)
     for node in ast.walk(tree):
         sym = sym_map.get(id(node), "")
         findings.extend(_check_cross_test_import(rel, node, sym))
         findings.extend(_check_collection_tamper(rel, node, sym))
-        findings.extend(_check_skip_or_scrape(rel, text, node, aliases, sym))
+        findings.extend(_check_skip_or_scrape(rel, reads, node, aliases, sym))
     return findings

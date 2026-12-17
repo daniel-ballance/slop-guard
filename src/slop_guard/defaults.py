@@ -52,6 +52,7 @@ DEFAULT_PROTECTED_PATHS: tuple[str, ...] = (
     ".pre-commit-config.yaml",
     "pyproject.toml",
     "scripts/check.py",
+    "scripts/check.sh",
     "sgconfig.yml",
     "slop-guard.toml",
     "tach.toml",

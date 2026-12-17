@@ -25,9 +25,8 @@ def check_comments(rel: str, text: str, tree: ast.Module | None) -> list[Finding
                     symbol=sym,
                     fingerprint=short_hash(tok.string.strip()),
                     message=(
-                        f"Inline '#' comment {tok.string!r} is banned in source files. "
-                        "Fix the root cause, use docstrings/types for public intent, or "
-                        "quarantine upstream workarounds in configured shim paths."
+                        f"Hash comment {tok.string!r} is banned in source files. "
+                        "Use names, types or docstrings even in shims."
                     ),
                 )
             )

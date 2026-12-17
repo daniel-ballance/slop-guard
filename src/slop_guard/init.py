@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import tomllib
+import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from slop_guard.config import DEFAULT_EXCLUDE_PATHS, detect_source_roots
+from slop_guard.config import SlopGuardConfig, load_config
 
 WORKFLOW_FILENAME = ".github/workflows/slop-guard.yml"
 ACTION_REF = "daniel-ballance/slop-guard@abc26aaa577d0a17653c937bc291f396dab2623f"
@@ -51,23 +52,27 @@ def _detect_roles(
 
 
 def _toml_list(items: list[str] | tuple[str, ...]) -> str:
-    quoted = ", ".join(f'"{item}"' for item in items)
-    return f"[{quoted}]"
+    return json.dumps(items, ensure_ascii=False)
 
 
-def _render_pyproject_section(
-    source_roots: tuple[str, ...],
-    test_roots: tuple[str, ...],
-    domain_paths: list[str],
-    shim_paths: list[str],
-    bootstrap_paths: list[str],
-) -> str:
+def _render_section(root: Path, config: SlopGuardConfig, *, shared: bool) -> str:
+    sources = config.source_roots or ("src",)
+    domain_paths, shim_paths, bootstrap_paths = _detect_roles(root, sources)
     lines = [
         "",
-        "[tool.slop-guard]",
-        f"source_roots = {_toml_list(source_roots)}",
-        f"test_roots = {_toml_list(test_roots)}",
+        "[python]" if shared else "[tool.slop-guard]",
+        f"source_roots = {_toml_list(sources)}",
     ]
+    if config.test_roots:
+        lines.append(f"test_roots = {_toml_list(config.test_roots)}")
+    projects = [
+        f"{m}/pyproject.toml"
+        for m in config.nested_projects
+        if f"{m}/src" in sources and f"{m}/pyproject.toml" not in config.allowed_tool_configs
+    ]
+    if projects:
+        allowed = (*config.allowed_tool_configs, *projects)
+        lines.append(f"allowed_tool_configs = {_toml_list(allowed)}")
     if domain_paths:
         lines.append(f"domain_paths = {_toml_list(domain_paths)}")
     if shim_paths:
@@ -86,9 +91,25 @@ def _render_pyproject_section(
     return "\n".join(lines)
 
 
+def _workflow_python(root: Path, projects: tuple[str, ...]) -> str:
+    minors = [12]
+    for project in (".", *projects):
+        path = root / project / ".python-version"
+        if path.is_symlink() or not path.is_file():
+            continue
+        hint = path.read_text(encoding="utf-8").strip()
+        if match := re.fullmatch(r"3\.(\d{1,2})(?:\.\d+)?(?:\+gil)?", hint):
+            minors.append(int(match[1]))
+    return f"3.{max(minors)}"
+
+
 def _render_github_workflow(python_version: str) -> str:
+    if not re.fullmatch(r"3\.\d+(?:\.\d+)?", python_version):
+        msg = "Expected a numeric Python version such as 3.12"
+        raise ValueError(msg)
     ref_expr = (
-        "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}"
+        "${{ github.event.pull_request.base.sha || "
+        "(!github.event.created && github.event.before) || '' }}"
     )
     protect_expr = "${{ github.event_name == 'pull_request' && 'true' || 'false' }}"
     return (
@@ -123,9 +144,11 @@ def _render_github_workflow(python_version: str) -> str:
 def _render_codeowners_snippet() -> str:
     return (
         "# slop-guard protected rubric paths (replace @maintainers with real handles)\n"
-        "/pyproject.toml @maintainers\n"
+        "pyproject.toml @maintainers\n"
         "/slop-guard.toml @maintainers\n"
-        "/uv.lock @maintainers\n"
+        "scripts/check.sh @maintainers\n"
+        "uv.lock @maintainers\n"
+        ".python-version @maintainers\n"
         "/waivers.toml @maintainers\n"
         "/tach.toml @maintainers\n"
         "/.github/ @maintainers\n"
@@ -137,45 +160,25 @@ def plan_init(
     root: Path,
     *,
     include_github: bool = False,
-    python_version: str = "3.12",
+    python_version: str | None = None,
 ) -> list[PlannedAction]:
     """Compute idempotent init actions without modifying existing user configuration."""
-    pyproject_path = root / "pyproject.toml"
-    parsed_pyproject: dict[str, object] = (
-        tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-        if pyproject_path.is_file()
-        else {}
-    )
-    sg_path = root / "slop-guard.toml"
-    parsed_sg: dict[str, object] = (
-        tomllib.loads(sg_path.read_text(encoding="utf-8")) if sg_path.is_file() else {}
-    )
-    source_roots = detect_source_roots(
-        root, DEFAULT_EXCLUDE_PATHS, parsed_pyproject=parsed_pyproject
-    ) or ("src",)
-    test_roots: tuple[str, ...] = ("tests",) if (root / "tests").is_dir() else ()
-    domain_paths, shim_paths, bootstrap_paths = _detect_roles(root, source_roots)
-
+    config = load_config(root)
     actions: list[PlannedAction] = []
-    tool = parsed_pyproject.get("tool", {})
-    has_section = (isinstance(tool, dict) and "slop-guard" in tool) or isinstance(
-        parsed_sg.get("python"), dict
-    )
-    if not has_section:
-        section = _render_pyproject_section(
-            source_roots,
-            test_roots,
-            domain_paths,
-            shim_paths,
-            bootstrap_paths,
-        )
-        if pyproject_path.is_file():
-            actions.append(PlannedAction("pyproject.toml", "append", section))
-        else:
-            header = f'[project]\nname = "{root.name}"\nversion = "0.1.0"\n'
-            actions.append(PlannedAction("pyproject.toml", "create", header + section))
-
+    if config.policy_path is None:
+        shared = (root / "slop-guard.toml").is_file() or not (root / "pyproject.toml").is_file()
+        filename = "slop-guard.toml" if shared else "pyproject.toml"
+        kind = "append" if (root / filename).is_file() else "create"
+        section = _render_section(root, config, shared=shared)
+        actions.append(PlannedAction(filename, kind, section))
+    if include_github:
+        for path in (".github", ".github/workflows", WORKFLOW_FILENAME, ".github/CODEOWNERS"):
+            if (root / path).is_symlink():
+                msg = f"Refusing to initialize through symlink {path!r}"
+                raise ValueError(msg)
     if include_github and not (root / WORKFLOW_FILENAME).exists():
+        if python_version is None:
+            python_version = _workflow_python(root, config.nested_projects)
         actions.append(
             PlannedAction(WORKFLOW_FILENAME, "create", _render_github_workflow(python_version))
         )
@@ -191,7 +194,7 @@ def apply_init(
     *,
     include_github: bool = False,
     dry_run: bool = False,
-    python_version: str = "3.12",
+    python_version: str | None = None,
 ) -> list[PlannedAction]:
     """Plan and optionally write idempotent initialization changes."""
     actions = plan_init(
@@ -205,10 +208,7 @@ def apply_init(
     for action in actions:
         target = root / action.rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
-        if action.kind == "append" and target.is_file():
-            existing = target.read_text(encoding="utf-8")
-            sep = "" if existing.endswith("\n") else "\n"
-            target.write_text(existing + sep + action.content, encoding="utf-8")
-        else:
-            target.write_text(action.content, encoding="utf-8")
+        mode = "a" if action.kind == "append" else "x"
+        with target.open(mode, encoding="utf-8") as stream:
+            stream.write(action.content)
     return actions

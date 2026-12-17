@@ -104,7 +104,15 @@ def _tally_direct_testcases(
         counts.tests += 1
         tc_name = child.attrib.get("name", "").strip()
         tc_class = child.attrib.get("classname", "").strip()
-        if tc_name:
+        if not tc_name:
+            findings.append(
+                _junit_finding(
+                    "junit-inconsistent-counts",
+                    xml_name,
+                    "Every JUnit testcase needs a nonempty name.",
+                )
+            )
+        else:
             identity = f"{tc_class}::{tc_name}"
             if identity in seen_ids:
                 findings.append(
@@ -132,7 +140,7 @@ def _parse_header_attr(
     if raw is None:
         return None
     stripped = raw.strip()
-    if stripped.isdigit():
+    if stripped.isascii() and stripped.isdigit():
         return int(stripped)
     findings.append(
         _junit_finding(
@@ -180,7 +188,9 @@ def _evaluate_suite(
     totals = _tally_direct_testcases(elem, xml_name, findings)
     for child in elem:
         local = _local_tag(child.tag)
-        if local in ERROR_TAGS:
+        if local == "skipped":
+            totals.skipped += 1
+        elif local in ERROR_TAGS:
             totals.errors += 1
         elif local in FAILURE_TAGS:
             totals.failures += 1

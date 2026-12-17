@@ -111,6 +111,8 @@ def _index_base_findings(
     base_metrics: dict[tuple[str, str, str, str], list[_BaseMetricSlot]] = {}
     base_counts: Counter[tuple[str, str, str, str]] = Counter()
     for item in base_findings:
+        if item.blocking:
+            continue
         mapped_path = rename_map.get(item.path, item.path)
         key = item.ratchet_key(mapped_path)
         if item.metric_value is not None:
@@ -156,7 +158,8 @@ def diff_findings(
     opts = RatchetOptions() if options is None else options
     filtered_head, waived_count = apply_waivers(head_findings, opts.waivers, today=opts.today)
     renames = {} if opts.rename_map is None else opts.rename_map
-    base_metrics, base_counts = _index_base_findings(base_findings, renames)
+    filtered_base, _ = apply_waivers(base_findings, opts.waivers, today=opts.today)
+    base_metrics, base_counts = _index_base_findings(filtered_base, renames)
     remaining_counts = Counter(base_counts)
 
     violations: list[Finding] = []

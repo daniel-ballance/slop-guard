@@ -22,7 +22,7 @@ from slop_guard.ratchet import evaluate_check
 __version__ = "0.1.0"
 
 
-def _check_required_version(required: str | None) -> Finding | None:
+def _check_required_version(required: str | None, policy_path: str | None) -> Finding | None:
     if required is None:
         return None
     spec = (
@@ -33,7 +33,7 @@ def _check_required_version(required: str | None) -> Finding | None:
     if Version(__version__) not in spec:
         return Finding(
             rule="engine-version-mismatch",
-            path="pyproject.toml",
+            path=policy_path or "pyproject.toml",
             line=1,
             blocking=True,
             message=(
@@ -44,7 +44,24 @@ def _check_required_version(required: str | None) -> Finding | None:
 
 
 def _validate_check_bounds(args: argparse.Namespace) -> None:
-    if args.min_tests < 1:
+    reports = args.junit
+    if args.min_tests is not None and len(args.min_tests) != len(reports):
+        msg = "Supply one --min-tests per --junit report, or omit all floors"
+        raise ValueError(msg)
+    if args.mutmut_min_score is not None and args.mutmut_results is None:
+        msg = "--mutmut-min-score requires --mutmut-results"
+        raise ValueError(msg)
+    if args.min_tests is None:
+        args.min_tests = [1] * len(reports)
+    if len({Path(path).resolve() for path in reports}) != len(reports):
+        msg = "Repeated --junit reports must use distinct files"
+        raise ValueError(msg)
+    if len(args.mutmut_results or []) > 1 or len(args.mutmut_min_score or []) > 1:
+        msg = "Specify only one mutmut report and threshold per check"
+        raise ValueError(msg)
+    args.mutmut_min_score = (args.mutmut_min_score or [0.80])[0]
+    args.mutmut_results = (args.mutmut_results or [None])[0]
+    if any(n < 1 for n in args.min_tests):
         msg = f"--min-tests must be >= 1, got {args.min_tests}"
         raise ValueError(msg)
     score = args.mutmut_min_score
@@ -58,30 +75,41 @@ def _run_optional_gates(
     extra_findings: list[Finding],
 ) -> dict[str, object]:
     gate_payload: dict[str, object] = {}
-    if args.junit is not None:
-        junit_summary, junit_findings = evaluate_junit_xml(
-            Path(args.junit),
-            min_tests=args.min_tests,
-        )
-        gate_payload["junit"] = junit_summary.to_dict()
-        extra_findings.extend(junit_findings)
+    summaries = {}
+    for path, floor in zip(args.junit, args.min_tests, strict=True):
+        summary, findings = evaluate_junit_xml(Path(path), min_tests=floor)
+        summaries[path] = summary.to_dict()
+        extra_findings.extend(findings)
+    if len(summaries) == 1:
+        gate_payload["junit"] = next(iter(summaries.values()))
+    elif summaries:
+        gate_payload["junit_reports"] = summaries
 
     if args.mutmut_results is not None:
         raw_mutmut = Path(args.mutmut_results).read_text(encoding="utf-8")
         mutmut_summary, mutmut_findings = evaluate_mutmut_output(
             raw_mutmut,
             min_score=args.mutmut_min_score,
+            report_name=args.mutmut_results,
         )
         gate_payload["mutmut"] = mutmut_summary.to_dict()
         extra_findings.extend(mutmut_findings)
     return gate_payload
 
 
+def _root(path: str) -> Path:
+    root = Path(path)
+    if not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
+        msg = f"Expected a directory without a symlink: {path!r}"
+        raise ValueError(msg)
+    return root.resolve()
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     _validate_check_bounds(args)
-    root = Path(args.path).resolve()
-    config = load_config(root, policy_ref=args.policy_ref)
-    version_err = _check_required_version(config.required_version)
+    root = _root(args.path)
+    config = load_config(root, policy_ref=args.base if args.policy_ref is None else args.policy_ref)
+    version_err = _check_required_version(config.required_version, config.policy_path)
     extra_findings: list[Finding] = [] if version_err is None else [version_err]
 
     if args.protect_configs and not (args.base and args.base.strip()):
@@ -104,6 +132,15 @@ def _cmd_check(args: argparse.Namespace) -> int:
     if gate_payload:
         payload["gates"] = gate_payload
 
+    if config.policy_sha is not None and config.policy_path is None:
+        guidance = (
+            "No Python policy at the trusted ref. Using defaults and ignoring head policy. "
+            "For adoption, review a policy-only commit separately and use its trusted SHA "
+            "with --policy-ref. Only owners should authorize --allow-config-changes."
+        )
+        payload["warnings"] = [guidance]
+        if not args.as_json:
+            print(guidance, file=sys.stderr)
     if args.as_json:
         print(json.dumps(payload, indent=2))
     elif all_violations:
@@ -122,7 +159,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
-    root = Path(args.path).resolve()
+    root = _root(args.path)
     actions = apply_init(
         root,
         include_github=args.github,
@@ -166,8 +203,8 @@ def _cmd_explain(args: argparse.Namespace) -> int:
 
     doc = RULE_CATALOG.get(args.rule)
     if doc is None:
-        print(f"Unknown rule: {args.rule!r}. Run `slop-guard explain` to list rules.")
-        return 2
+        msg = f"Unknown rule: {args.rule!r}. Run `slop-guard explain` to list rules."
+        raise ValueError(msg)
     if args.as_json:
         print(
             json.dumps(
@@ -190,7 +227,7 @@ def _cmd_explain(args: argparse.Namespace) -> int:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    report = run_doctor(Path(args.path).resolve())
+    report = run_doctor(_root(args.path))
     if args.as_json:
         print(json.dumps(report.to_dict(), indent=2))
         return 0
@@ -198,12 +235,36 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     print(f"repo:         {report.repo_root} (git={report.is_git_repo})")
     print(f"source_roots: {', '.join(report.source_roots) or '<none>'}")
     print(f"test_roots:   {', '.join(report.test_roots) or '<none>'}")
+    print(f"projects:     {', '.join(report.nested_projects) or '<none>'}")
+    for warning in report.warnings:
+        print(f"warning: {warning}")
     for role, paths in report.optional_roles.items():
         print(f"{role:<13} {', '.join(paths) or '<disabled>'}")
     print(f"waivers:      {report.waiver_count}")
     present = [name for name, loc in sorted(report.available_tools.items()) if loc is not None]
     print(f"tools found:  {', '.join(present)}")
     return 0
+
+
+def _gate_arguments(p_check: argparse.ArgumentParser) -> None:
+    p_check.add_argument(
+        "--junit",
+        action="append",
+        default=[],
+        help="JUnit XML path to gate. Repeat for independent suites.",
+    )
+    p_check.add_argument(
+        "--min-tests",
+        type=int,
+        action="append",
+        help="Repeat once per --junit, in order. Defaults to one per report.",
+    )
+    p_check.add_argument(
+        "--mutmut-results",
+        action="append",
+        help="Optional file containing `mutmut results --all true` output.",
+    )
+    p_check.add_argument("--mutmut-min-score", type=float, action="append")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -213,7 +274,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_check = sub.add_parser("check", help="Run structural, shim, and anti-gaming checks.")
     p_check.add_argument("path", nargs="?", default=".")
-    p_check.add_argument("--base", default=None, help="Git ref for differential ratchet.")
+    p_check.add_argument(
+        "--base", default=None, help="Git ref for differential ratchet and default policy source."
+    )
     p_check.add_argument(
         "--policy-ref",
         default=None,
@@ -229,21 +292,17 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow modifications to protected paths during a human-reviewed config PR.",
     )
-    p_check.add_argument("--junit", default=None, help="Optional JUnit XML path to gate.")
-    p_check.add_argument("--min-tests", type=int, default=1)
-    p_check.add_argument(
-        "--mutmut-results",
-        default=None,
-        help="Optional file containing `mutmut results --all true` output.",
-    )
-    p_check.add_argument("--mutmut-min-score", type=float, default=0.80)
+    _gate_arguments(p_check)
     p_check.add_argument("--json", action="store_true", dest="as_json")
 
     p_init = sub.add_parser("init", help="Idempotently configure a repository for slop-guard.")
     p_init.add_argument("path", nargs="?", default=".")
     p_init.add_argument("--dry-run", action="store_true")
     p_init.add_argument("--github", action="store_true")
-    p_init.add_argument("--python-version", default="3.12")
+    p_init.add_argument(
+        "--python-version",
+        help="Override Python inferred from .python-version files for the workflow.",
+    )
     p_init.add_argument("--json", action="store_true", dest="as_json")
 
     p_explain = sub.add_parser("explain", help="Explain a rule or list all rules.")
@@ -268,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "explain":
             return _cmd_explain(args)
         return _cmd_doctor(args)
-    except (GitTrustError, ValueError, TypeError) as exc:
+    except (GitTrustError, ValueError, TypeError, OSError, RecursionError) as exc:
         if getattr(args, "as_json", False):
             print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
         else:

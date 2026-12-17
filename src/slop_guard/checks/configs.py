@@ -15,6 +15,8 @@ TOOL_CONFIG_FILENAMES = frozenset(
         ".mypy.ini",
         ".pre-commit-config.yaml",
         ".pytest.ini",
+        ".pytest.toml",
+        "pytest.toml",
         ".ruff.toml",
         ".ruffignore",
         ".rumdl.toml",
@@ -70,32 +72,40 @@ def _walk_configs_in_dir(
     findings: list[Finding],
 ) -> None:
     abs_dir = root if not rel_dir else root / rel_dir
-    if rel_dir and _is_embedded_git_dir(abs_dir):
+    if rel_dir and (
+        _is_embedded_git_dir(abs_dir)
+        or (abs_dir / ".git").exists()
+        or (abs_dir / ".git").is_symlink()
+    ):
         findings.append(
             Finding(
                 rule="no-embedded-git-repo",
                 path=rel_dir,
                 line=1,
-                fingerprint=rel_dir,
                 blocking=True,
-                message=(
-                    f"Embedded git repository detected at {rel_dir!r}. "
-                    "Remove nested git metadata from the workspace."
-                ),
+                message=f"Remove embedded git metadata from {rel_dir!r}.",
             )
         )
         return
 
-    try:
-        entries = sorted(os.scandir(abs_dir), key=lambda e: e.name)
-    except OSError:
-        return
+    with os.scandir(abs_dir) as stream:
+        entries = sorted(stream, key=lambda e: e.name)
 
     for entry in entries:
         child_rel = entry.name if not rel_dir else f"{rel_dir}/{entry.name}"
         if is_path_excluded(child_rel, config.exclude_paths):
             continue
         is_link = entry.is_symlink()
+        if is_link and entry.name in TOOL_CONFIG_FILENAMES | {"uv.lock", ".python-version"}:
+            findings.append(
+                Finding(
+                    rule="escaping-symlink",
+                    path=child_rel,
+                    line=1,
+                    blocking=True,
+                    message=f"Replace linked policy or lockfile {child_rel!r} with a regular file.",
+                )
+            )
         if not is_link and entry.is_dir(follow_symlinks=False):
             _walk_configs_in_dir(root, child_rel, config, allowed, findings)
             continue
@@ -109,8 +119,8 @@ def _walk_configs_in_dir(
                     fingerprint=child_rel,
                     blocking=True,
                     message=(
-                        f"Shadow tool configuration {child_rel!r} is banned. Consolidate "
-                        "settings inside allowlisted root configs."
+                        f"Unapproved tool configuration {child_rel!r}. Remove it or have owners "
+                        "review this exact path in allowed_tool_configs on the trusted base."
                     ),
                 )
             )
@@ -124,27 +134,30 @@ def check_shadow_configs(root: Path, config: SlopGuardConfig) -> list[Finding]:
     return findings
 
 
-def check_tracked_gitignored_files(root: Path, config: SlopGuardConfig) -> list[Finding]:
+def check_tracked_gitignored_files(root: Path) -> list[Finding]:
     """Flag git-tracked files matched by .gitignore that linters may silently skip."""
-    findings: list[Finding] = []
-    for raw_path in list_tracked_gitignored_files(root):
-        rel = raw_path.strip().replace("\\", "/").strip("/")
-        if not rel or is_path_excluded(rel, config.exclude_paths):
-            continue
-        findings.append(
-            Finding(
-                rule="tracked-gitignored-file",
-                path=rel,
-                line=1,
-                fingerprint=rel,
-                blocking=True,
-                message=(
-                    f"Tracked file {rel!r} is ignored by .gitignore and can evade linters. "
-                    "Unignore the file or untrack generated artifacts."
-                ),
-            )
+    return [
+        Finding(
+            rule="tracked-gitignored-file",
+            path=rel,
+            line=1,
+            fingerprint=rel,
+            blocking=True,
+            message=(
+                f"Tracked file {rel!r} is ignored by .gitignore and can evade linters. "
+                "Unignore the file or untrack generated artifacts."
+            ),
         )
-    return findings
+        for rel in list_tracked_gitignored_files(root)
+    ]
+
+
+def _is_protected(rel: str, config: SlopGuardConfig) -> bool:
+    return (
+        Path(rel).name in {"uv.lock", "pyproject.toml", ".python-version"}
+        or rel in config.allowed_tool_configs
+        or _matches_prefix(rel, config.protected_paths)
+    )
 
 
 def check_protected_config_changes(
@@ -156,11 +169,14 @@ def check_protected_config_changes(
     scoped, repo_wide = git_diff_changed_paths(root, base_sha)
     findings: list[Finding] = []
     seen: set[str] = set()
-    for raw_path in (*scoped, *repo_wide):
+    for raw_path in (
+        *scoped,
+        *(p for p in repo_wide if _matches_prefix(p, config.protected_paths)),
+    ):
         rel = raw_path.strip().replace("\\", "/").strip("/")
         if not rel or rel in seen:
             continue
-        if not _matches_prefix(rel, config.protected_paths):
+        if not _is_protected(rel, config):
             continue
         seen.add(rel)
         findings.append(

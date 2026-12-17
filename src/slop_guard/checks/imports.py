@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+from pathlib import Path
 
 from slop_guard.config import SlopGuardConfig
 from slop_guard.findings import Finding
@@ -95,6 +96,14 @@ def _check_import_from(
     config: SlopGuardConfig,
 ) -> list[Finding]:
     mod = node.module or ""
+    if node.level:
+        root = max(
+            (Path(r) for r in config.source_roots if Path(site.rel).is_relative_to(r)),
+            key=lambda p: len(p.parts),
+            default=Path(),
+        )
+        parts = Path(site.rel).relative_to(root).parts[: -node.level]
+        mod = ".".join((*parts, mod)).rstrip(".") if parts else "."
     findings = _check_single_import(site, mod, config)
     if not site.is_lazy or not mod:
         return findings

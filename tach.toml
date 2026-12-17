@@ -12,7 +12,7 @@ depends_on = []
 
 [[modules]]
 path = "slop_guard.discovery"
-depends_on = []
+depends_on = ["slop_guard.defaults"]
 
 [[modules]]
 path = "slop_guard.findings"

@@ -105,9 +105,15 @@ def git_show_optional_at_commit(root: Path, commit_sha: str, rel_path: str) -> s
     """Read a file from a verified commit SHA, returning None only when absent in that tree."""
     prefix = _resolve_git_prefix(root)
     spec = f"{commit_sha}:{prefix}{rel_path}"
-    exists = _run_git_text(root, ["cat-file", "-e", spec])
-    if exists.returncode != 0:
+    mode = _run_git_text(root, ["ls-tree", commit_sha, "--", rel_path])
+    if mode.returncode:
+        msg = f"Unable to read {rel_path!r} at {commit_sha}: {mode.stderr.strip()}"
+        raise GitTrustError(msg)
+    if not mode.stdout:
         return None
+    if not mode.stdout.startswith("100"):
+        msg = f"Policy {rel_path!r} at {commit_sha} must be a regular file"
+        raise GitTrustError(msg)
     proc = _run_git_text(root, ["show", spec])
     if proc.returncode != 0:
         msg = f"Failed to read {rel_path!r} at {commit_sha}: {proc.stderr.strip()}"
@@ -130,7 +136,8 @@ def list_tracked_gitignored_files(root: Path) -> tuple[str, ...]:
         return ()
     proc = _run_git_text(root, ["ls-files", "-c", "-i", "--exclude-standard", "-z"])
     if proc.returncode != 0:
-        return ()
+        msg = f"Failed to list ignored files: {proc.stderr.strip()}"
+        raise GitTrustError(msg)
     return tuple(item for item in proc.stdout.split("\0") if item)
 
 
@@ -187,11 +194,13 @@ def git_diff_changed_paths(root: Path, base_sha: str) -> tuple[tuple[str, ...], 
         stripped = _strip_git_prefix(item, prefix)
         if stripped is not None and stripped:
             scoped.add(stripped)
-    if untracked.returncode == 0:
-        for item in untracked.stdout.split("\0"):
-            if item:
-                scoped.add(item)
-                repo_wide.add(f"{prefix}{item}")
+    if untracked.returncode:
+        msg = f"Unable to list untracked files: {untracked.stderr.strip()}"
+        raise GitTrustError(msg)
+    for item in untracked.stdout.split("\0"):
+        if item:
+            scoped.add(item)
+            repo_wide.add(f"{prefix}{item}")
     return tuple(sorted(scoped)), tuple(sorted(repo_wide))
 
 
@@ -199,10 +208,14 @@ def export_git_tree(root: Path, commit_sha: str, dest: Path) -> None:
     """Export the commit tree scoped to root into dest using safe tar extraction."""
     prefix = _resolve_git_prefix(root).rstrip("/")
     tree_spec = f"{commit_sha}:{prefix}" if prefix else commit_sha
-    proc = _run_git_bytes(root, ["archive", "--format=tar", tree_spec])
+    top = _run_git_text(root, ["rev-parse", "--show-toplevel"])
+    if top.returncode:
+        msg = f"Unable to locate git root: {top.stderr.strip()}"
+        raise GitTrustError(msg)
+    proc = _run_git_bytes(Path(top.stdout.rstrip("\n")), ["archive", "--format=tar", tree_spec])
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         msg = f"Failed to export git tree {tree_spec}: {err}"
         raise GitTrustError(msg)
     with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as archive:
-        archive.extractall(path=dest, filter="data")
+        archive.extractall(path=dest, members=(m for m in archive if not m.issym()), filter="data")
