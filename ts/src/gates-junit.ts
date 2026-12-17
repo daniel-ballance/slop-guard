@@ -23,11 +23,11 @@ const EMPTY_JUNIT: JunitSummary = {
   executedCases: 0,
 };
 
-const SKIPPED_STATUSES = new Set(["skipped", "notrun", "disabled", "ignored"]);
+const SKIPPED_STATUSES = new Set(["skipped", "notrun", "disabled", "ignored", "todo", "pending"]);
 const FAILED_STATUSES = new Set(["failed", "failure"]);
-const ERROR_STATUSES = new Set(["error", "errored"]);
+const ERROR_STATUSES = new Set(["error", "errored", "cancelled", "canceled"]);
 const FAILURE_TAGS = new Set(["failure", "flakyfailure", "rerunfailure"]);
-const ERROR_TAGS = new Set(["error", "flakyerror", "rerunerror"]);
+const ERROR_TAGS = new Set(["error", "flakyerror", "rerunerror", "cancelled", "canceled"]);
 
 function toArray(value: unknown): readonly unknown[] {
   if (value === undefined || value === null) {
@@ -143,12 +143,20 @@ function tallyDirectTestCases(
   for (const tc of rawCases) {
     counts.totalCases += 1;
     if (!isRecord(tc)) {
+      findings.push(
+        junitError(xmlPath, "JUnit <testcase> is missing a non-empty `name` attribute."),
+      );
       continue;
     }
     const tcName = typeof tc["@_name"] === "string" ? tc["@_name"].trim() : "";
     const tcClass = typeof tc["@_classname"] === "string" ? tc["@_classname"].trim() : "";
-    if (tcName.length > 0) {
-      const id = `${tcClass}::${tcName}`;
+    const tcFile = typeof tc["@_file"] === "string" ? tc["@_file"].trim() : "";
+    if (tcName.length === 0) {
+      findings.push(
+        junitError(xmlPath, "JUnit <testcase> is missing a non-empty `name` attribute."),
+      );
+    } else {
+      const id = tcFile.length > 0 ? `${tcFile}::${tcClass}::${tcName}` : `${tcClass}::${tcName}`;
       if (seenIds.has(id)) {
         findings.push(
           junitError(xmlPath, `Duplicate JUnit <testcase> identity '${id}' within the same suite.`),
@@ -203,6 +211,15 @@ function checkDeclaredHeaderCounts(
         ),
       );
     }
+  }
+  const declaredDisabled = parseStrictAttrInt(node, "@_disabled", xmlPath, findings);
+  if (declaredDisabled !== null && declaredDisabled > 0) {
+    findings.push(
+      junitError(
+        xmlPath,
+        `JUnit <${tagLabel}> declared non-zero disabled=${String(declaredDisabled)}.`,
+      ),
+    );
   }
 }
 

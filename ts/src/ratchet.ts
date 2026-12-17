@@ -2,6 +2,8 @@
  * Git-base differential ratchet, rename tracking, 1-to-1 per-entity metric ceilings, and waiver expiry.
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import { checkProtectedConfigChanges } from "./checks/configs.ts";
 import { isUnderAny, type SlopGuardConfig, type Waiver } from "./config.ts";
 import {
@@ -30,6 +32,7 @@ export interface CheckResult {
   readonly baseSha: string | null;
   readonly policySha: string | null;
   readonly unsupportedFiles: readonly string[];
+  readonly bootstrapPolicyWarning: boolean;
 }
 
 export interface CheckPayload {
@@ -104,6 +107,9 @@ function buildBaseIndex(findings: readonly Finding[]): {
   const counts = new Map<string, number>();
   const metricSlots = new Map<string, BaseMetricSlot[]>();
   for (const finding of findings) {
+    if (finding.blocking) {
+      continue;
+    }
     const key = ratchetKey(finding);
     if (finding.metricValue !== null) {
       const slots = metricSlots.get(key) ?? [];
@@ -235,6 +241,11 @@ export function evaluateCheck(
     todayIso,
   );
 
+  const bootstrapPolicyWarning =
+    config.policySha !== null &&
+    !config.policyFilePresentAtRef &&
+    fs.existsSync(path.join(root, "slop-guard.toml"));
+
   if (baseSha === null) {
     return {
       ok: afterWaivers.length === 0,
@@ -245,6 +256,7 @@ export function evaluateCheck(
       baseSha: null,
       policySha: config.policySha,
       unsupportedFiles: headScan.unsupportedFiles,
+      bootstrapPolicyWarning,
     };
   }
 
@@ -263,6 +275,7 @@ export function evaluateCheck(
     baseSha,
     policySha: config.policySha,
     unsupportedFiles: headScan.unsupportedFiles,
+    bootstrapPolicyWarning,
   };
 }
 

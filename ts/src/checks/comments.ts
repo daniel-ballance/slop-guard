@@ -97,7 +97,7 @@ function classifyDisallowedComment(
   declarationStarts: ReadonlySet<number>,
 ): Finding | null {
   const line = offsetToLine(parsed.lineStarts, comment.start);
-  const fp = comment.value.trim().slice(0, 80);
+  const fp = comment.value.trim().replace(/\s+/g, " ").slice(0, 80);
   if (SUPPRESSION_DIRECTIVE_RE.test(comment.value)) {
     return createFinding({
       rule: "no-inline-suppression",
@@ -125,10 +125,10 @@ function classifyDisallowedComment(
   }
   const detail =
     comment.type === "Line"
-      ? "Line comment is banned in `src/`."
+      ? "Line comment is banned in source files."
       : isValidJsDocBlock(comment)
         ? "Body-level JSDoc comment is banned; JSDoc is allowed only on top-level/member declarations."
-        : "Non-JSDoc block comment is banned in `src/`.";
+        : "Non-JSDoc block comment is banned in source files.";
   return createFinding({
     rule: "no-comments",
     path: parsed.relPath,
@@ -171,7 +171,7 @@ function checkStringPseudoComments(parsed: ParsedSource): readonly Finding[] {
           path: parsed.relPath,
           line: offsetToLine(parsed.lineStarts, node.start ?? 0),
           fingerprint: textVal.slice(0, 80),
-          message: "Bare string-statement pseudo-comment is banned in `src/`.",
+          message: "Bare string-statement pseudo-comment is banned in source files.",
         }),
       );
     }

@@ -126,6 +126,37 @@ function collectModuleSpecifiers(parsed: ParsedSource): readonly SpecifierRef[] 
   return results;
 }
 
+const COLOCATED_TEST_SPEC_RE = /(?:\.test|\.spec)(?:\.[cm]?[jt]sx?)?$/i;
+
+/**
+ * Expand a resolved ESM/bundler import target to candidate TypeScript source paths.
+ */
+export function expandTsTargetCandidates(resolvedPath: string): readonly string[] {
+  const norm = normalizeRelPath(resolvedPath);
+  if (norm.length === 0) {
+    return [];
+  }
+  const candidates = new Set<string>([norm]);
+  if (/\.js$/i.test(norm)) {
+    candidates.add(`${norm.slice(0, -3)}.ts`);
+    candidates.add(`${norm.slice(0, -3)}.tsx`);
+  } else if (/\.jsx$/i.test(norm)) {
+    candidates.add(`${norm.slice(0, -4)}.tsx`);
+  } else if (/\.mjs$/i.test(norm)) {
+    candidates.add(`${norm.slice(0, -4)}.mts`);
+  } else if (/\.cjs$/i.test(norm)) {
+    candidates.add(`${norm.slice(0, -4)}.cts`);
+  } else if (!/\.[cm]?[jt]sx?$/i.test(norm)) {
+    candidates.add(`${norm}.ts`);
+    candidates.add(`${norm}.tsx`);
+    candidates.add(`${norm}.mts`);
+    candidates.add(`${norm}.cts`);
+    candidates.add(`${norm}/index.ts`);
+    candidates.add(`${norm}/index.tsx`);
+  }
+  return [...candidates];
+}
+
 function matchesForbiddenPattern(
   resolvedTarget: string,
   rawSpec: string,
@@ -138,11 +169,11 @@ function matchesForbiddenPattern(
     return rawSpec.startsWith(pattern);
   }
   const normPat = normalizeRelPath(pattern);
-  return (
-    rawSpec === pattern ||
-    rawSpec.startsWith(`${pattern}/`) ||
-    resolvedTarget === normPat ||
-    resolvedTarget.startsWith(`${normPat}/`)
+  if (rawSpec === pattern || rawSpec.startsWith(`${pattern}/`)) {
+    return true;
+  }
+  return expandTsTargetCandidates(resolvedTarget).some(
+    (candidate) => candidate === normPat || candidate.startsWith(`${normPat}/`),
   );
 }
 
@@ -156,7 +187,10 @@ function checkDomainModuleImports(
   for (const { spec, line } of imports) {
     if (spec.startsWith(".")) {
       const resolved = resolveImportTarget(parsed.relPath, spec);
-      if (!isUnderAny(resolved, config.domainPaths)) {
+      const inDomain = expandTsTargetCandidates(resolved).some((candidate) =>
+        isUnderAny(candidate, config.domainPaths),
+      );
+      if (!inDomain) {
         findings.push(
           createFinding({
             rule: "domain-purity",
@@ -211,6 +245,31 @@ function checkForbiddenTargets(
   return findings;
 }
 
+function checkColocatedTestImports(
+  parsed: ParsedSource,
+  imports: readonly SpecifierRef[],
+): readonly Finding[] {
+  const findings: Finding[] = [];
+  for (const { spec, line } of imports) {
+    if (!spec.startsWith(".") && !spec.startsWith("@/") && !spec.startsWith("#")) {
+      continue;
+    }
+    const resolved = resolveImportTarget(parsed.relPath, spec);
+    if (COLOCATED_TEST_SPEC_RE.test(resolved)) {
+      findings.push(
+        createFinding({
+          rule: "layer-boundary-violation",
+          path: parsed.relPath,
+          line,
+          symbol: `no-src-imports-tests:${spec}`,
+          message: `Production module forbids importing test file '${spec}'.`,
+        }),
+      );
+    }
+  }
+  return findings;
+}
+
 /**
  * Enforce domain purity (imports + ambient globals) and layer boundary rules.
  */
@@ -226,6 +285,7 @@ export function checkImportsAndLayers(
       ...checkForbiddenTargets(parsed, imports, config.testRoots, "no-src-imports-tests"),
     );
   }
+  findings.push(...checkColocatedTestImports(parsed, imports));
   if (isUnderAny(parsed.relPath, config.domainPaths)) {
     findings.push(...checkDomainModuleImports(parsed, imports, config));
     findings.push(...checkDomainImpureGlobals(parsed));

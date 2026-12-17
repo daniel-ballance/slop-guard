@@ -8,14 +8,20 @@ import {
   getNodeProp,
   getStringProp,
   offsetToLine,
-  staticMemberName,
   staticStringValue,
   unwrapExpr,
   walkAst,
   type AstNode,
   type ParsedSource,
 } from "../syntax.ts";
-import { collectMemberChainWithConsts, type TestFileBindings } from "./test-integrity-bindings.ts";
+import {
+  BANNED_TEST_MODIFIERS,
+  collectMemberChainWithConsts,
+  findBannedOptionInObject,
+  type TestFileBindings,
+} from "./test-integrity-bindings.ts";
+
+const BANNED_CTX_METHODS = new Set(["skip", "todo"]);
 
 function collectContextSkipNames(firstParam: AstNode): {
   readonly ctxNames: ReadonlySet<string>;
@@ -38,65 +44,117 @@ function collectContextSkipNames(firstParam: AstNode): {
     const val = getNodeProp(prop, "value");
     const keyName = key !== null ? (getStringProp(key, "name") ?? staticStringValue(key)) : null;
     const valName = val?.type === "Identifier" ? getStringProp(val, "name") : null;
-    if (keyName === "skip" && valName !== null) {
+    if (keyName !== null && BANNED_CTX_METHODS.has(keyName) && valName !== null) {
       directSkipNames.add(valName);
     }
   }
   return { ctxNames, directSkipNames };
 }
 
+function checkSubtestCall(
+  inner: AstNode,
+  objName: string,
+  props: readonly string[],
+  parsed: ParsedSource,
+  findings: Finding[],
+): void {
+  const line = offsetToLine(parsed.lineStarts, inner.start ?? 0);
+  const badMod = props.find((p) => BANNED_TEST_MODIFIERS.has(p));
+  if (badMod !== undefined) {
+    findings.push(
+      createFinding({
+        rule: "no-unapproved-test-skip",
+        path: parsed.relPath,
+        line,
+        symbol: `${objName}.test.${badMod}`,
+        message: `Subtest modifier \`${objName}.test.${badMod}\` silences or isolates subtests.`,
+      }),
+    );
+    return;
+  }
+  const args = getNodeArrayProp(inner, "arguments");
+  const optFlag = findBannedOptionInObject(args[1] ?? null);
+  if (optFlag !== null) {
+    findings.push(
+      createFinding({
+        rule: "no-unapproved-test-skip",
+        path: parsed.relPath,
+        line,
+        symbol: `${objName}.test({ ${optFlag} })`,
+        message: `Subtest option '${optFlag}' silences or masks subtests.`,
+      }),
+    );
+  }
+  checkCallbackContextSkip(args[1], parsed, findings);
+  checkCallbackContextSkip(args[2], parsed, findings);
+}
+
 function checkMemberContextSkip(
+  inner: AstNode,
   unwrapped: AstNode,
   parsed: ParsedSource,
   ctxNames: ReadonlySet<string>,
-  line: number,
-): Finding | null {
-  if (unwrapped.type !== "MemberExpression" || staticMemberName(unwrapped) !== "skip") {
-    return null;
+  findings: Finding[],
+): void {
+  if (unwrapped.type !== "MemberExpression") {
+    return;
   }
-  const obj = getNodeProp(unwrapped, "object");
-  const objName = obj?.type === "Identifier" ? getStringProp(obj, "name") : null;
-  if (objName === null || !ctxNames.has(objName)) {
-    return null;
+  const chain = collectMemberChainWithConsts(unwrapped, new Map());
+  if (chain.root === null || !ctxNames.has(chain.root)) {
+    return;
   }
-  return createFinding({
-    rule: "no-unapproved-test-skip",
-    path: parsed.relPath,
-    line,
-    symbol: `${objName}.skip()`,
-    message: `Runtime context skip \`${objName}.skip()\` silences tests dynamically.`,
-  });
+  const firstProp = chain.props[0] ?? "";
+  const line = offsetToLine(parsed.lineStarts, inner.start ?? 0);
+  if (chain.props.length === 1 && BANNED_CTX_METHODS.has(firstProp)) {
+    findings.push(
+      createFinding({
+        rule: "no-unapproved-test-skip",
+        path: parsed.relPath,
+        line,
+        symbol: `${chain.root}.${firstProp}()`,
+        message: `Runtime context \`${chain.root}.${firstProp}()\` silences tests dynamically.`,
+      }),
+    );
+    return;
+  }
+  if (firstProp === "test") {
+    checkSubtestCall(inner, chain.root, chain.props.slice(1), parsed, findings);
+  }
 }
 
-function classifyContextSkipCall(
+function inspectContextCall(
   inner: AstNode,
   parsed: ParsedSource,
   ctxNames: ReadonlySet<string>,
   directSkipNames: ReadonlySet<string>,
-): Finding | null {
+  findings: Finding[],
+): void {
   const callee = getNodeProp(inner, "callee");
   const unwrapped = callee !== null ? unwrapExpr(callee) : null;
   if (unwrapped === null) {
-    return null;
+    return;
   }
   const line = offsetToLine(parsed.lineStarts, inner.start ?? 0);
   if (
     unwrapped.type === "Identifier" &&
     directSkipNames.has(getStringProp(unwrapped, "name") ?? "")
   ) {
-    return createFinding({
-      rule: "no-unapproved-test-skip",
-      path: parsed.relPath,
-      line,
-      symbol: "context.skip()",
-      message: "Destructured runtime `skip()` silences tests dynamically.",
-    });
+    findings.push(
+      createFinding({
+        rule: "no-unapproved-test-skip",
+        path: parsed.relPath,
+        line,
+        symbol: "context.skip()",
+        message: "Destructured runtime `skip()`/`todo()` silences tests dynamically.",
+      }),
+    );
+    return;
   }
-  return checkMemberContextSkip(unwrapped, parsed, ctxNames, line);
+  checkMemberContextSkip(inner, unwrapped, parsed, ctxNames, findings);
 }
 
 /**
- * Flag runtime `ctx.skip()` or destructured `({ skip }) => skip()` inside test callbacks.
+ * Flag runtime `ctx.skip()`, `ctx.todo()`, and skipped `ctx.test(...)` subtests inside test callbacks.
  */
 export function checkCallbackContextSkip(
   callbackNode: AstNode | undefined,
@@ -119,12 +177,8 @@ export function checkCallbackContextSkip(
     return;
   }
   walkAst(body, (inner) => {
-    if (inner.type !== "CallExpression") {
-      return;
-    }
-    const found = classifyContextSkipCall(inner, parsed, ctxNames, directSkipNames);
-    if (found !== null) {
-      findings.push(found);
+    if (inner.type === "CallExpression") {
+      inspectContextCall(inner, parsed, ctxNames, directSkipNames, findings);
     }
   });
 }

@@ -6,7 +6,9 @@ import { isUnderAny, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import {
   getBoolProp,
+  getNodeArrayProp,
   getNodeProp,
+  getStringProp,
   offsetToLine,
   staticStringValue,
   walkAst,
@@ -75,18 +77,41 @@ function checkTypeEscapeNode(node: AstNode, parsed: ParsedSource, line: number):
   return null;
 }
 
+function isUniqueSymbolDeclarator(decl: AstNode): boolean {
+  const id = getNodeProp(decl, "id");
+  const typeAnn = id !== null ? getNodeProp(id, "typeAnnotation") : null;
+  const inner = typeAnn !== null ? getNodeProp(typeAnn, "typeAnnotation") : null;
+  if (inner?.type !== "TSTypeOperator" || getStringProp(inner, "operator") !== "unique") {
+    return false;
+  }
+  const target = getNodeProp(inner, "typeAnnotation");
+  return target?.type === "TSSymbolKeyword";
+}
+
+function isBrandedUniqueSymbolDecl(node: AstNode): boolean {
+  if (
+    node.type !== "VariableDeclaration" ||
+    !getBoolProp(node, "declare") ||
+    getStringProp(node, "kind") !== "const"
+  ) {
+    return false;
+  }
+  const decls = getNodeArrayProp(node, "declarations");
+  return decls.length > 0 && decls.every((decl) => isUniqueSymbolDeclarator(decl));
+}
+
 function checkAmbientNode(
   node: AstNode,
   parsed: ParsedSource,
   inAllowedAmbient: boolean,
   line: number,
 ): Finding | null {
-  if (inAllowedAmbient) {
+  if (inAllowedAmbient || isBrandedUniqueSymbolDecl(node)) {
     return null;
   }
   const isAmbientDecl =
     (node.type === "TSModuleDeclaration" && getBoolProp(node, "declare")) ||
-    node.type === "TSDeclareFunction" ||
+    (node.type === "TSDeclareFunction" && getBoolProp(node, "declare")) ||
     ((node.type === "VariableDeclaration" || node.type === "ClassDeclaration") &&
       getBoolProp(node, "declare"));
   if (!isAmbientDecl) {

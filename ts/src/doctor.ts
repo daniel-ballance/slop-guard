@@ -1,18 +1,25 @@
 /**
- * Repository diagnostic inspector (`slop-guard-ts doctor`) reporting coverage and uncovered extensions.
+ * Repository diagnostic inspector (`slop-guard-ts doctor`) reporting coverage and uncovered files.
  */
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { detectWorkspaceMembers, loadConfig } from "./config.ts";
+import {
+  detectReactInWorkspace,
+  detectWorkspaceMembers,
+  findAncestorPolicyRoot,
+  loadConfig,
+  type SlopGuardConfig,
+} from "./config.ts";
 import { discoverFilesOnDisk } from "./files.ts";
 import { isGitRepo } from "./git.ts";
-import { isRecord } from "./syntax.ts";
+import { findUnscannedCodeFiles } from "./unscanned.ts";
 
 export interface DoctorReport {
   readonly nodeVersion: string;
   readonly repoRoot: string;
+  readonly ancestorPolicyRoot: string | null;
   readonly isGitRepo: boolean;
   readonly lockfileKind: string;
   readonly workspaceMembers: readonly string[];
@@ -24,11 +31,14 @@ export interface DoctorReport {
   readonly optionalRoles: Readonly<Record<string, readonly string[]>>;
   readonly discoveredCounts: {
     readonly tsFiles: number;
+    readonly allowedJsFiles: number;
     readonly jsFiles: number;
     readonly testFiles: number;
     readonly unsupportedFiles: number;
+    readonly unscannedCodeFiles: number;
   };
   readonly unsupportedFiles: readonly string[];
+  readonly unscannedCodeFiles: readonly string[];
   readonly waiverCount: number;
   readonly availableTools: Readonly<Record<string, string | null>>;
 }
@@ -70,11 +80,16 @@ function detectAncestorWorkspaceLockfile(root: string): string | null {
   return null;
 }
 
-function detectLockfileKind(root: string): string {
+function detectLockfileKind(root: string, config: SlopGuardConfig): string {
   const hasPnpm = fs.existsSync(path.join(root, "pnpm-lock.yaml"));
   const hasNpm = fs.existsSync(path.join(root, "package-lock.json"));
   if (hasPnpm && hasNpm) {
-    return "CONFLICT: both pnpm-lock.yaml and package-lock.json";
+    if (config.authoritativeLockfile !== null) {
+      const secondary =
+        config.authoritativeLockfile === "pnpm-lock.yaml" ? "package-lock.json" : "pnpm-lock.yaml";
+      return `${config.authoritativeLockfile} (authoritative; secondary ${secondary} present)`;
+    }
+    return "CONFLICT: both pnpm-lock.yaml and package-lock.json (set [ts].authoritative_lockfile if intentional)";
   }
   if (hasPnpm) {
     return "pnpm-lock.yaml";
@@ -97,27 +112,6 @@ function readOptional(filePath: string): string | null {
     : null;
 }
 
-function detectReactInPackageJson(pkgJsonText: string | null): boolean {
-  if (pkgJsonText === null) {
-    return false;
-  }
-  try {
-    const parsed: unknown = JSON.parse(pkgJsonText);
-    if (!isRecord(parsed)) {
-      return false;
-    }
-    for (const group of ["dependencies", "devDependencies", "peerDependencies"]) {
-      const rec = parsed[group];
-      if (isRecord(rec) && ("react" in rec || "react-dom" in rec)) {
-        return true;
-      }
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
 /**
  * Inspect repository layout, workspaces, roles, uncovered extensions, and local toolchain availability.
  */
@@ -130,6 +124,10 @@ export function runDoctor(root: string): DoctorReport {
     readOptional(path.join(root, "pnpm-workspace.yaml")),
     pkgJsonText,
   );
+  const unscannedCodeFiles = findUnscannedCodeFiles(root, config);
+  const ancestorPolicyRoot = fs.existsSync(path.join(root, "slop-guard.toml"))
+    ? null
+    : findAncestorPolicyRoot(root);
   const tools: Record<string, string | null> = {};
   for (const tool of INSPECTED_TOOLS) {
     tools[tool] = findExecutable(tool, root);
@@ -137,12 +135,13 @@ export function runDoctor(root: string): DoctorReport {
   return {
     nodeVersion: process.version,
     repoRoot: root,
+    ancestorPolicyRoot,
     isGitRepo: isGitRepo(root),
-    lockfileKind: detectLockfileKind(root),
+    lockfileKind: detectLockfileKind(root, config),
     workspaceMembers: wsMembers,
     sourceRoots: config.sourceRoots,
     testRoots: config.testRoots,
-    reactDetected: detectReactInPackageJson(pkgJsonText),
+    reactDetected: detectReactInWorkspace(root, wsMembers),
     reactEnabled: config.react,
     reactCompilerEnabled: config.reactCompiler,
     optionalRoles: {
@@ -155,11 +154,14 @@ export function runDoctor(root: string): DoctorReport {
     },
     discoveredCounts: {
       tsFiles: discovered.sourceTsFiles.length,
+      allowedJsFiles: discovered.allowedJsFiles.length,
       jsFiles: discovered.sourceJsFiles.length,
       testFiles: discovered.testFiles.length,
       unsupportedFiles: discovered.unsupportedFiles.length,
+      unscannedCodeFiles: unscannedCodeFiles.length,
     },
     unsupportedFiles: discovered.unsupportedFiles,
+    unscannedCodeFiles,
     waiverCount: config.waivers.length,
     availableTools: tools,
   };

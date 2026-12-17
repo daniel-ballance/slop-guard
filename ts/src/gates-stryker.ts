@@ -4,9 +4,10 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { isUnderAny, normalizeRelPath, type SlopGuardConfig } from "./config.ts";
+import { normalizeRelPath, type SlopGuardConfig } from "./config.ts";
 import { createFinding, type Finding } from "./findings.ts";
-import { getNodeArrayProp, getNodeProp, isRecord, parseSource, type AstNode } from "./syntax.ts";
+import { validateDomainCoverage, type FileMutantTally } from "./gates-stryker-domain.ts";
+import { isRecord } from "./syntax.ts";
 
 export interface StrykerSummary {
   readonly killed: number;
@@ -74,11 +75,30 @@ function checkReportedSourceFreshness(
   repoRoot: string | null,
   findings: Finding[],
 ): void {
+  if (normKey.split("/").includes("..")) {
+    findings.push(
+      strykerError(normKey, `Stryker report contains path traversal key '${normKey}'.`),
+    );
+    return;
+  }
   if (repoRoot === null || typeof fileEntry["source"] !== "string") {
     return;
   }
-  const absPath = path.join(repoRoot, normKey);
+  const absRoot = path.resolve(repoRoot);
+  const absPath = path.resolve(absRoot, normKey);
+  if (absPath !== absRoot && !absPath.startsWith(`${absRoot}${path.sep}`)) {
+    findings.push(
+      strykerError(normKey, `Stryker report path '${normKey}' escapes repository root.`),
+    );
+    return;
+  }
   if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+    findings.push(
+      strykerError(
+        normKey,
+        `Stryker report references non-existent working tree file '${normKey}'.`,
+      ),
+    );
     return;
   }
   if (fs.readFileSync(absPath, "utf8") !== fileEntry["source"]) {
@@ -97,8 +117,9 @@ function tallyFileMutants(
   reportPath: string,
   counts: Record<MutantBucket, number>,
   findings: Finding[],
-): number {
+): FileMutantTally {
   let validFileMutants = 0;
+  let detectedFileMutants = 0;
   for (const mutant of mutants) {
     if (!isRecord(mutant) || typeof mutant["status"] !== "string") {
       findings.push(
@@ -120,9 +141,12 @@ function tallyFileMutants(
     if (bucket !== undefined) {
       counts[bucket] += 1;
       validFileMutants += 1;
+      if (bucket === "killed" || bucket === "timeout") {
+        detectedFileMutants += 1;
+      }
     }
   }
-  return validFileMutants;
+  return { total: validFileMutants, detected: detectedFileMutants };
 }
 
 function tallyStrykerFiles(
@@ -130,9 +154,12 @@ function tallyStrykerFiles(
   reportPath: string,
   repoRoot: string | null,
   findings: Finding[],
-): { readonly summary: StrykerSummary; readonly mutantCountsByFile: ReadonlyMap<string, number> } {
+): {
+  readonly summary: StrykerSummary;
+  readonly mutantCountsByFile: ReadonlyMap<string, FileMutantTally>;
+} {
   const counts: Record<MutantBucket, number> = { ...EMPTY_COUNTS };
-  const mutantCountsByFile = new Map<string, number>();
+  const mutantCountsByFile = new Map<string, FileMutantTally>();
 
   for (const [fileKey, fileEntry] of Object.entries(filesMap)) {
     const normKey = normalizeStrykerFileKey(fileKey, repoRoot);
@@ -146,14 +173,8 @@ function tallyStrykerFiles(
       continue;
     }
     checkReportedSourceFreshness(normKey, fileEntry, repoRoot, findings);
-    const validCount = tallyFileMutants(
-      fileEntry["mutants"],
-      normKey,
-      reportPath,
-      counts,
-      findings,
-    );
-    mutantCountsByFile.set(normKey, validCount);
+    const fileTally = tallyFileMutants(fileEntry["mutants"], normKey, reportPath, counts, findings);
+    mutantCountsByFile.set(normKey, fileTally);
   }
 
   const total = Object.values(counts).reduce((acc, n) => acc + n, 0);
@@ -229,74 +250,6 @@ function validateStrykerThresholds(
   }
 }
 
-const TYPE_ONLY_DECLS = new Set(["TSInterfaceDeclaration", "TSTypeAliasDeclaration"]);
-
-function isTypeOnlyStatement(stmt: AstNode): boolean {
-  if (TYPE_ONLY_DECLS.has(stmt.type)) {
-    return true;
-  }
-  if (stmt.type === "ImportDeclaration") {
-    return stmt["importKind"] === "type";
-  }
-  if (stmt.type === "ExportNamedDeclaration") {
-    if (stmt["exportKind"] === "type") {
-      return true;
-    }
-    const decl = getNodeProp(stmt, "declaration");
-    return decl !== null && TYPE_ONLY_DECLS.has(decl.type);
-  }
-  return false;
-}
-
-function isPureTypeOnlyFile(repoRoot: string | null, relPath: string): boolean {
-  if (repoRoot === null) {
-    return false;
-  }
-  const absPath = path.join(repoRoot, relPath);
-  if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
-    return false;
-  }
-  const parsed = parseSource(relPath, fs.readFileSync(absPath, "utf8"));
-  if (parsed.errors.length > 0) {
-    return false;
-  }
-  return getNodeArrayProp(parsed.program, "body").every((stmt) => isTypeOnlyStatement(stmt));
-}
-
-function validateDomainCoverage(
-  mutantCountsByFile: ReadonlyMap<string, number>,
-  config: SlopGuardConfig,
-  domainSourceFiles: readonly string[],
-  repoRoot: string | null,
-  findings: Finding[],
-): void {
-  if (config.domainPaths.length === 0 || domainSourceFiles.length === 0) {
-    return;
-  }
-  for (const rawDomainFile of domainSourceFiles) {
-    const domainFile = normalizeRelPath(rawDomainFile);
-    if (!isUnderAny(domainFile, config.domainPaths) || isPureTypeOnlyFile(repoRoot, domainFile)) {
-      continue;
-    }
-    const count = mutantCountsByFile.get(domainFile);
-    if (count === undefined) {
-      findings.push(
-        strykerError(
-          domainFile,
-          `Domain module '${domainFile}' is missing from Stryker mutation report.`,
-        ),
-      );
-    } else if (count === 0) {
-      findings.push(
-        strykerError(
-          domainFile,
-          `Executable domain module '${domainFile}' reported zero mutants in Stryker report.`,
-        ),
-      );
-    }
-  }
-}
-
 /**
  * Evaluate Stryker JSON mutation report using strict schema validation and exact domain scope checks.
  */
@@ -338,6 +291,14 @@ export function evaluateStrykerReport(
     findings,
   );
   validateStrykerThresholds(summary, reportPath, minScore, findings);
-  validateDomainCoverage(mutantCountsByFile, config, domainSourceFiles, repoRoot, findings);
+  validateDomainCoverage({
+    mutantCountsByFile,
+    config,
+    domainSourceFiles,
+    repoRoot,
+    minScore,
+    overallTotal: summary.total,
+    findings,
+  });
   return { summary, findings };
 }

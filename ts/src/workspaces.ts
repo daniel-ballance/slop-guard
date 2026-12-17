@@ -103,6 +103,16 @@ export function detectWorkspaceMembers(
   return [...resolved].toSorted();
 }
 
+const TEST_DIR_CANDIDATES: readonly string[] = ["tests", "test", "__tests__"];
+
+function dirExists(root: string, rel: string, treePaths: readonly string[] | null): boolean {
+  if (treePaths !== null) {
+    return treePaths.some((p) => p.startsWith(`${rel}/`));
+  }
+  const abs = path.join(root, rel);
+  return fs.existsSync(abs) && fs.statSync(abs).isDirectory();
+}
+
 /**
  * Infer default source roots from workspace members (keeping root `src/` if present too).
  */
@@ -111,22 +121,102 @@ export function detectSourceRoots(
   workspaceMembers: readonly string[],
   treePaths: readonly string[] | null = null,
 ): readonly string[] {
-  const hasDir = (rel: string): boolean => {
-    if (treePaths !== null) {
-      return treePaths.some((p) => p.startsWith(`${rel}/`));
-    }
-    const abs = path.join(root, rel);
-    return fs.existsSync(abs) && fs.statSync(abs).isDirectory();
-  };
-
   if (workspaceMembers.length > 0) {
     const roots = workspaceMembers.map((member) =>
-      hasDir(`${member}/src`) ? `${member}/src` : member,
+      dirExists(root, `${member}/src`, treePaths) ? `${member}/src` : member,
     );
-    if (hasDir("src")) {
+    if (dirExists(root, "src", treePaths)) {
       roots.push("src");
     }
     return [...new Set(roots)].toSorted();
   }
-  return hasDir("src") ? ["src"] : [];
+  return dirExists(root, "src", treePaths) ? ["src"] : [];
+}
+
+/**
+ * Infer default test roots across repo root and declared workspace members (disk or git tree).
+ */
+export function detectTestRoots(
+  root: string,
+  workspaceMembers: readonly string[],
+  treePaths: readonly string[] | null = null,
+): readonly string[] {
+  const roots = new Set<string>();
+  for (const name of TEST_DIR_CANDIDATES) {
+    if (dirExists(root, name, treePaths)) {
+      roots.add(name);
+    }
+  }
+  for (const member of workspaceMembers) {
+    for (const name of TEST_DIR_CANDIDATES) {
+      const candidate = normalizeRelPath(`${member}/${name}`);
+      if (dirExists(root, candidate, treePaths)) {
+        roots.add(candidate);
+      }
+    }
+  }
+  return roots.size > 0 ? [...roots].toSorted() : ["tests"];
+}
+
+function hasReactDependencyText(pkgJsonText: string | null): boolean {
+  if (pkgJsonText === null) {
+    return false;
+  }
+  try {
+    const parsed: unknown = JSON.parse(pkgJsonText);
+    if (!isRecord(parsed)) {
+      return false;
+    }
+    for (const group of ["dependencies", "devDependencies", "peerDependencies"]) {
+      const rec = parsed[group];
+      if (isRecord(rec) && ("react" in rec || "react-dom" in rec)) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Check root and workspace member package.json files for React dependencies.
+ */
+export function detectReactInWorkspace(root: string, workspaceMembers: readonly string[]): boolean {
+  const candidates = [
+    path.join(root, "package.json"),
+    ...workspaceMembers.map((member) => path.join(root, member, "package.json")),
+  ];
+  for (const filePath of candidates) {
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+      if (hasReactDependencyText(fs.readFileSync(filePath, "utf8"))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Locate an ancestor policy or workspace root within the same git repository, if any.
+ */
+export function findAncestorPolicyRoot(root: string): string | null {
+  let current = path.dirname(path.resolve(root));
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (
+      fs.existsSync(path.join(current, "slop-guard.toml")) ||
+      fs.existsSync(path.join(current, "pnpm-workspace.yaml"))
+    ) {
+      return current;
+    }
+    if (fs.existsSync(path.join(current, ".git"))) {
+      return null;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+  return null;
 }

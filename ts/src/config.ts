@@ -13,44 +13,45 @@ import {
   DEFAULT_PROTECTED_PATHS,
   DEFAULT_UI_FORBIDDEN_IMPORTS,
   KNOWN_TS_CONFIG_KEYS,
+  type AuthoritativeLockfile,
   type LayerRule,
   type SlopGuardConfig,
   type Waiver,
 } from "./config-defaults.ts";
+import {
+  asBool,
+  asPosInt,
+  asRawStrArray,
+  asStrArray,
+  isValidIsoDate,
+  parseAuthoritativeLockfile,
+  parseLayerRules,
+  parseWaivers,
+} from "./config-parsers.ts";
 import { gitShowOptionalAtCommit, listGitTreeFiles, revParseCommit } from "./git.ts";
 import { isRecord } from "./syntax.ts";
-import { detectSourceRoots, detectWorkspaceMembers, normalizeRelPath } from "./workspaces.ts";
+import {
+  detectReactInWorkspace,
+  detectSourceRoots,
+  detectTestRoots,
+  detectWorkspaceMembers,
+  findAncestorPolicyRoot,
+  normalizeRelPath,
+} from "./workspaces.ts";
 
 export {
+  detectReactInWorkspace,
   detectSourceRoots,
+  detectTestRoots,
   detectWorkspaceMembers,
+  findAncestorPolicyRoot,
+  isValidIsoDate,
   normalizeRelPath,
+  type AuthoritativeLockfile,
   type LayerRule,
   type SlopGuardConfig,
   type Waiver,
 };
-
-/**
- * Check whether an ISO YYYY-MM-DD string represents a real calendar date.
- */
-export function isValidIsoDate(raw: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
-    return false;
-  }
-  const [yStr, mStr, dStr] = raw.split("-");
-  const year = Number.parseInt(yStr ?? "", 10);
-  const month = Number.parseInt(mStr ?? "", 10);
-  const day = Number.parseInt(dStr ?? "", 10);
-  if (month < 1 || month > 12 || day < 1 || day > 31) {
-    return false;
-  }
-  const probe = new Date(Date.UTC(year, month - 1, day));
-  return (
-    probe.getUTCFullYear() === year &&
-    probe.getUTCMonth() === month - 1 &&
-    probe.getUTCDate() === day
-  );
-}
 
 /**
  * Check whether a normalized relative path matches or sits inside any prefix.
@@ -64,108 +65,6 @@ export function isUnderAny(relPath: string, prefixes: readonly string[]): boolea
     }
   }
   return false;
-}
-
-function asStrArray(raw: unknown, fallback: readonly string[], field: string): readonly string[] {
-  if (raw === undefined || raw === null) {
-    return fallback;
-  }
-  if (!Array.isArray(raw) || !raw.every((item) => typeof item === "string")) {
-    throw new Error(`[ts].${field} must be an array of strings`);
-  }
-  return raw.map((item) => normalizeRelPath(item)).filter((item) => item.length > 0);
-}
-
-function asRawStrArray(
-  raw: unknown,
-  fallback: readonly string[],
-  field: string,
-): readonly string[] {
-  if (raw === undefined || raw === null) {
-    return fallback;
-  }
-  if (!Array.isArray(raw) || !raw.every((item) => typeof item === "string")) {
-    throw new Error(`[ts].${field} must be an array of strings`);
-  }
-  return raw.map((item) => item.trim()).filter((item) => item.length > 0);
-}
-
-function asPosInt(raw: unknown, fallback: number, field: string): number {
-  if (raw === undefined || raw === null) {
-    return fallback;
-  }
-  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) {
-    throw new Error(`[ts].${field} must be a positive integer`);
-  }
-  return raw;
-}
-
-function asBool(raw: unknown, fallback: boolean, field: string): boolean {
-  if (raw === undefined || raw === null) {
-    return fallback;
-  }
-  if (typeof raw !== "boolean") {
-    throw new Error(`[ts].${field} must be a boolean`);
-  }
-  return raw;
-}
-
-function parseLayerRules(raw: unknown): readonly LayerRule[] {
-  if (raw === undefined || raw === null) {
-    return [];
-  }
-  if (!Array.isArray(raw)) {
-    throw new Error("[ts].layer_rules must be an array of tables");
-  }
-  return raw.map((item) => {
-    if (!isRecord(item)) {
-      throw new Error("Each layer_rules entry must be a TOML table");
-    }
-    const name = typeof item["name"] === "string" ? item["name"].trim() : "";
-    const from = asStrArray(item["from"], [], "layer_rules.from");
-    const forbid = asRawStrArray(item["forbid"], [], "layer_rules.forbid");
-    if (name.length === 0 || from.length === 0 || forbid.length === 0) {
-      throw new Error("Each layer_rules entry requires non-empty name, from, and forbid");
-    }
-    return { name, from, forbid };
-  });
-}
-
-function parseSingleWaiver(entry: unknown): Waiver {
-  if (!isRecord(entry)) {
-    throw new Error("Each [[waiver]] entry must be a TOML table");
-  }
-  const rule = typeof entry["rule"] === "string" ? entry["rule"].trim() : "";
-  const relPath = typeof entry["path"] === "string" ? normalizeRelPath(entry["path"]) : "";
-  const reason = typeof entry["reason"] === "string" ? entry["reason"].trim() : "";
-  const rawExpires = entry["expires"];
-  const expires =
-    rawExpires instanceof Date
-      ? rawExpires.toISOString().slice(0, 10)
-      : typeof rawExpires === "string"
-        ? rawExpires.trim()
-        : "";
-  if (!rule || !relPath || !reason || !isValidIsoDate(expires)) {
-    throw new Error(
-      `Waiver entry missing valid rule/path/reason/expires: ${JSON.stringify(entry)}`,
-    );
-  }
-  return { rule, path: relPath, reason, expires };
-}
-
-function parseWaivers(rawToml: string | null | undefined): readonly Waiver[] {
-  if (rawToml === null || rawToml === undefined) {
-    return [];
-  }
-  const parsed = parseToml(rawToml);
-  const rawList = isRecord(parsed) ? parsed["waiver"] : undefined;
-  if (rawList === undefined) {
-    return [];
-  }
-  if (!Array.isArray(rawList)) {
-    throw new Error("waivers.toml `waiver` must be an array of tables ([[waiver]])");
-  }
-  return rawList.map((entry) => parseSingleWaiver(entry));
 }
 
 function readOptionalFile(filePath: string): string | null {
@@ -201,6 +100,7 @@ function resolveRequiredVersion(ts: Record<string, unknown>): string | null {
 
 function buildNumericAndFlagConfig(ts: Record<string, unknown>) {
   return {
+    authoritativeLockfile: parseAuthoritativeLockfile(ts["authoritative_lockfile"]),
     react: asBool(ts["react"], false, "react"),
     reactCompiler: asBool(ts["react_compiler"], false, "react_compiler"),
     failOnUnsupportedExtensions: asBool(
@@ -220,14 +120,33 @@ function buildNumericAndFlagConfig(ts: Record<string, unknown>) {
   };
 }
 
-function buildPathAndRuleConfig(
-  ts: Record<string, unknown>,
-  defaultSourceRoots: readonly string[],
-  defaultAllowedConfigs: readonly string[],
-) {
+interface ResolvedDefaults {
+  readonly sourceRoots: readonly string[];
+  readonly testRoots: readonly string[];
+  readonly allowedConfigs: readonly string[];
+  readonly protectedPaths: readonly string[];
+}
+
+function buildPathAndRuleConfig(ts: Record<string, unknown>, defaults: ResolvedDefaults) {
+  const baseAllowed = asStrArray(
+    ts["allowed_tool_configs"],
+    defaults.allowedConfigs,
+    "allowed_tool_configs",
+  );
+  const extraAllowed = asStrArray(
+    ts["extra_allowed_tool_configs"],
+    [],
+    "extra_allowed_tool_configs",
+  );
+  const baseProtected = asStrArray(
+    ts["protected_paths"],
+    defaults.protectedPaths,
+    "protected_paths",
+  );
+  const extraProtected = asStrArray(ts["extra_protected_paths"], [], "extra_protected_paths");
   return {
-    sourceRoots: asStrArray(ts["source_roots"], defaultSourceRoots, "source_roots"),
-    testRoots: asStrArray(ts["test_roots"], ["tests"], "test_roots"),
+    sourceRoots: asStrArray(ts["source_roots"], defaults.sourceRoots, "source_roots"),
+    testRoots: asStrArray(ts["test_roots"], defaults.testRoots, "test_roots"),
     domainPaths: asStrArray(ts["domain_paths"], [], "domain_paths"),
     shimPaths: asStrArray(ts["shim_paths"], [], "shim_paths"),
     bootstrapPaths: asStrArray(ts["bootstrap_paths"], [], "bootstrap_paths"),
@@ -239,16 +158,13 @@ function buildPathAndRuleConfig(
       ["src/vite-env.d.ts"],
       "allowed_ambient_paths",
     ),
+    allowedJsPaths: asStrArray(ts["allowed_js_paths"], [], "allowed_js_paths"),
     guardrailsTestExemptPaths: asStrArray(
       ts["guardrails_test_exempt_paths"],
       [],
       "guardrails_test_exempt_paths",
     ),
-    allowedToolConfigs: asStrArray(
-      ts["allowed_tool_configs"],
-      defaultAllowedConfigs,
-      "allowed_tool_configs",
-    ),
+    allowedToolConfigs: [...new Set([...baseAllowed, ...extraAllowed])],
     excludePaths: asStrArray(ts["exclude_paths"], DEFAULT_EXCLUDE_PATHS, "exclude_paths"),
     domainAllowedImports: asRawStrArray(
       ts["domain_allowed_imports"],
@@ -266,7 +182,7 @@ function buildPathAndRuleConfig(
       DEFAULT_MAGIC_COMMENTS,
       "allowed_magic_comments",
     ),
-    protectedPaths: asStrArray(ts["protected_paths"], DEFAULT_PROTECTED_PATHS, "protected_paths"),
+    protectedPaths: [...new Set([...baseProtected, ...extraAllowed, ...extraProtected])],
     disabledRules: asRawStrArray(ts["disabled_rules"], [], "disabled_rules"),
   };
 }
@@ -299,16 +215,27 @@ export function parseConfigText(
       : [];
   const defaultSourceRoots =
     repoRoot !== null ? detectSourceRoots(repoRoot, members, treePaths) : ["src"];
+  const defaultTestRoots =
+    repoRoot !== null ? detectTestRoots(repoRoot, members, treePaths) : ["tests"];
   const memberConfigs = members.flatMap((m) => [`${m}/package.json`, `${m}/tsconfig.json`]);
+  const memberProtected = members.flatMap((m) => [
+    `${m}/package.json`,
+    `${m}/tsconfig.json`,
+    `${m}/package-lock.json`,
+  ]);
+  const policySha = options.policySha ?? null;
 
   return {
-    ...buildPathAndRuleConfig(tsSection, defaultSourceRoots, [
-      ...DEFAULT_ALLOWED_TOOL_CONFIGS,
-      ...memberConfigs,
-    ]),
+    ...buildPathAndRuleConfig(tsSection, {
+      sourceRoots: defaultSourceRoots,
+      testRoots: defaultTestRoots,
+      allowedConfigs: [...DEFAULT_ALLOWED_TOOL_CONFIGS, ...memberConfigs],
+      protectedPaths: [...DEFAULT_PROTECTED_PATHS, ...memberProtected],
+    }),
     ...buildNumericAndFlagConfig(tsSection),
     requiredVersion: resolveRequiredVersion(tsSection),
-    policySha: options.policySha ?? null,
+    policySha,
+    policyFilePresentAtRef: policySha === null || configText !== null,
     waivers: parseWaivers(options.waiversText),
   };
 }

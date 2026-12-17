@@ -71,7 +71,7 @@ const DOMAIN_AND_GATE_RULES: readonly RuleTuple[] = [
   ],
   [
     "no-test-detection-in-src",
-    "Production code branches on `VITEST`, `NODE_ENV === 'test'`, or imports `vitest`.",
+    "Production code branches on `VITEST`, `NODE_TEST_CONTEXT`, `NODE_ENV === 'test'`, or imports `vitest`/`node:test`.",
     "Test-detecting production code lets tests pass without exercising real logic.",
     "Inject test doubles through constructors or typed configuration.",
     true,

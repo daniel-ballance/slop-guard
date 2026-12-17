@@ -2,7 +2,7 @@
  * Anti-monolith checks: file/function LOC, nesting depth, class methods, and junk drawers.
  */
 
-import type { SlopGuardConfig } from "../config.ts";
+import { normalizeRelPath, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import {
   getNodeArrayProp,
@@ -48,8 +48,20 @@ const BRANCH_TYPES = new Set([
   "TryStatement",
 ]);
 
-function isJunkDrawerPath(relPath: string): string | null {
-  const parts = relPath.split("/");
+function stripMatchingSourceRoot(relPath: string, sourceRoots: readonly string[]): string {
+  const norm = normalizeRelPath(relPath);
+  let bestPrefix = "";
+  for (const rawRoot of sourceRoots) {
+    const clean = normalizeRelPath(rawRoot);
+    if (clean.length > bestPrefix.length && norm.startsWith(`${clean}/`)) {
+      bestPrefix = clean;
+    }
+  }
+  return bestPrefix.length > 0 ? norm.slice(bestPrefix.length + 1) : norm;
+}
+
+function isJunkDrawerPath(relPath: string, sourceRoots: readonly string[]): string | null {
+  const parts = stripMatchingSourceRoot(relPath, sourceRoots).split("/");
   const fileName = parts[parts.length - 1] ?? "";
   const stem = fileName.replace(/\.(?:d\.)?(?:[cm]?[tj]sx?)$/i, "");
   if (JUNK_DRAWER_NAMES.has(stem.toLowerCase()) || JUNK_SUFFIX_RE.test(stem)) {
@@ -308,7 +320,7 @@ export function checkFileStructure(
   if (isTestFile) {
     return findings;
   }
-  const junkName = isJunkDrawerPath(parsed.relPath);
+  const junkName = isJunkDrawerPath(parsed.relPath, config.sourceRoots);
   if (junkName !== null) {
     findings.push(
       createFinding({

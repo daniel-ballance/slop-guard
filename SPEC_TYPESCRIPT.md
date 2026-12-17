@@ -111,10 +111,11 @@ repo/
 ### Enforcing Separation of Concerns & Preventing Monoliths
 
 1. **Layered boundaries enforced directly in `slop-guard-ts` (`layer_rules` + `domain-purity` + `ui-forbidden-import`) and `oxlint` (`import/no-cycle`):**
-   * `src/domain/**`: may import ONLY `src/domain/**` and an explicit pure allowlist (`zod`), AND may NOT access ambient impure globals (`fetch`, `process`, `Date.now`, `new Date()`, `Math.random`, `crypto.randomUUID`, `setTimeout`, `setInterval`, `performance.now`, `window`, `document`, `localStorage`, `console`) — inject clocks/IDs/I/O through explicit ports.
+   * `src/domain/**`: may import ONLY `src/domain/**` (resolving ESM `.js`/`.mjs`/`.cjs`/`.jsx` and extensionless specifiers to `.ts`/`.tsx`/`.mts`/`.cts` targets) and an explicit pure allowlist (`zod`), AND may NOT access ambient impure globals (`fetch`, `process`, `Date.now`, `new Date()`, `Math.random`, `crypto.randomUUID`, `setTimeout`, `setInterval`, `performance.now`, `window`, `document`, `localStorage`, `console`) — inject clocks/IDs/I/O through explicit ports.
    * `src/services/**`: depends only on `src/domain/**` and `src/telemetry/**` (ports for persistence/clients).
    * `src/interfaces/api/**`: depends on `src/domain/**`, `src/services/**`, `src/telemetry/**`, `src/_shims/**` — never `src/db/**` or `src/clients/**`.
    * `src/interfaces/ui/**` (browser boundary): forbidden from importing `node:*`, `src/db/**`, `src/clients/**`, `src/services/**`, `src/telemetry/**`, or `src/bootstrap/**` — consumes only browser-safe contracts (`src/domain/**` or `src/interfaces/ui/**`).
+   * Production modules may never import `test_roots` or co-located `*.test.*`/`*.spec.*` files (`layer-boundary-violation`), and `layer_rules` match both exact paths and ESM `.js`/extensionless specifiers resolving to forbidden `.ts` targets.
    * Only **`src/bootstrap/**`** wires concrete DB connections, clients, repositories, services, telemetry, and HTTP adapters.
    * Zero circular dependencies (`oxlint import/no-cycle`) and zero dead files/exports/deps (`knip`).
 2. **Hard AST size & complexity caps (`slop-guard-ts` + `oxlint`):**
@@ -161,14 +162,15 @@ repo/
   * `no-dynamic-eval-outside-shims`: `eval(...)`, `(0, eval)(...)`, `globalThis.eval(...)`, `globalThis["eval"](...)`, `window["eval"](...)`, `new Function(...)`, `Function(...)`, `globalThis.Function(...)`, `node:vm`, `require(...)`, `createRequire(...)`.
   * `no-global-mutation-outside-shims`: `globalThis[k] = ...`, `Object.assign(globalThis, ...)`, `Reflect.set(...)`, namespace mutation.
   * `no-dynamic-import`: `import(...)` outside `bootstrap_paths` (except literal-specifier `import("./...")` inside `ui_paths` when `react = true`, supporting `React.lazy` route splitting).
-  * `no-untyped-js-in-src`: `.js`/`.mjs`/`.cjs`/`.jsx` files inside TypeScript `source_roots`.
-  * `no-ambient-escape-outside-shims`: `.d.ts` files, `declare module`, or `declare global` outside allowlisted ambient files (e.g., `src/vite-env.d.ts`) or `shim_paths`.
-* **Shadow-config & visibility integrity (ALWAYS blocking, non-waivable):**
-  * `no-shadow-tool-config`: reject nested `.oxlintrc*`, `oxlint.config.*`, `.oxfmtrc*`, `tsconfig*.json`, `eslint.config.*`, `.eslintrc*`, `biome.json*`, `vitest.config.*`, `vite.config.*`, `stryker.config.*`, `knip.*`, `playwright.config.*`, `babel.config.*`, `.dependency-cruiser.*`, `.npmrc`, `.pnpmfile.cjs`, `slop-guard.toml`, `waivers.toml`, or unallowlisted `package.json` inside root / `source_roots` / `test_roots` (auto-allowing declared `pnpm-workspace.yaml` / `"workspaces"` member `package.json` manifests).
+  * `no-untyped-js-in-src`: `.js`/`.mjs`/`.cjs`/`.jsx` files inside TypeScript `source_roots`, unless explicitly listed under base-policy `[ts].allowed_js_paths` (allowed JS files are still parsed with `oxc-parser` and checked by all AST guardrails).
+  * `no-ambient-escape-outside-shims`: `.d.ts`/`.d.mts`/`.d.cts` files, `declare module`, `declare global`, ambient `declare function`, or ambient `declare` variable/class declarations outside allowlisted ambient files (e.g., `src/vite-env.d.ts`) or `shim_paths` (non-ambient TypeScript function overload signatures and nominal `declare const <id>: unique symbol` brands are permitted).
+* **Shadow-config, lockfile & visibility integrity (ALWAYS blocking, non-waivable):**
+  * `no-shadow-tool-config`: reject nested `.oxlintrc*`, `oxlint.config.*`, `.oxfmtrc*`, `tsconfig*.json`, `eslint.config.*`, `.eslintrc*`, `biome.json*`, `vitest.config.*`, `vite.config.*`, `stryker.config.*`, `knip.*`, `playwright.config.*`, `babel.config.*`, `.dependency-cruiser.*`, `.npmrc`, `.pnpmfile.cjs`, `slop-guard.toml`, `waivers.toml`, or unallowlisted `package.json` inside root / `source_roots` / `test_roots` (auto-allowing declared `pnpm-workspace.yaml` / `"workspaces"` member `package.json` and `tsconfig.json` files, plus exact repo-relative paths declared in base-policy `[ts].extra_allowed_tool_configs`).
+  * `conflicting-lockfiles`: reject competing lockfiles (`pnpm-lock.yaml` + `package-lock.json`, or any unsupported lockfile alongside a supported one) unless base policy declares `[ts].authoritative_lockfile = "pnpm-lock.yaml"` (or `"package-lock.json"`); fails closed if the declared authoritative lockfile is missing or an unrecognized third lockfile exists, while both lockfiles remain protected paths.
   * `tracked-gitignored-file`: run `git ls-files -i --exclude-standard` and block any tracked-but-gitignored file (which `oxlint` skips while `tsc` includes).
-  * `empty-role-path`: block when a configured role path (`domain_paths`, `ui_paths`, `hooks_paths`, `bootstrap_paths`) matches zero files (prevents vacuous greens like default `src/interfaces/ui` on Electron's `src/renderer`).
-  * `protected-config-modified` (when `--protect-configs` is active without explicit human-set `--allow-config-changes`): block PR diffs modifying protected rubric/config/CI paths.
-  * Explicit unsupported-file reporting in `doctor` and `check` summary (e.g., `.svelte`, `.vue`, `.astro` files) with optional `fail_on_unsupported_extensions = true`.
+  * `empty-role-path`: block when a configured role path (`domain_paths`, `ui_paths`, `hooks_paths`, `bootstrap_paths`, `sanitizer_paths`) matches zero files (prevents vacuous greens like default `src/interfaces/ui` on Electron's `src/renderer`).
+  * `protected-config-modified` (when `--protect-configs` is active without explicit human-set `--allow-config-changes`): block PR diffs modifying protected rubric/config/workflow/gate paths (defaults include root configs, both lockfiles, `.npmrc`, `.pnpmfile.cjs`, `scripts/check.ts`, `scripts/check.sh`, `.github`, declared workspace members' `package.json`/`tsconfig.json`/`package-lock.json`, all `extra_allowed_tool_configs`, and `[ts].extra_protected_paths`).
+  * Workspace test discovery & visibility: auto-discovers root and per-workspace `tests/`, `test/`, and `__tests__/` directories (from the immutable base tree when `--policy-ref` is active) and classifies co-located `*.test.*`/`*.spec.*` files as tests; `doctor` reports both unsupported UI extensions (`.svelte`, `.vue`, `.astro`, with optional `fail_on_unsupported_extensions = true`) and first-party JS/TS files outside `source_roots`/`test_roots` (`unscannedCodeFiles`).
 * **The sole sanctioned outlet (`src/_shims/`):**
   * Exact canonical `shim_paths` prefix; barrel `index.ts` restricted to pure local `export` re-exports only (no external package re-export laundering); capped by `max_shim_files`.
   * Every shim module requires a leading JSDoc with `SHIM(<pkg>): <concrete reason>` and `Remove when: <pkg> >= <semver>` (where `<pkg>` matches `SHIM(<pkg>)`) OR `Remove when: review-by: YYYY-MM-DD`.
@@ -192,21 +194,21 @@ Enabled **only** when a project opts into React (`react = true`):
 ### 1. Unit, Property & Anti-Gaming (`Vitest` 5 + `fast-check` 4)
 
 * Configure Vitest with `restoreMocks: true`, `clearMocks: true`, `sequence: { shuffle: true }`, **`expect: { requireAssertions: true }`**, explicit `include: ["tests/**/*.test.{ts,tsx}"]`, explicit `exclude: ["**/node_modules/**", "**/dist/**", "**/.stryker-tmp/**", "**/artifacts/**"]`, and **`coverage: { provider: "v8", include: ["src/**/*.{ts,tsx}"], thresholds: { lines: 85, branches: 85, functions: 85, statements: 85 } }`** (pinned matching `@vitest/coverage-v8`).
-* **Anti-gaming checks (`slop-guard-ts` + structural JUnit XML gate):**
-  * Ban `.skip`, `.only`, `.todo`, `.fails`, `skipIf`, `runIf`, `ctx.skip()`, `xit`, `xdescribe`, `xtest`, `fit`, `fdescribe`, options-object `{ skip: true }` / `{ only: true }` / `{ fails: true }` / `{ todo: true }`, empty `test.each([])` / `it.each([])` / `describe.each([])`, aliased `vitest` skips, and `vi.stubEnv("VITEST", ...)` in `tests/`.
-  * Ban `process.env.VITEST`, `import.meta.vitest`, `process.env.NODE_ENV === "test"`, and `import "vitest"` inside `source_roots`.
-  * Ban behavioral tests from reading `src/` files via `fs.readFileSync`/`readFile` (ignoring temp-dir paths).
-  * **Structural JUnit XML gate** (`slop-guard-ts check --junit <xml> --min-tests <N>`): parse XML structurally via `fast-xml-parser` (with entities disabled), count actual `<testcase>` elements and `<skipped/>` children directly, reject inconsistent header totals, zero skipped/errored/failed cases, and enforce `executed >= min-tests`.
+* **Anti-gaming checks (`slop-guard-ts` + structural JUnit XML gate, supporting both Vitest and `node:test`):**
+  * Ban `.skip`, `.only`, `.todo`, `.fails`, `skipIf`, `runIf`, `ctx.skip()`, `ctx.todo()`, subtest skips (`t.test.skip`, `t.test(..., { skip })`), `xit`, `xdescribe`, `xtest`, `fit`, `fdescribe`, non-falsy options-object `{ skip }` / `{ only }` / `{ fails }` / `{ todo }` (allowing explicit `false`/`undefined`), empty `test.each([])` / `it.each([])` / `describe.each([])`, aliased `vitest` and default-imported `node:test` skips, and `vi.stubEnv("VITEST", ...)` in tests.
+  * Ban `process.env.VITEST`, `process.env.NODE_TEST_CONTEXT`, `import.meta.vitest`, `process.env.NODE_ENV === "test"`, `import "vitest"`, and `import "node:test"` inside `source_roots`.
+  * Ban behavioral tests from reading production code files under `source_roots` via `fs.readFileSync`/`readFile`/`readdirSync` (ignoring temp-dir paths and explicit non-code manifest/doc extensions such as `.json` and `.md`).
+  * **Structural JUnit XML gate** (`slop-guard-ts check --junit <xml> --min-tests <N>`): parse XML structurally via `fast-xml-parser` (with entities disabled), count actual `<testcase>` elements and `<skipped/>` children directly, support multi-file `node --test --test-reporter=junit` output (`file::classname::name` dedupe), reject unnamed `<testcase/>` elements, `disabled > 0`, `todo`/`pending`/`cancelled` statuses, and inconsistent header totals, require zero skipped/errored/failed cases, and enforce `executed >= min-tests`.
 * **Property & stateful testing (`fast-check` 4):** Use `fc.assert(fc.property(...))` and `fc.commands` / `fc.modelRun` for domain invariants and state transitions with deterministic logged seeds.
 
-### 2. Ratcheted Mutation Testing (`Stryker` 10 + `@stryker-mutator/vitest-runner`)
+### 2. Ratcheted Mutation Testing (`Stryker` 10 + `@stryker-mutator/vitest-runner` or command runner)
 
-* Scope strictly to pure `src/domain/**/*.ts` in Tier 3 / nightly, with explicit `"plugins": ["@stryker-mutator/vitest-runner"]` and TS 6.0.3 `packageExtensions` pin.
+* Scope strictly to pure `src/domain/**/*.ts` (or explicitly configured `domain_paths`) in Tier 3 / nightly, with explicit `"plugins": ["@stryker-mutator/vitest-runner"]` and TS 6.0.3 `packageExtensions` pin (or Stryker's built-in `command` runner for `node --test` suites).
 * Default report path: `reports/mutation/mutation.json`.
 * Parse via `slop-guard-ts check --stryker-report <json> --stryker-min-score 0.80`:
-  * Validate schema, verify `config.mutate` covers all `domain_paths` files, count `files[*].mutants` statuses (`Killed`, `Timeout`, `Survived`, `NoCoverage`, `CompileError`, `RuntimeError`, `Ignored`, `Pending`).
-  * Treat `Killed + Timeout` as detected (mutants in loops legitimately time out); fail loudly on `total === 0`, `CompileError > 0`, `RuntimeError > 0`, `Pending > 0`, `NoCoverage > 0`, or `Ignored > 0`.
-  * Compute score over full denominator `(Killed + Timeout) / (Killed + Timeout + Survived + NoCoverage + CompileError + RuntimeError + Ignored)`.
+  * Validate schema, reject path traversal keys and non-existent or stale `"source"` snapshots, verify coverage of all executable `domain_paths` files, and count `files[*].mutants` statuses (`Killed`, `Timeout`, `Survived`, `NoCoverage`, `CompileError`, `RuntimeError`, `Ignored`, `Pending`).
+  * Treat `Killed + Timeout` as detected (mutants in loops legitimately time out); fail loudly on `total === 0`, `killed === 0`, `CompileError > 0`, `RuntimeError > 0`, `Pending > 0`, `NoCoverage > 0`, or `Ignored > 0`.
+  * Compute score over full denominator `(Killed + Timeout) / (Killed + Timeout + Survived + NoCoverage + CompileError + RuntimeError + Ignored)` and independently enforce the floor over `domain_paths` files so non-domain files cannot pad domain scores.
 
 ### 3. Generic OpenTelemetry & Immutable Exporter Scrubbing
 
@@ -246,7 +248,7 @@ Enabled **only** when a project opts into React (`react = true`):
 
 | Protected Surface | Enforcement Mechanism | Human Approval Trigger |
 | :--- | :--- | :--- |
-| `slop-guard.toml`, `waivers.toml`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `tsconfig*.json`, `.oxlintrc.json`, `.oxfmtrc.json`, `vitest.config.*`, `stryker.config.*`, `knip.json`, `.github/**` | `.github/CODEOWNERS` + branch protection + trusted static job `--policy-ref <base-sha>` + `--protect-configs` | Explicit owner review + workflow input for intentional rubric updates |
+| `slop-guard.toml`, `waivers.toml`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `package-lock.json`, `.npmrc`, workspace `package.json`/`tsconfig*.json`, `.oxlintrc.json`, `.oxfmtrc.json`, `vitest.config.*`, `stryker.config.*`, `knip.json`, `scripts/check.*`, `.github/**` | `.github/CODEOWNERS` + branch protection + isolated static check `--policy-ref <base-sha>` + `--protect-configs` | Explicit owner review + `--allow-config-changes` (or workflow input) for intentional rubric updates |
 | `src/_shims/**`, `migrations/**`, `verification/feature_map.yaml` | `.github/CODEOWNERS` + lockfile semver retirement & migration verification | Human review of workaround justification, expiry, or schema change |
 | Acceptance & regression | Live verification driver executes compiled artifacts against `feature_map.yaml`; differential `--base` ratchet blocks new debt while permitting brownfield shrinkage | Every PR must ship verifiable proof artifacts without mutating the rubric |
 
@@ -258,7 +260,8 @@ Do **not** install `slop-guard-ts` inside the guarded repository's `package.json
 
 ### Single Policy File (`slop-guard.toml`) & Python Parity
 
-* **One canonical file:** `slop-guard.toml` at repo root using a `[ts]` table (polyglot repos like `ara` can coexist cleanly with Python without touching `package.json` on every dependency bump), plus `waivers.toml` (`[[waiver]]` with `rule`, `path`, `reason`, `expires`).
+* **One canonical file:** `slop-guard.toml` at repo root using a `[ts]` table (polyglot repos can coexist cleanly with `[python]`—`slop-guard-ts init` preserves existing tables and appends `[ts]` idempotently—without touching `package.json` on every dependency bump), plus `waivers.toml` (`[[waiver]]` with `rule`, `path`, `reason`, `expires`).
+* **Fail-closed first-adoption bootstrap flow:** When `--policy-ref <base>` points at a commit that has no `slop-guard.toml` yet, `slop-guard-ts` intentionally refuses to load the working tree's `slop-guard.toml` and prints bootstrap guidance. Land the initial `slop-guard.toml` in a human-reviewed adoption PR verified with `slop-guard-ts check . --base <base> --protect-configs --allow-config-changes` (omitting `--policy-ref` only on that config-only adoption PR); once merged, every subsequent PR enforces `--base <base> --policy-ref <base> --protect-configs`.
 * **Verbatim CLI & JSON contract parity with Python `slop-guard`:**
   * Commands: `init`, `check`, `explain`, `doctor`.
   * Flags: `--json`, `--base`, `--policy-ref`, `--junit`, `--min-tests`, `--stryker-report`, `--stryker-min-score`, `--protect-configs`, `--allow-config-changes`, `--dry-run`, `--github`, `--react`.

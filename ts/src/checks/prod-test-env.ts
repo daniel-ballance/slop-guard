@@ -16,7 +16,12 @@ import {
   type ParsedSource,
 } from "../syntax.ts";
 
-const BANNED_TEST_ENV_VARS = new Set(["VITEST", "VITEST_WORKER_ID", "JEST_WORKER_ID"]);
+const BANNED_TEST_ENV_VARS = new Set([
+  "VITEST",
+  "VITEST_WORKER_ID",
+  "JEST_WORKER_ID",
+  "NODE_TEST_CONTEXT",
+]);
 
 interface EnvBindings {
   readonly envAliases: ReadonlySet<string>;
@@ -274,8 +279,17 @@ function checkSwitchOrIncludesNodeEnv(
     : null;
 }
 
+function isForbiddenTestRunnerImport(spec: string | null): spec is string {
+  return (
+    spec === "vitest" ||
+    spec?.startsWith("vitest/") === true ||
+    spec === "node:test" ||
+    spec?.startsWith("node:test/") === true
+  );
+}
+
 /**
- * Inspect production source files for test-environment branching or vitest imports/re-exports.
+ * Inspect production source files for test-environment branching or vitest/node:test imports.
  */
 export function checkProdTestDetection(parsed: ParsedSource): readonly Finding[] {
   const bindings = collectEnvBindings(parsed.program);
@@ -297,7 +311,7 @@ export function checkProdTestDetection(parsed: ParsedSource): readonly Finding[]
       node.type === "ExportAllDeclaration"
     ) {
       const spec = staticStringValue(getNodeProp(node, "source"));
-      if (spec === "vitest" || spec?.startsWith("vitest/")) {
+      if (isForbiddenTestRunnerImport(spec)) {
         findings.push(
           createFinding({
             rule: "no-test-detection-in-src",

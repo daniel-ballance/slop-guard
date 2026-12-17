@@ -5,7 +5,7 @@
 import path from "node:path";
 import semver from "semver";
 import { parse as parseYaml } from "yaml";
-import { normalizeRelPath } from "../config.ts";
+import { normalizeRelPath, type AuthoritativeLockfile } from "../config.ts";
 import { isRecord } from "../syntax.ts";
 
 export interface LockfileSnapshot {
@@ -23,6 +23,22 @@ export type VersionLookupResult =
 
 const DEP_GROUPS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 const CONFLICT_PREFIX = "__CONFLICT__:";
+
+function makeSnapshot(
+  kind: LockfileSnapshot["kind"],
+  filePath: string | null,
+  importerPrefix: string,
+  parseError: string | null,
+): LockfileSnapshot {
+  return {
+    kind,
+    filePath,
+    importerPrefix,
+    pnpmImporters: new Map(),
+    npmPackagesByPath: new Map(),
+    parseError,
+  };
+}
 
 function stripPeerAndBuildSuffixes(rawVersion: string): string {
   const withoutPeers = (rawVersion.split("(")[0] ?? rawVersion).trim();
@@ -65,14 +81,12 @@ function parsePnpmLock(text: string, importerPrefix: string): LockfileSnapshot {
   try {
     const parsed = parseYaml(text);
     if (!isRecord(parsed)) {
-      return {
-        kind: "pnpm",
-        filePath: "pnpm-lock.yaml",
+      return makeSnapshot(
+        "pnpm",
+        "pnpm-lock.yaml",
         importerPrefix,
-        pnpmImporters: new Map(),
-        npmPackagesByPath: new Map(),
-        parseError: "pnpm-lock.yaml root is not a YAML mapping",
-      };
+        "pnpm-lock.yaml root is not a YAML mapping",
+      );
     }
     const importers = new Map<string, ReadonlyMap<string, string>>();
     const rawImporters = parsed["importers"];
@@ -85,23 +99,17 @@ function parsePnpmLock(text: string, importerPrefix: string): LockfileSnapshot {
       }
     }
     return {
-      kind: "pnpm",
-      filePath: "pnpm-lock.yaml",
-      importerPrefix,
+      ...makeSnapshot("pnpm", "pnpm-lock.yaml", importerPrefix, null),
       pnpmImporters: importers,
-      npmPackagesByPath: new Map(),
-      parseError: null,
     };
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
-    return {
-      kind: "pnpm",
-      filePath: "pnpm-lock.yaml",
+    return makeSnapshot(
+      "pnpm",
+      "pnpm-lock.yaml",
       importerPrefix,
-      pnpmImporters: new Map(),
-      npmPackagesByPath: new Map(),
-      parseError: `Failed to parse pnpm-lock.yaml: ${msg}`,
-    };
+      `Failed to parse pnpm-lock.yaml: ${msg}`,
+    );
   }
 }
 
@@ -109,14 +117,12 @@ function parseNpmLock(text: string, importerPrefix: string): LockfileSnapshot {
   try {
     const parsed: unknown = JSON.parse(text);
     if (!isRecord(parsed)) {
-      return {
-        kind: "npm",
-        filePath: "package-lock.json",
+      return makeSnapshot(
+        "npm",
+        "package-lock.json",
         importerPrefix,
-        pnpmImporters: new Map(),
-        npmPackagesByPath: new Map(),
-        parseError: "package-lock.json root is not a JSON object",
-      };
+        "package-lock.json root is not a JSON object",
+      );
     }
     const packagesByPath = new Map<string, string>();
     const rawPackages = parsed["packages"];
@@ -128,46 +134,93 @@ function parseNpmLock(text: string, importerPrefix: string): LockfileSnapshot {
       }
     }
     return {
-      kind: "npm",
-      filePath: "package-lock.json",
-      importerPrefix,
-      pnpmImporters: new Map(),
+      ...makeSnapshot("npm", "package-lock.json", importerPrefix, null),
       npmPackagesByPath: packagesByPath,
-      parseError: null,
     };
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
-    return {
-      kind: "npm",
-      filePath: "package-lock.json",
+    return makeSnapshot(
+      "npm",
+      "package-lock.json",
       importerPrefix,
-      pnpmImporters: new Map(),
-      npmPackagesByPath: new Map(),
-      parseError: `Failed to parse package-lock.json: ${msg}`,
-    };
+      `Failed to parse package-lock.json: ${msg}`,
+    );
   }
 }
 
-/**
- * Parse lockfile contents from disk or git tree snapshot, rejecting conflicting lockfiles.
- */
-export function parseLockfileSnapshot(inputs: {
+interface LockfileInputs {
   readonly pnpmLockText: string | null;
   readonly packageLockText: string | null;
   readonly unsupportedLockName: string | null;
   readonly importerPrefix?: string;
-}): LockfileSnapshot {
-  const importerPrefix = normalizeRelPath(inputs.importerPrefix ?? "");
-  if (inputs.pnpmLockText !== null && inputs.packageLockText !== null) {
-    return {
-      kind: "conflict",
-      filePath: "pnpm-lock.yaml",
+  readonly authoritativeLockfile?: AuthoritativeLockfile | null;
+}
+
+function parseExplicitAuthoritativeLock(
+  authoritative: AuthoritativeLockfile,
+  inputs: LockfileInputs,
+  importerPrefix: string,
+): LockfileSnapshot {
+  if (inputs.unsupportedLockName !== null) {
+    return makeSnapshot(
+      "conflict",
+      inputs.unsupportedLockName,
       importerPrefix,
-      pnpmImporters: new Map(),
-      npmPackagesByPath: new Map(),
-      parseError:
-        "Conflicting lockfiles found (`pnpm-lock.yaml` and `package-lock.json`). Keep a single authoritative lockfile.",
-    };
+      `Unrecognized lockfile '${inputs.unsupportedLockName}' conflicts with authoritative_lockfile '${authoritative}'.`,
+    );
+  }
+  const text = authoritative === "pnpm-lock.yaml" ? inputs.pnpmLockText : inputs.packageLockText;
+  if (text === null) {
+    return makeSnapshot(
+      "conflict",
+      authoritative,
+      importerPrefix,
+      `Declared authoritative_lockfile '${authoritative}' is missing from repository root.`,
+    );
+  }
+  return authoritative === "pnpm-lock.yaml"
+    ? parsePnpmLock(text, importerPrefix)
+    : parseNpmLock(text, importerPrefix);
+}
+
+function detectImplicitConflict(
+  inputs: LockfileInputs,
+  importerPrefix: string,
+): LockfileSnapshot | null {
+  if (inputs.pnpmLockText !== null && inputs.packageLockText !== null) {
+    return makeSnapshot(
+      "conflict",
+      "pnpm-lock.yaml",
+      importerPrefix,
+      'Conflicting lockfiles found (`pnpm-lock.yaml` and `package-lock.json`). Keep a single lockfile, or declare `authoritative_lockfile = "pnpm-lock.yaml"` (or `"package-lock.json"`) in base `slop-guard.toml`.',
+    );
+  }
+  if (
+    inputs.unsupportedLockName !== null &&
+    (inputs.pnpmLockText !== null || inputs.packageLockText !== null)
+  ) {
+    const existing = inputs.pnpmLockText !== null ? "pnpm-lock.yaml" : "package-lock.json";
+    return makeSnapshot(
+      "conflict",
+      inputs.unsupportedLockName,
+      importerPrefix,
+      `Conflicting lockfiles found ('${inputs.unsupportedLockName}' alongside '${existing}').`,
+    );
+  }
+  return null;
+}
+
+/**
+ * Parse lockfile contents from disk or git tree snapshot, rejecting unconfigured conflicting lockfiles.
+ */
+export function parseLockfileSnapshot(inputs: LockfileInputs): LockfileSnapshot {
+  const importerPrefix = normalizeRelPath(inputs.importerPrefix ?? "");
+  if (inputs.authoritativeLockfile !== undefined && inputs.authoritativeLockfile !== null) {
+    return parseExplicitAuthoritativeLock(inputs.authoritativeLockfile, inputs, importerPrefix);
+  }
+  const conflict = detectImplicitConflict(inputs, importerPrefix);
+  if (conflict !== null) {
+    return conflict;
   }
   if (inputs.pnpmLockText !== null) {
     return parsePnpmLock(inputs.pnpmLockText, importerPrefix);
@@ -176,23 +229,14 @@ export function parseLockfileSnapshot(inputs: {
     return parseNpmLock(inputs.packageLockText, importerPrefix);
   }
   if (inputs.unsupportedLockName !== null) {
-    return {
-      kind: "unsupported",
-      filePath: inputs.unsupportedLockName,
+    return makeSnapshot(
+      "unsupported",
+      inputs.unsupportedLockName,
       importerPrefix,
-      pnpmImporters: new Map(),
-      npmPackagesByPath: new Map(),
-      parseError: `Unsupported lockfile '${inputs.unsupportedLockName}'. Only pnpm-lock.yaml and package-lock.json are supported for semver shim retirement.`,
-    };
+      `Unsupported lockfile '${inputs.unsupportedLockName}'. Only pnpm-lock.yaml and package-lock.json are supported for semver shim retirement.`,
+    );
   }
-  return {
-    kind: "none",
-    filePath: null,
-    importerPrefix,
-    pnpmImporters: new Map(),
-    npmPackagesByPath: new Map(),
-    parseError: null,
-  };
+  return makeSnapshot("none", null, importerPrefix, null);
 }
 
 function findOwningPnpmImporter(

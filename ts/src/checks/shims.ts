@@ -13,6 +13,7 @@ import {
   staticStringValue,
   type ParsedSource,
 } from "../syntax.ts";
+import { expandTsTargetCandidates } from "./imports.ts";
 import { resolveInstalledPackageVersion, type LockfileSnapshot } from "./lockfile.ts";
 
 const SHIM_TAG_RE = /SHIM\(([^)\s]+)\):[ \t]*([^\r\n]+)/;
@@ -60,7 +61,12 @@ function checkShimBarrelIndex(parsed: ParsedSource, config: SlopGuardConfig): re
       spec !== null && spec.startsWith("./")
         ? normalizeRelPath(path.posix.normalize(path.posix.join(barrelDir, spec)))
         : null;
-    if (resolved === null || !isUnderAny(resolved, config.shimPaths)) {
+    const inShims =
+      resolved !== null &&
+      expandTsTargetCandidates(resolved).some((candidate) =>
+        isUnderAny(candidate, config.shimPaths),
+      );
+    if (!inShims) {
       findings.push(
         createFinding({
           rule: "shim-index-exports-only",

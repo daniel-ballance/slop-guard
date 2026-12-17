@@ -80,7 +80,7 @@ function pushShadowFinding(findings: Finding[], childRel: string): void {
       path: childRel,
       line: 1,
       blocking: true,
-      message: `Unallowlisted tool config '${childRel}'. Consolidate into allowlisted root config files.`,
+      message: `Unallowlisted tool config '${childRel}'. Consolidate into allowlisted root configs or add the exact path to [ts].extra_allowed_tool_configs.`,
     }),
   );
 }

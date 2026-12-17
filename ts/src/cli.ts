@@ -8,20 +8,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import semver from "semver";
+import { renderCheckOutput, renderDoctorText } from "./cli-format.ts";
 import { loadConfig, type SlopGuardConfig } from "./config.ts";
 import { runDoctor } from "./doctor.ts";
 import { discoverFilesOnDisk } from "./files.ts";
-import {
-  createFinding,
-  findingToDict,
-  formatFinding,
-  RULE_CATALOG,
-  type Finding,
-} from "./findings.ts";
+import { createFinding, RULE_CATALOG, type Finding } from "./findings.ts";
 import { evaluateJunitXml, evaluateStrykerReport } from "./gates.ts";
 import { GitTrustError } from "./git.ts";
 import { applyInit } from "./init.ts";
-import { checkResultToPayload, evaluateCheck, type CheckResult } from "./ratchet.ts";
+import { evaluateCheck } from "./ratchet.ts";
 
 export const VERSION = "0.1.0";
 
@@ -94,40 +89,15 @@ function runOptionalGates(
   return { gatePayload, findings };
 }
 
-function renderCheckOutput(
-  result: CheckResult,
-  allViolations: readonly Finding[],
-  gatePayload: Record<string, unknown>,
-  asJson: boolean,
-): void {
-  if (asJson) {
-    const payload = {
-      ...checkResultToPayload(result),
-      ok: allViolations.length === 0,
-      violation_count: allViolations.length,
-      violations: allViolations.map((item) => findingToDict(item)),
-      ...(Object.keys(gatePayload).length > 0 ? { gates: gatePayload } : {}),
-    };
-    console.log(JSON.stringify(payload, null, 2));
-    return;
+function resolveTargetDir(rawPath: string | undefined): string {
+  const targetRoot = path.resolve(rawPath ?? ".");
+  if (!fs.existsSync(targetRoot)) {
+    throw new Error(`Target path does not exist: '${targetRoot}'.`);
   }
-  if (allViolations.length > 0) {
-    for (const item of allViolations) {
-      console.log(formatFinding(item));
-    }
-    console.log(`\nslop-guard-ts failed with ${String(allViolations.length)} violation(s).`);
-    return;
+  if (!fs.statSync(targetRoot).isDirectory()) {
+    throw new Error(`Target path must be a repository directory, not a file: '${targetRoot}'.`);
   }
-  const suffix =
-    result.baseSha !== null
-      ? ` (${String(result.grandfatheredCount)} grandfathered, ${String(result.resolvedCount)} resolved vs ${result.baseSha.slice(0, 8)})`
-      : "";
-  console.log(`slop-guard-ts passed: 0 violations${suffix}.`);
-  if (result.unsupportedFiles.length > 0) {
-    console.log(
-      `warning: ${String(result.unsupportedFiles.length)} unsupported source file(s) not scanned (run \`slop-guard-ts doctor\` for list).`,
-    );
-  }
+  return targetRoot;
 }
 
 function runCheckCommand(argv: readonly string[]): number {
@@ -147,7 +117,7 @@ function runCheckCommand(argv: readonly string[]): number {
     },
   });
 
-  const targetRoot = path.resolve(positionals[0] ?? ".");
+  const targetRoot = resolveTargetDir(positionals[0]);
   const config = loadConfig(targetRoot, values["policy-ref"]);
   const versionErr = checkRequiredVersion(config.requiredVersion);
   const result = evaluateCheck(targetRoot, config, {
@@ -183,7 +153,7 @@ function runInitCommand(argv: readonly string[]): number {
       json: { type: "boolean", default: false },
     },
   });
-  const actions = applyInit(path.resolve(positionals[0] ?? "."), {
+  const actions = applyInit(resolveTargetDir(positionals[0]), {
     dryRun: values["dry-run"],
     includeGithub: values.github,
     nodeVersion: values["node-version"],
@@ -257,34 +227,12 @@ function runDoctorCommand(argv: readonly string[]): number {
     allowPositionals: true,
     options: { json: { type: "boolean", default: false } },
   });
-  const report = runDoctor(path.resolve(positionals[0] ?? "."));
+  const report = runDoctor(resolveTargetDir(positionals[0]));
   if (values.json) {
     console.log(JSON.stringify(report, null, 2));
     return 0;
   }
-  console.log(`slop-guard-ts ${VERSION} (Node ${report.nodeVersion})`);
-  console.log(`repo:         ${report.repoRoot} (git=${String(report.isGitRepo)})`);
-  console.log(`lockfile:     ${report.lockfileKind}`);
-  console.log(`workspaces:   ${report.workspaceMembers.join(", ") || "<single-package>"}`);
-  console.log(`source_roots: ${report.sourceRoots.join(", ") || "<none>"}`);
-  console.log(`test_roots:   ${report.testRoots.join(", ") || "<none>"}`);
-  console.log(
-    `react:        enabled=${String(report.reactEnabled)} detected=${String(report.reactDetected)} (compiler=${String(report.reactCompilerEnabled)})`,
-  );
-  console.log(
-    `files:        ts=${String(report.discoveredCounts.tsFiles)} js=${String(report.discoveredCounts.jsFiles)} tests=${String(report.discoveredCounts.testFiles)} unsupported=${String(report.discoveredCounts.unsupportedFiles)}`,
-  );
-  if (report.unsupportedFiles.length > 0) {
-    console.log(`uncovered:    ${report.unsupportedFiles.slice(0, 10).join(", ")}`);
-  }
-  for (const [role, paths] of Object.entries(report.optionalRoles)) {
-    console.log(`${role.padEnd(14)}${paths.join(", ") || "<disabled>"}`);
-  }
-  console.log(`waivers:      ${String(report.waiverCount)}`);
-  const present = Object.entries(report.availableTools)
-    .filter(([, loc]) => loc !== null)
-    .map(([name]) => name);
-  console.log(`tools found:  ${present.join(", ")}`);
+  renderDoctorText(report, VERSION);
   return 0;
 }
 

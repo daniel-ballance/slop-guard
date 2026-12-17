@@ -25,6 +25,8 @@ export const BANNED_TEST_MODIFIERS = new Set([
 ]);
 const BANNED_TEST_OPTION_KEYS = new Set(["skip", "only", "todo", "fails"]);
 const TEMP_TOKENS = new Set(["tmp", "temp", "tmpdir", "mkdtemp", "tempdir"]);
+const NON_SOURCE_DATA_EXT_RE =
+  /\.(?:json|md|markdown|yaml|yml|toml|txt|csv|sql|css|svg|png|lock)$/i;
 
 export interface TestFileBindings {
   readonly runners: ReadonlySet<string>;
@@ -44,21 +46,21 @@ interface MutableTestBindings {
   readonly bannedOptionVars: Map<string, string>;
 }
 
-/**
- * Evaluate whether an AST node is statically truthy (`true`, `!0`).
- */
-function isStaticTruthy(node: AstNode | null): boolean {
+function isStaticFalsy(node: AstNode | null): boolean {
   if (node === null) {
-    return false;
+    return true;
   }
   const inner = unwrapExpr(node);
   if (inner.type === "Literal") {
-    return Boolean(inner["value"]);
+    return !inner["value"];
+  }
+  if (inner.type === "Identifier" && getStringProp(inner, "name") === "undefined") {
+    return true;
   }
   if (inner.type === "UnaryExpression" && getStringProp(inner, "operator") === "!") {
     const arg = getNodeProp(inner, "argument");
     const argInner = arg !== null ? unwrapExpr(arg) : null;
-    return argInner?.type === "Literal" && !argInner["value"];
+    return argInner?.type === "Literal" && Boolean(argInner["value"]);
   }
   return false;
 }
@@ -70,7 +72,7 @@ function classifyBannedOptionProp(prop: AstNode): string | null {
   const key = getNodeProp(prop, "key");
   const keyName = key !== null ? (getStringProp(key, "name") ?? staticStringValue(key)) : null;
   const val = getNodeProp(prop, "value");
-  if (keyName !== null && BANNED_TEST_OPTION_KEYS.has(keyName) && isStaticTruthy(val)) {
+  if (keyName !== null && BANNED_TEST_OPTION_KEYS.has(keyName) && !isStaticFalsy(val)) {
     return keyName;
   }
   if (
@@ -138,9 +140,18 @@ export function collectMemberChainWithConsts(
   return { root, props };
 }
 
-function recordImportSpecifier(item: AstNode, state: MutableTestBindings): void {
+function recordImportSpecifier(
+  item: AstNode,
+  sourceSpec: string,
+  state: MutableTestBindings,
+): void {
   const locName = getStringProp(getNodeProp(item, "local") ?? { type: "" }, "name");
   if (locName === null) {
+    return;
+  }
+  if (item.type === "ImportDefaultSpecifier" && sourceSpec === "node:test") {
+    state.runners.add(locName);
+    state.vitestNamespaces.add(locName);
     return;
   }
   if (item.type === "ImportNamespaceSpecifier" || item.type === "ImportDefaultSpecifier") {
@@ -163,7 +174,7 @@ function recordVitestImports(program: AstNode, state: MutableTestBindings): void
       continue;
     }
     for (const item of getNodeArrayProp(stmt, "specifiers")) {
-      recordImportSpecifier(item, state);
+      recordImportSpecifier(item, spec, state);
     }
   }
 }
@@ -265,6 +276,9 @@ function stripRelativePathPrefix(raw: string): string {
 
 function matchesSourceRootPath(rawPath: string, sourceRoots: readonly string[]): boolean {
   const stripped = stripRelativePathPrefix(rawPath.replaceAll("\\", "/"));
+  if (NON_SOURCE_DATA_EXT_RE.test(stripped)) {
+    return false;
+  }
   return sourceRoots.some((srcRoot) => {
     const cleanRoot = srcRoot.toLowerCase().replace(/^\/+|\/+$/g, "");
     return stripped === cleanRoot || stripped.startsWith(`${cleanRoot}/`);

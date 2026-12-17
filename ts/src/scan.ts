@@ -21,7 +21,7 @@ import {
   parseLockfileSnapshot,
   type LockfileSnapshot,
 } from "./checks/index.ts";
-import { normalizeRelPath, type SlopGuardConfig } from "./config.ts";
+import { normalizeRelPath, type AuthoritativeLockfile, type SlopGuardConfig } from "./config.ts";
 import { discoverFilesOnDisk, partitionTreeFiles, type DiscoveredFiles } from "./files.ts";
 import { createFinding, type Finding } from "./findings.ts";
 import {
@@ -77,7 +77,10 @@ function loadAncestorPnpmLockFromDisk(root: string): LockfileSnapshot | null {
   return null;
 }
 
-function loadLockfileFromDisk(root: string): LockfileSnapshot {
+function loadLockfileFromDisk(
+  root: string,
+  authoritativeLockfile: AuthoritativeLockfile | null,
+): LockfileSnapshot {
   const pnpmLockText = readOptionalDisk(path.join(root, "pnpm-lock.yaml"));
   const packageLockText = readOptionalDisk(path.join(root, "package-lock.json"));
   const unsupported = fs.existsSync(path.join(root, "yarn.lock"))
@@ -87,19 +90,57 @@ function loadLockfileFromDisk(root: string): LockfileSnapshot {
       : fs.existsSync(path.join(root, "bun.lockb"))
         ? "bun.lockb"
         : null;
-  if (pnpmLockText === null && packageLockText === null && unsupported === null) {
+  if (
+    authoritativeLockfile === null &&
+    pnpmLockText === null &&
+    packageLockText === null &&
+    unsupported === null
+  ) {
     const ancestor = loadAncestorPnpmLockFromDisk(root);
     if (ancestor !== null) {
       return ancestor;
     }
   }
-  return parseLockfileSnapshot({ pnpmLockText, packageLockText, unsupportedLockName: unsupported });
+  return parseLockfileSnapshot({
+    pnpmLockText,
+    packageLockText,
+    unsupportedLockName: unsupported,
+    authoritativeLockfile,
+  });
+}
+
+function detectUnsupportedLockInSet(pathSet: ReadonlySet<string>): string | null {
+  for (const name of ["yarn.lock", "bun.lock", "bun.lockb"]) {
+    if (pathSet.has(name)) {
+      return name;
+    }
+  }
+  return null;
+}
+
+function loadAncestorPnpmLockFromCommit(root: string, commitSha: string): LockfileSnapshot | null {
+  const prefix = getGitPrefix(root);
+  if (prefix.length === 0) {
+    return null;
+  }
+  const wsYaml = gitShowOptionalAtRepoRoot(root, commitSha, "pnpm-workspace.yaml");
+  const rootLock = gitShowOptionalAtRepoRoot(root, commitSha, "pnpm-lock.yaml");
+  if (wsYaml === null || rootLock === null) {
+    return null;
+  }
+  return parseLockfileSnapshot({
+    pnpmLockText: rootLock,
+    packageLockText: null,
+    unsupportedLockName: null,
+    importerPrefix: prefix,
+  });
 }
 
 function loadLockfileFromCommit(
   root: string,
   commitSha: string,
   treePaths: readonly string[],
+  authoritativeLockfile: AuthoritativeLockfile | null,
 ): LockfileSnapshot {
   const pathSet = new Set(treePaths);
   const pnpmLockText = pathSet.has("pnpm-lock.yaml")
@@ -108,29 +149,24 @@ function loadLockfileFromCommit(
   const packageLockText = pathSet.has("package-lock.json")
     ? gitShowOptionalAtCommit(root, commitSha, "package-lock.json")
     : null;
-  const unsupported = pathSet.has("yarn.lock")
-    ? "yarn.lock"
-    : pathSet.has("bun.lock")
-      ? "bun.lock"
-      : pathSet.has("bun.lockb")
-        ? "bun.lockb"
-        : null;
-  if (pnpmLockText === null && packageLockText === null && unsupported === null) {
-    const prefix = getGitPrefix(root);
-    if (prefix.length > 0) {
-      const wsYaml = gitShowOptionalAtRepoRoot(root, commitSha, "pnpm-workspace.yaml");
-      const rootLock = gitShowOptionalAtRepoRoot(root, commitSha, "pnpm-lock.yaml");
-      if (wsYaml !== null && rootLock !== null) {
-        return parseLockfileSnapshot({
-          pnpmLockText: rootLock,
-          packageLockText: null,
-          unsupportedLockName: null,
-          importerPrefix: prefix,
-        });
-      }
+  const unsupported = detectUnsupportedLockInSet(pathSet);
+  if (
+    authoritativeLockfile === null &&
+    pnpmLockText === null &&
+    packageLockText === null &&
+    unsupported === null
+  ) {
+    const ancestor = loadAncestorPnpmLockFromCommit(root, commitSha);
+    if (ancestor !== null) {
+      return ancestor;
     }
   }
-  return parseLockfileSnapshot({ pnpmLockText, packageLockText, unsupportedLockName: unsupported });
+  return parseLockfileSnapshot({
+    pnpmLockText,
+    packageLockText,
+    unsupportedLockName: unsupported,
+    authoritativeLockfile,
+  });
 }
 
 function parseFileMap(
@@ -180,7 +216,7 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
     findings.push(
       createFinding({
         rule: "conflicting-lockfiles",
-        path: "pnpm-lock.yaml",
+        path: lockfile.filePath ?? config.authoritativeLockfile ?? "pnpm-lock.yaml",
         line: 1,
         blocking: true,
         message:
@@ -191,7 +227,8 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
   }
   findings.push(...checkUntypedJsInSrc(discovered.sourceJsFiles, config));
 
-  const parsedSources = parseFileMap(discovered.sourceTsFiles, readText, findings);
+  const scannableSources = [...discovered.sourceTsFiles, ...discovered.allowedJsFiles];
+  const parsedSources = parseFileMap(scannableSources, readText, findings);
   const parsedTests = parseFileMap(discovered.testFiles, readText, findings);
 
   for (const parsed of parsedSources) {
@@ -200,9 +237,6 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
     findings.push(...checkEscapes(parsed, config));
     findings.push(...checkImportsAndLayers(parsed, config));
     findings.push(...checkProdTestDetection(parsed));
-    if (/(?:\.test|\.spec)\.[cm]?[jt]sx?$/i.test(parsed.relPath)) {
-      findings.push(...checkTestIntegrity(parsed, config));
-    }
   }
 
   findings.push(...checkDuplicateBlocks(parsedSources, config));
@@ -220,7 +254,7 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
 
   return {
     findings: filtered,
-    sourceFileCount: discovered.sourceTsFiles.length,
+    sourceFileCount: scannableSources.length,
     testFileCount: discovered.testFiles.length,
     unsupportedFiles: discovered.unsupportedFiles,
   };
@@ -238,7 +272,7 @@ export function scanWorkingTree(
     discovered: discoverFilesOnDisk(root, config),
     readText: (relPath) => readOptionalDisk(path.join(root, relPath)),
     config,
-    lockfile: loadLockfileFromDisk(root),
+    lockfile: loadLockfileFromDisk(root, config.authoritativeLockfile),
     initialFindings: [
       ...checkShadowToolConfigsOnDisk(root, config),
       ...checkTrackedGitignoredFiles(root, config),
@@ -263,7 +297,7 @@ export function scanGitCommit(
     discovered: partitionTreeFiles(treePaths, config, readCommitText),
     readText: readCommitText,
     config,
-    lockfile: loadLockfileFromCommit(root, commitSha, treePaths),
+    lockfile: loadLockfileFromCommit(root, commitSha, treePaths, config.authoritativeLockfile),
     initialFindings: checkShadowToolConfigsInTree(treePaths, config),
     todayIso,
   });

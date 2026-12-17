@@ -15,6 +15,8 @@ export interface LayerRule {
   readonly forbid: readonly string[];
 }
 
+export type AuthoritativeLockfile = "pnpm-lock.yaml" | "package-lock.json";
+
 export interface SlopGuardConfig {
   readonly sourceRoots: readonly string[];
   readonly testRoots: readonly string[];
@@ -25,6 +27,7 @@ export interface SlopGuardConfig {
   readonly hooksPaths: readonly string[];
   readonly sanitizerPaths: readonly string[];
   readonly allowedAmbientPaths: readonly string[];
+  readonly allowedJsPaths: readonly string[];
   readonly guardrailsTestExemptPaths: readonly string[];
   readonly allowedToolConfigs: readonly string[];
   readonly excludePaths: readonly string[];
@@ -34,6 +37,7 @@ export interface SlopGuardConfig {
   readonly allowedMagicComments: readonly string[];
   readonly protectedPaths: readonly string[];
   readonly disabledRules: readonly string[];
+  readonly authoritativeLockfile: AuthoritativeLockfile | null;
   readonly react: boolean;
   readonly reactCompiler: boolean;
   readonly failOnUnsupportedExtensions: boolean;
@@ -48,6 +52,7 @@ export interface SlopGuardConfig {
   readonly minCloneLineLength: number;
   readonly requiredVersion: string | null;
   readonly policySha: string | null;
+  readonly policyFilePresentAtRef: boolean;
   readonly waivers: readonly Waiver[];
 }
 
@@ -61,15 +66,19 @@ export const KNOWN_TS_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "hooks_paths",
   "sanitizer_paths",
   "allowed_ambient_paths",
+  "allowed_js_paths",
   "guardrails_test_exempt_paths",
   "allowed_tool_configs",
+  "extra_allowed_tool_configs",
   "exclude_paths",
   "domain_allowed_imports",
   "ui_forbidden_imports",
   "layer_rules",
   "allowed_magic_comments",
   "protected_paths",
+  "extra_protected_paths",
   "disabled_rules",
+  "authoritative_lockfile",
   "react",
   "react_compiler",
   "fail_on_unsupported_extensions",
@@ -109,11 +118,14 @@ export const DEFAULT_ALLOWED_TOOL_CONFIGS: readonly string[] = [...SHARED_TOOL_C
 
 export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
   ...SHARED_TOOL_CONFIG_FILES,
+  ".npmrc",
+  ".pnpmfile.cjs",
   "pnpm-lock.yaml",
   "package-lock.json",
   ".eslintignore",
   ".prettierignore",
   "scripts/check.ts",
+  "scripts/check.sh",
   ".github",
 ];
 

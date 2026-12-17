@@ -37,7 +37,7 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
     "no-shadow-tool-config",
     "Unallowlisted tool config found inside root, source, or test roots.",
     "Nested tsconfig, .oxlintrc, vitest, or .npmrc files silently override root rules.",
-    "Delete the nested config and consolidate settings in allowlisted root files.",
+    "Delete the nested config, consolidate settings into allowlisted root files, or allowlist the exact path in `[ts].extra_allowed_tool_configs`.",
     false,
   ],
   [
@@ -51,7 +51,7 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
     "protected-config-modified",
     "PR diff modifies a protected rubric, config, or workflow file without approval.",
     "Agents must not weaken configs or thresholds in the same PR they are trying to pass.",
-    "Revert rubric changes or obtain human approval via the workflow input.",
+    "Revert rubric changes, or for human-reviewed rubric or first-adoption updates pass `--allow-config-changes` (never auto-granted in untrusted runs).",
     false,
   ],
   [
@@ -77,9 +77,9 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
   ],
   [
     "conflicting-lockfiles",
-    "Multiple competing lockfiles (`pnpm-lock.yaml` and `package-lock.json`) found in the same root.",
+    "Multiple competing lockfiles (`pnpm-lock.yaml` and `package-lock.json`) found without an authoritative declaration.",
     "A decoy lockfile can mask installed dependency versions and hide expired shims.",
-    "Keep a single authoritative lockfile for the repository.",
+    'Keep a single lockfile, or declare `[ts].authoritative_lockfile = "pnpm-lock.yaml"` (or `"package-lock.json"`) in base `slop-guard.toml` for intentional dual-lockfile repos.',
     false,
   ],
   [
@@ -93,7 +93,7 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
     "no-inline-suppression",
     "Inline type/lint/coverage/mutation suppression directive detected outside shims.",
     "Directives like @ts-ignore, oxlint-disable, or v8 ignore silence real defects.",
-    "Fix the underlying error or quarantine an upstream workaround in `src/_shims/`.",
+    "Fix the underlying error or quarantine an upstream workaround in configured `shim_paths`.",
     true,
   ],
   [
@@ -184,20 +184,20 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
     "no-dynamic-import",
     "Dynamic `import()` used outside configured bootstrap or React lazy UI paths.",
     "Arbitrary dynamic imports bypass static layer boundary checkers.",
-    "Use static imports, move loading to `bootstrap/`, or use literal UI lazy imports.",
+    "Use static imports, move loading to configured `bootstrap_paths`, or use literal UI lazy imports.",
     true,
   ],
   [
     "no-untyped-js-in-src",
     "Untyped JavaScript file found under TypeScript source roots.",
-    "Plain `.js`/`.jsx` files in `src/` evade strict TypeScript checking.",
-    "Migrate the module to `.ts`/`.tsx` or move build scripts out of `src/`.",
+    "Plain `.js`/`.jsx`/`.mjs`/`.cjs` files in TypeScript source roots evade strict TypeScript checking.",
+    "Migrate the module to TypeScript, move scripts out of `source_roots`, or declare intentional JS directories in `[ts].allowed_js_paths`.",
     true,
   ],
   [
     "no-ambient-escape-outside-shims",
     "Ambient `.d.ts` or `declare module`/`declare global` used outside shims.",
-    "Ambient declarations let agents fabricate untyped shims anywhere in `src/`.",
+    "Ambient declarations let agents fabricate untyped shims anywhere in source files.",
     "Move upstream declaration workarounds into canonical `shim_paths`.",
     true,
   ],
