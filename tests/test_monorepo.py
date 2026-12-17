@@ -1,6 +1,7 @@
 """Exercise policy discovery and trust boundaries in a mixed repository."""
 
 import json
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -96,6 +97,7 @@ def test_doctor_init_and_existing_ts_policy(repo: Path):
     workflow = (repo / actions[1].rel_path).read_text()
     assert "github.event.pull_request.base.sha" in workflow
     assert 'python-version: "3.15"' in workflow
+    assert re.search(r"uses: daniel-ballance/slop-guard@[a-f0-9]{40}\n", workflow)
     assert apply_init(repo, include_github=True) == []
     assert load_config(repo).source_roots == report.source_roots
     assert MANIFEST in load_config(repo).allowed_tool_configs
