@@ -1,0 +1,169 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyInit, loadConfig, main, runDoctor, scanWorkingTree } from "../src/index.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempRepo(files: Readonly<Record<string, string>>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sg-ts-cli-"));
+  tempDirs.push(dir);
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, "utf8");
+  }
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("CLI parity, workspaces, init idempotency, explain, and doctor uncovered reporting", () => {
+  it("reports uncovered .svelte files in doctor and auto-detects workspaces and React in init", () => {
+    const repo = makeTempRepo({
+      "package.json": JSON.stringify({ dependencies: { react: "^19.0.0" } }),
+      "src/renderer/App.tsx": "export function App() { return <div />; }\n",
+      "src/renderer/Legacy.svelte": "<script>export let x = 1;</script>\n",
+      "src/domain/order.ts": "export const ok = 1;\n",
+      "src/_shims/index.ts": "export {};\n",
+      "src/bootstrap/app.ts": "export const boot = 1;\n",
+      "src/renderer/hooks/useFocus.ts": "export const hook = 1;\n",
+    });
+
+    const doctor = runDoctor(repo);
+    expect(doctor.discoveredCounts.tsFiles).toBe(5);
+    expect(doctor.discoveredCounts.unsupportedFiles).toBe(1);
+    expect(doctor.unsupportedFiles).toContain("src/renderer/Legacy.svelte");
+
+    const dryActions = applyInit(repo, { dryRun: true, includeGithub: true });
+    expect(dryActions.map((a) => a.relPath)).toEqual([
+      "slop-guard.toml",
+      ".github/workflows/slop-guard-ts.yml",
+    ]);
+    expect(fs.existsSync(path.join(repo, "slop-guard.toml"))).toBe(false);
+
+    const realActions = applyInit(repo, { includeGithub: true });
+    expect(realActions).toHaveLength(2);
+    const toml = fs.readFileSync(path.join(repo, "slop-guard.toml"), "utf8");
+    expect(toml).toContain("react = true");
+    expect(toml).toContain("src/renderer");
+    expect(toml).toContain("src/domain");
+
+    expect(applyInit(repo, { includeGithub: true })).toHaveLength(0);
+  });
+
+  it("auto-detects pnpm-workspace.yaml and package.json workspaces and allows member manifests", () => {
+    const pnpmMono = makeTempRepo({
+      "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n  - "apps/web"\n',
+      "packages/core/package.json": '{"name":"@mono/core"}\n',
+      "packages/core/src/math.ts": "export const add = (a: number, b: number): number => a + b;\n",
+      "apps/web/package.json": '{"name":"@mono/web"}\n',
+      "apps/web/src/page.ts": "export const title = 'hello';\n",
+    });
+    const pnpmCfg = loadConfig(pnpmMono);
+    expect(pnpmCfg.sourceRoots).toEqual(["apps/web/src", "packages/core/src"]);
+    expect(scanWorkingTree(pnpmMono, pnpmCfg).findings).toHaveLength(0);
+
+    const npmMono = makeTempRepo({
+      "package.json": JSON.stringify({ workspaces: ["libs/*"] }),
+      "libs/alpha/package.json": '{"name":"alpha"}\n',
+      "libs/alpha/index.ts": "export const alpha = 1;\n",
+    });
+    const npmCfg = loadConfig(npmMono);
+    expect(npmCfg.sourceRoots).toEqual(["libs/alpha"]);
+    expect(scanWorkingTree(npmMono, npmCfg).findings).toHaveLength(0);
+  });
+
+  it("handles text and JSON outputs across check, init, explain, doctor, gates, and error exit codes", () => {
+    const repo = makeTempRepo({
+      "package.json": JSON.stringify({ name: "sample" }),
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies: {}\n",
+      "src/index.ts": "export const value = 42;\n",
+      "src/Legacy.svelte": "<p>hi</p>\n",
+      "junit.xml": `<testsuites><testsuite name="u" tests="1"><testcase name="ok"/></testsuite></testsuites>`,
+      "mutation.json": JSON.stringify({
+        files: { "src/index.ts": { mutants: [{ status: "Killed" }] } },
+      }),
+    });
+
+    const out: string[] = [];
+    const errOut: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((msg: unknown) => {
+      out.push(String(msg));
+    });
+    vi.spyOn(console, "error").mockImplementation((msg: unknown) => {
+      errOut.push(String(msg));
+    });
+
+    expect(main([])).toBe(2);
+    expect(main(["--help"])).toBe(0);
+    expect(main(["--version"])).toBe(0);
+    expect(main(["bogus"])).toBe(2);
+    expect(main(["explain"])).toBe(0);
+    expect(main(["explain", "--json"])).toBe(0);
+    expect(main(["explain", "no-raw-use-effect"])).toBe(0);
+    expect(main(["explain", "no-raw-use-effect", "--json"])).toBe(0);
+    expect(main(["explain", "does-not-exist"])).toBe(2);
+    expect(main(["doctor", repo])).toBe(0);
+    expect(main(["doctor", repo, "--json"])).toBe(0);
+    expect(main(["init", repo, "--dry-run"])).toBe(0);
+    expect(main(["init", repo, "--dry-run", "--json"])).toBe(0);
+    expect(main(["init", repo])).toBe(0);
+    expect(main(["init", repo])).toBe(0);
+
+    expect(
+      main([
+        "check",
+        repo,
+        "--junit",
+        "junit.xml",
+        "--min-tests",
+        "1",
+        "--stryker-report",
+        "mutation.json",
+        "--stryker-min-score",
+        "0.8",
+      ]),
+    ).toBe(0);
+    expect(out.join("\n")).toContain("unsupported source file");
+
+    fs.writeFileSync(
+      path.join(repo, "slop-guard.toml"),
+      '[ts]\nrequired_version = ">=9.9.9"\n',
+      "utf8",
+    );
+    expect(main(["check", repo])).toBe(1);
+
+    out.length = 0;
+    expect(main(["check", repo, "--json"])).toBe(1);
+    const parsed: unknown = JSON.parse(out.join("\n"));
+    expect(parsed).toMatchObject({
+      ok: false,
+      violations: [expect.objectContaining({ rule: "engine-version-mismatch" })],
+    });
+
+    expect(main(["check", repo, "--policy-ref", "bad-ref"])).toBe(2);
+    expect(errOut.join("\n")).toContain("git trust error");
+
+    const badConfigRepo = makeTempRepo({
+      "slop-guard.toml": "[ts]\nmax_file_loc = 0\n",
+      "src/index.ts": "export const x = 1;\n",
+    });
+    expect(main(["check", badConfigRepo])).toBe(2);
+
+    const badWaiverRepo = makeTempRepo({
+      "slop-guard.toml": "[ts]\n",
+      "waivers.toml": '[[waiver]]\nrule = "no-comments"\n',
+      "src/index.ts": "export const x = 1;\n",
+    });
+    expect(main(["check", badWaiverRepo])).toBe(2);
+  });
+});

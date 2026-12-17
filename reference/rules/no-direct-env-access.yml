@@ -1,0 +1,29 @@
+id: no-direct-env-access
+language: python
+severity: error
+files:
+  - src/**/*.py
+ignores:
+  - src/refsvc/config/**/*.py
+message: "Direct environment access is forbidden outside refsvc.config."
+note: |
+  ### Why this is blocked
+  Reading `os.environ` or `os.getenv` in business or adapter code creates hidden
+  ambient state and breaks deterministic testing.
+
+  ### How to fix
+  Add a typed field to `Settings` in `src/refsvc/config/settings.py` and inject
+  it via `refsvc.bootstrap`.
+rule:
+  any:
+    - pattern: os.environ
+    - pattern: os.getenv($$$)
+    - all:
+        - kind: import_from_statement
+        - has:
+            field: module_name
+            regex: "^os$"
+        - has:
+            stopBy: end
+            kind: identifier
+            regex: "^(environ|getenv)$"

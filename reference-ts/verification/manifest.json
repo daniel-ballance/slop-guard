@@ -1,0 +1,7 @@
+{
+  "files": {
+    "src/domain/order.ts": "57784c2ce0f9fb6912a300d970e1629be8870b7d61ba1f15b0cf1ea56fb41d95",
+    "verification/OrderState.tla": "6ba3e7b305c517be58e6ccd3a036e8dfef08bbd59334c048bd7f67a4e88c404d",
+    "verification/OrderState.cfg": "120230805922fd11e153122f0dd1b49d37514d0b3e3897d4b018f92f5a977b4b"
+  }
+}

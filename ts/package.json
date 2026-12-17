@@ -1,0 +1,51 @@
+{
+  "name": "slop-guard-ts",
+  "version": "0.1.0",
+  "description": "Deterministic structural guardrails, anti-gaming checks, optional React rules, and git-base differential ratchets for TypeScript repositories.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "bin": {
+    "slop-guard-ts": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "action.yml"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tests.json --noEmit",
+    "lint": "oxlint --type-aware --deny-warnings src tests",
+    "format": "oxfmt src tests",
+    "format:check": "oxfmt --check src tests",
+    "knip": "knip",
+    "test": "vitest run --coverage",
+    "dogfood": "node dist/cli.js check .",
+    "check": "pnpm run build && pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run knip && pnpm run dogfood && pnpm run test"
+  },
+  "dependencies": {
+    "fast-xml-parser": "5.12.1",
+    "oxc-parser": "0.162.0",
+    "semver": "7.8.6",
+    "smol-toml": "1.9.1",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/semver": "7.8.0",
+    "@vitest/coverage-v8": "5.1.2",
+    "knip": "6.53.0",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

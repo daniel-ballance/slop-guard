@@ -1,0 +1,62 @@
+id: no-direct-env-access
+snapshots:
+  "from os import environ\nsecret = environ[\"API_KEY\"]\n":
+    labels:
+    - source: from os import environ
+      style: primary
+      start: 0
+      end: 22
+    - source: os
+      style: secondary
+      start: 5
+      end: 7
+    - source: environ
+      style: secondary
+      start: 15
+      end: 22
+  "from os import getenv\nsecret = getenv(\"API_KEY\")\n":
+    labels:
+    - source: from os import getenv
+      style: primary
+      start: 0
+      end: 21
+    - source: os
+      style: secondary
+      start: 5
+      end: 7
+    - source: getenv
+      style: secondary
+      start: 15
+      end: 21
+  "from os import path, environ as env\nsecret = env[\"API_KEY\"]\n":
+    labels:
+    - source: from os import path, environ as env
+      style: primary
+      start: 0
+      end: 35
+    - source: os
+      style: secondary
+      start: 5
+      end: 7
+    - source: environ
+      style: secondary
+      start: 21
+      end: 28
+  "import os\nsecret = os.environ.copy()\n":
+    labels:
+    - source: os.environ
+      style: primary
+      start: 19
+      end: 29
+  "import os\nsecret = os.environ[\"API_KEY\"]\n":
+    labels:
+    - source: os.environ
+      style: primary
+      start: 19
+      end: 29
+  "import os\nsecret = os.getenv(\"API_KEY\")\n":
+    labels:
+    - source: os.getenv("API_KEY")
+      style: primary
+      start: 19
+      end: 39

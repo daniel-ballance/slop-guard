@@ -1,0 +1,120 @@
+name: slop-guard CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-guard:
+    name: Python slop-guard verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.11.17"
+      - name: Sync and verify Python slop-guard
+        run: |
+          uv sync --locked
+          uv run --locked ruff check .
+          uv run --locked ruff format --check .
+          uv run --locked ty check
+          uv run --locked tach check
+          uv run --locked tach check-external
+          uv run --locked slop-guard check .
+          uv run --locked vulture src --min-confidence 85
+          uv run --locked rumdl check README.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
+          uv run --locked pytest -q
+
+  ts-trusted-static:
+    name: Trusted static guardrails (base-pinned scanner + immutable policy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target revision with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Checkout immutable base-commit scanner into isolated directory
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: .trusted-guard
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: "12.29.0"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26"
+      - name: Build immutable base-commit slop-guard-ts outside PR tree
+        run: |
+          set -euo pipefail
+          ISOLATED_DIR="${RUNNER_TEMP}/slop-guard-ts-base"
+          rm -rf "${ISOLATED_DIR}"
+          cp -R .trusted-guard/ts "${ISOLATED_DIR}"
+          rm -rf .trusted-guard
+          EMPTY_NPMRC="${RUNNER_TEMP}/empty.npmrc"
+          : > "${EMPTY_NPMRC}"
+          cd "${ISOLATED_DIR}"
+          NPM_CONFIG_USERCONFIG="${EMPTY_NPMRC}" \
+          NPM_CONFIG_GLOBALCONFIG="${EMPTY_NPMRC}" \
+          pnpm install --frozen-lockfile --ignore-scripts --config.ignore-scripts=true
+          pnpm run build
+      - name: Enforce immutable base policy on ts/ and reference-ts/
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          POLICY_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          BIN="${RUNNER_TEMP}/slop-guard-ts-base/dist/cli.js"
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_SHA}" ]; then
+            node "${BIN}" check ts --base "${BASE_SHA}" --policy-ref "${POLICY_SHA}" --protect-configs
+            node "${BIN}" check reference-ts --base "${BASE_SHA}" --policy-ref "${POLICY_SHA}" --protect-configs
+          elif [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
+            node "${BIN}" check ts --base "${BASE_SHA}" --policy-ref "${POLICY_SHA}"
+            node "${BIN}" check reference-ts --base "${BASE_SHA}" --policy-ref "${POLICY_SHA}"
+          else
+            node "${BIN}" check ts --policy-ref "${POLICY_SHA}"
+            node "${BIN}" check reference-ts --policy-ref "${POLICY_SHA}"
+          fi
+
+  ts-project-execution:
+    name: TypeScript slop-guard-ts + reference-ts full execution (Tier 1 + Live + Stryker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: "12.29.0"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26"
+      - name: Install tmux and Playwright Chromium dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
+      - name: Install, build, dogfood, and test slop-guard-ts
+        working-directory: ts
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm run check
+      - name: Install reference-ts and Chromium browser
+        working-directory: reference-ts
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - name: Run full reference-ts verification (Tier 1 + Live + Stryker)
+        working-directory: reference-ts
+        run: node scripts/check.ts --live --mutate
+      - name: Upload live verification proof artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: refsvc-ts-live-proof
+          path: reference-ts/artifacts/live/

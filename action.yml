@@ -1,0 +1,86 @@
+name: "slop-guard"
+description: "Run isolated slop-guard structural checks and git-base differential ratchet against immutable base policy."
+
+inputs:
+  python-version:
+    description: "Target Python interpreter version used to parse the repository."
+    required: false
+    default: "3.12"
+  slop-guard-spec:
+    description: "Optional pinned slop-guard package spec; defaults to the pinned action checkout."
+    required: false
+    default: ""
+  path:
+    description: "Repository directory to scan."
+    required: false
+    default: "."
+  base-ref:
+    description: "Optional git ref for differential ratcheting (e.g. origin/main)."
+    required: false
+    default: ""
+  policy-ref:
+    description: "Immutable git ref from which to read slop-guard.toml, pyproject.toml, and waivers.toml."
+    required: false
+    default: ""
+  protect-configs:
+    description: "Fail when protected rubric, lockfile, or workflow paths changed relative to base-ref."
+    required: false
+    default: "false"
+  allow-config-changes:
+    description: "Explicitly allow protected config changes during a human-reviewed config PR."
+    required: false
+    default: "false"
+  junit-path:
+    description: "Optional JUnit XML report path to enforce zero skips and minimum test count."
+    required: false
+    default: ""
+  min-tests:
+    description: "Minimum test count floor when junit-path is provided."
+    required: false
+    default: "1"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+      with:
+        version: "0.11.17"
+
+    - name: Run isolated slop-guard check
+      shell: bash
+      env:
+        SG_PY: ${{ inputs.python-version }}
+        SG_SPEC: ${{ inputs.slop-guard-spec }}
+        SG_ACTION_PATH: ${{ github.action_path }}
+        SG_PATH: ${{ inputs.path }}
+        SG_BASE: ${{ inputs.base-ref }}
+        SG_POLICY: ${{ inputs.policy-ref }}
+        SG_PROTECT: ${{ inputs.protect-configs }}
+        SG_ALLOW_CONFIG: ${{ inputs.allow-config-changes }}
+        SG_JUNIT: ${{ inputs.junit-path }}
+        SG_MIN_TESTS: ${{ inputs.min-tests }}
+      run: |
+        set -euo pipefail
+        if [ -n "$SG_BASE" ] && [ -z "$SG_POLICY" ]; then
+          echo "::error::policy-ref is required whenever base-ref is set to prevent PR-head policy tampering."
+          exit 2
+        fi
+        spec="${SG_SPEC:-$SG_ACTION_PATH}"
+        args=(check "$SG_PATH")
+        if [ -n "$SG_BASE" ]; then
+          args+=(--base "$SG_BASE")
+        fi
+        if [ -n "$SG_POLICY" ]; then
+          args+=(--policy-ref "$SG_POLICY")
+        fi
+        if [ "$SG_PROTECT" = "true" ]; then
+          args+=(--protect-configs)
+        fi
+        if [ "$SG_ALLOW_CONFIG" = "true" ]; then
+          args+=(--allow-config-changes)
+        fi
+        if [ -n "$SG_JUNIT" ]; then
+          args+=(--junit "$SG_JUNIT" --min-tests "$SG_MIN_TESTS")
+        fi
+        uvx --python "$SG_PY" --from "$spec" slop-guard "${args[@]}"

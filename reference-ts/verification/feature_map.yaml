@@ -1,0 +1,43 @@
+service: refsvc-ts
+flows:
+  - id: health-and-migrations
+    description: Compiled server applies SQL migrations into isolated SQLite DB and serves /health.
+    assertions:
+      - HTTP 200 {"status":"ok"}
+      - schema_migrations records 0001_orders.sql
+  - id: http-crud-and-validation
+    description: Boundary Zod validation rejects bad input (400), creates order (201), reads back (200).
+    assertions:
+      - POST invalid payload returns 400
+      - POST valid order returns 201 with deterministic totalCents
+      - GET /api/orders/:id matches persisted record
+  - id: concurrent-cas-and-restart
+    description: Concurrent confirm vs cancel across two independent server processes sharing SQLite resolves atomically [200, 409] and persists across restart.
+    assertions:
+      - Concurrent two-server HTTP race returns exactly one 200 and one 409
+      - Independent connection SQL CAS rejects both stale-version and stale-status updates
+      - Restarted server reads identical persisted status and version (3 for confirmed, 2 for cancelled)
+  - id: otlp-export-and-scrubbing
+    description: Isolated canary server exports OTLP HTTP/protobuf spans to local collector with PII and secret scrubbed and zero browser trace leakage.
+    assertions:
+      - Structurally decoded OTLP ExportTraceServiceRequest contains >= 2 spans
+      - Benign control marker present in decoded span attributes
+      - Canary email and secret absent from decoded OTLP spans, server logs, and Playwright trace ZIPs
+  - id: browser-desktop-and-mobile-axe
+    description: Live Playwright + CDP + axe-core verifies built React 19 UI on desktop (1280x800) and mobile (390x844).
+    assertions:
+      - Zero console.error, pageerror, requestfailed, or unexpected HTTP errors
+      - Zero critical/serious axe-core accessibility violations
+      - Dynamic form submission creates real persisted order verified via independent GET
+      - Keyboard navigation and error-state UI alert verified
+      - Non-empty CDP Performance.getMetrics and separate desktop/mobile traces saved
+  - id: bundle-budget
+    description: Production Vite 8 + strict React Compiler UI bundle stays under deterministic gzip budget.
+    assertions:
+      - Strict build succeeds with panicThreshold="all_errors"
+      - Total JS gzip bytes <= 150000
+  - id: tmux-pty-cli-and-sigint
+    description: Live tmux PTY executes CLI version, migrate, serve, live HTTP health, and clean Ctrl-C shutdown.
+    assertions:
+      - Clean Ctrl-C shutdown emits server.stopped
+      - tmux session cleanly destroyed after check

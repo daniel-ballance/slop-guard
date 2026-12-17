@@ -1,0 +1,13 @@
+id: require-relationship-lazy-raise
+valid:
+  - |
+    lines = relationship(back_populates="order", lazy="raise")
+  - |
+    lines = orm.relationship(back_populates="order", lazy="raise")
+invalid:
+  - |
+    lines = relationship(back_populates="order")
+  - |
+    lines = orm.relationship(back_populates="order")
+  - |
+    lines = orm.relationship(back_populates="order", lazy="select")

@@ -1,0 +1,117 @@
+name: "slop-guard-ts"
+description: "Run isolated slop-guard-ts static checks and git-base differential ratchet outside the target repository's dependency graph. Pin callers by immutable 40-char commit SHA."
+
+inputs:
+  path:
+    description: "Repository path to check."
+    required: false
+    default: "."
+  base-ref:
+    description: "Git commit SHA or ref for differential ratcheting."
+    required: false
+    default: ""
+  policy-ref:
+    description: "Immutable git commit SHA or ref from which to read slop-guard.toml and waivers.toml (required whenever base-ref is set)."
+    required: false
+    default: ""
+  protect-configs:
+    description: "Block modifications to protected rubric/config paths relative to base-ref."
+    required: false
+    default: "false"
+  allow-config-changes:
+    description: "Human-controlled override permitting protected rubric/config changes."
+    required: false
+    default: "false"
+  junit:
+    description: "Optional path to JUnit XML report for zero-skip / test-count gating."
+    required: false
+    default: ""
+  min-tests:
+    description: "Minimum executed test cases when junit is supplied."
+    required: false
+    default: "1"
+  stryker-report:
+    description: "Optional path to Stryker mutation JSON report."
+    required: false
+    default: ""
+  stryker-min-score:
+    description: "Minimum total-denominator mutation score when stryker-report is supplied."
+    required: false
+    default: "0.80"
+  json:
+    description: "Emit JSON output."
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Build isolated slop-guard-ts runner outside target checkout
+      shell: bash
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        if ! command -v pnpm >/dev/null 2>&1; then
+          if command -v corepack >/dev/null 2>&1; then
+            corepack enable pnpm
+          else
+            echo "::error::pnpm is required to build isolated slop-guard-ts. Add pnpm/action-setup@v4 before invoking this action." >&2
+            exit 2
+          fi
+        fi
+        ISOLATED_DIR="${RUNNER_TEMP}/slop-guard-ts-isolated"
+        rm -rf "${ISOLATED_DIR}"
+        mkdir -p "${ISOLATED_DIR}"
+        cp -R "${ACTION_DIR}/." "${ISOLATED_DIR}/"
+        EMPTY_NPMRC="${RUNNER_TEMP}/slop-guard-empty.npmrc"
+        : > "${EMPTY_NPMRC}"
+        cd "${ISOLATED_DIR}"
+        NPM_CONFIG_USERCONFIG="${EMPTY_NPMRC}" \
+        NPM_CONFIG_GLOBALCONFIG="${EMPTY_NPMRC}" \
+        pnpm install --frozen-lockfile --ignore-scripts --config.ignore-scripts=true
+        pnpm run build
+
+    - name: Run slop-guard-ts against target repository
+      shell: bash
+      env:
+        TARGET_PATH: ${{ inputs.path }}
+        BASE_REF: ${{ inputs.base-ref }}
+        POLICY_REF: ${{ inputs.policy-ref }}
+        PROTECT_CONFIGS: ${{ inputs.protect-configs }}
+        ALLOW_CONFIG_CHANGES: ${{ inputs.allow-config-changes }}
+        JUNIT_PATH: ${{ inputs.junit }}
+        MIN_TESTS: ${{ inputs.min-tests }}
+        STRYKER_REPORT: ${{ inputs.stryker-report }}
+        STRYKER_MIN_SCORE: ${{ inputs.stryker-min-score }}
+        AS_JSON: ${{ inputs.json }}
+      run: |
+        set -euo pipefail
+        if [ -n "${BASE_REF}" ] && [ -z "${POLICY_REF}" ]; then
+          echo "::error::policy-ref is required whenever base-ref is set so PRs cannot weaken slop-guard.toml or waivers.toml." >&2
+          exit 2
+        fi
+        ISOLATED_BIN="${RUNNER_TEMP}/slop-guard-ts-isolated/dist/cli.js"
+        ARGS=(check "${TARGET_PATH}")
+        if [ -n "${BASE_REF}" ]; then
+          ARGS+=(--base "${BASE_REF}")
+        fi
+        if [ -n "${POLICY_REF}" ]; then
+          ARGS+=(--policy-ref "${POLICY_REF}")
+        fi
+        if [ "${PROTECT_CONFIGS}" = "true" ]; then
+          ARGS+=(--protect-configs)
+        fi
+        if [ "${ALLOW_CONFIG_CHANGES}" = "true" ]; then
+          ARGS+=(--allow-config-changes)
+        fi
+        if [ -n "${JUNIT_PATH}" ]; then
+          ARGS+=(--junit "${JUNIT_PATH}" --min-tests "${MIN_TESTS}")
+        fi
+        if [ -n "${STRYKER_REPORT}" ]; then
+          ARGS+=(--stryker-report "${STRYKER_REPORT}" --stryker-min-score "${STRYKER_MIN_SCORE}")
+        fi
+        if [ "${AS_JSON}" = "true" ]; then
+          ARGS+=(--json)
+        fi
+        node "${ISOLATED_BIN}" "${ARGS[@]}"

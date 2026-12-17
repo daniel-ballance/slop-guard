@@ -1,0 +1,100 @@
+source_roots = ["src"]
+forbid_circular_dependencies = true
+root_module = "forbid"
+
+[external]
+exclude = ["aiosqlite", "alembic"]
+
+[[modules]]
+path = "refsvc._shims"
+depends_on = []
+
+[[modules]]
+path = "refsvc.config"
+depends_on = []
+
+[[modules]]
+path = "refsvc.domain"
+depends_on = []
+
+[[modules]]
+path = "refsvc.telemetry"
+depends_on = ["refsvc.config"]
+
+[[modules]]
+path = "refsvc.db"
+depends_on = ["refsvc.domain", "refsvc.telemetry"]
+
+[[modules]]
+path = "refsvc.clients"
+depends_on = ["refsvc.config", "refsvc.domain", "refsvc.telemetry"]
+
+[[modules]]
+path = "refsvc.services"
+depends_on = ["refsvc.domain", "refsvc.telemetry"]
+
+[[modules]]
+path = "refsvc.interfaces"
+depends_on = ["refsvc._shims", "refsvc.domain", "refsvc.services", "refsvc.telemetry"]
+
+[[modules]]
+path = "refsvc.bootstrap"
+depends_on = [
+  "refsvc._shims",
+  "refsvc.clients",
+  "refsvc.config",
+  "refsvc.db",
+  "refsvc.domain",
+  "refsvc.interfaces",
+  "refsvc.services",
+  "refsvc.telemetry",
+]
+
+[[interfaces]]
+expose = ["UNSET_WIRE"]
+from = ["refsvc._shims"]
+visibility = ["refsvc.interfaces", "refsvc.bootstrap"]
+
+[[interfaces]]
+expose = ["Settings"]
+from = ["refsvc.config"]
+visibility = ["refsvc.telemetry", "refsvc.clients", "refsvc.bootstrap"]
+
+[[interfaces]]
+expose = [
+  "Order",
+  "OrderCreate",
+  "OrderLine",
+  "OrderStatus",
+  "OrderTransitionError",
+  "apply_discount",
+  "compute_order_total",
+  "transition_order",
+]
+from = ["refsvc.domain"]
+visibility = ["refsvc.db", "refsvc.clients", "refsvc.services", "refsvc.interfaces", "refsvc.bootstrap"]
+
+[[interfaces]]
+expose = ["configure_telemetry", "flush_telemetry", "get_logger", "get_tracer"]
+from = ["refsvc.telemetry"]
+visibility = ["refsvc.db", "refsvc.clients", "refsvc.services", "refsvc.interfaces", "refsvc.bootstrap"]
+
+[[interfaces]]
+expose = ["Base", "OrderLineRow", "OrderRow", "SqlAlchemyOrderRepository"]
+from = ["refsvc.db"]
+visibility = ["refsvc.bootstrap"]
+
+[[interfaces]]
+expose = ["HttpTaxQuoteClient", "StaticTaxQuoteClient"]
+from = ["refsvc.clients"]
+visibility = ["refsvc.bootstrap"]
+
+[[interfaces]]
+expose = ["OrderRepository", "OrderService", "TaxQuoteClient"]
+from = ["refsvc.services"]
+visibility = ["refsvc.interfaces", "refsvc.bootstrap"]
+
+[[interfaces]]
+expose = ["build_router", "build_web_router"]
+from = ["refsvc.interfaces"]
+visibility = ["refsvc.bootstrap"]

@@ -1,0 +1,12 @@
+minimumReleaseAge: 10080
+
+allowBuilds:
+  protobufjs: false
+
+packageExtensions:
+  "dependency-cruiser@18.9.0":
+    dependencies:
+      typescript: 6.0.3
+  "@stryker-mutator/core@10.1.1":
+    dependencies:
+      typescript: 6.0.3

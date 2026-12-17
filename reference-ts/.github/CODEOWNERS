@@ -1,0 +1,17 @@
+# Protected rubric, toolchain, CI, migrations, shims, and verification surfaces
+/slop-guard.toml @maintainers
+/waivers.toml @maintainers
+/pnpm-workspace.yaml @maintainers
+/pnpm-lock.yaml @maintainers
+/tsconfig*.json @maintainers
+/.oxlintrc.json @maintainers
+/.oxfmtrc.json @maintainers
+/.dependency-cruiser.cjs @maintainers
+/knip.json @maintainers
+/vitest.config.ts @maintainers
+/vite.config.ts @maintainers
+/stryker.config.mjs @maintainers
+/.github/ @maintainers
+/migrations/ @maintainers
+/src/_shims/ @maintainers
+/verification/ @maintainers

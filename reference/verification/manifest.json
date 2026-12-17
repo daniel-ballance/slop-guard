@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "areas": [
+    {
+      "name": "order_lifecycle_and_pricing",
+      "tla_dir": "order_lifecycle",
+      "commands": [
+        "uv run --locked python verification/run_tla.py order_lifecycle",
+        "uv run --locked --group formal pytest verification/proofs/",
+        "uv run --locked --group formal pytest tests/properties/test_orders_properties.py -k discount --hypothesis-profile=crosshair"
+      ],
+      "covered_sha256": {
+        "src/refsvc/db/repository.py": "219bcae45c5634fac53eab0ec451ab99ccf59ada38c3fdcdaaa20ea0ef9d2564",
+        "src/refsvc/domain/orders.py": "4943786ba686e8f319cb4a02fc848b108f8483c6b4d34438d86a528eb9989974",
+        "src/refsvc/services/orders.py": "cc27fe0fa5ac185bc52e201ac798679dea41c2c399b7ea7e0e0a7e086488db4a"
+      }
+    }
+  ]
+}

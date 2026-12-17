@@ -1,0 +1,286 @@
+"""Structural JUnit XML verification gate (entity-disabled, count-reconciled)."""
+
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+
+from slop_guard.findings import Finding
+
+DOCTYPE_ENTITY_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+SKIPPED_STATUSES = frozenset({"skipped", "notrun", "disabled", "ignored"})
+FAILED_STATUSES = frozenset({"failed", "failure"})
+ERROR_STATUSES = frozenset({"error", "errored"})
+FAILURE_TAGS = frozenset({"failure", "flakyfailure", "rerunfailure"})
+ERROR_TAGS = frozenset({"error", "flakyerror", "rerunerror"})
+
+
+@dataclass(frozen=True, slots=True)
+class JUnitSummary:
+    """Aggregated JUnit XML execution metrics."""
+
+    tests: int
+    skipped: int
+    failures: int
+    errors: int
+
+    def to_dict(self) -> dict[str, int]:
+        """Serialize metrics to a dict."""
+        return {
+            "tests": self.tests,
+            "skipped": self.skipped,
+            "failures": self.failures,
+            "errors": self.errors,
+        }
+
+
+@dataclass(slots=True)
+class _SubtreeCounts:
+    tests: int = 0
+    skipped: int = 0
+    failures: int = 0
+    errors: int = 0
+
+    def add(self, other: _SubtreeCounts) -> None:
+        self.tests += other.tests
+        self.skipped += other.skipped
+        self.failures += other.failures
+        self.errors += other.errors
+
+
+def _local_tag(tag: str) -> str:
+    if "}" in tag:
+        tag = tag.rsplit("}", 1)[1]
+    if ":" in tag:
+        tag = tag.rsplit(":", 1)[1]
+    return tag.lower()
+
+
+def _junit_finding(rule: str, xml_name: str, message: str, metric: int | None = None) -> Finding:
+    return Finding(
+        rule=rule,
+        path=xml_name,
+        line=1,
+        metric_value=metric,
+        blocking=True,
+        message=message,
+    )
+
+
+def _classify_testcase(elem: ET.Element) -> tuple[bool, bool, bool]:
+    skipped = False
+    failed = False
+    errored = False
+    for child in elem:
+        local = _local_tag(child.tag)
+        if local == "skipped":
+            skipped = True
+        elif local in FAILURE_TAGS:
+            failed = True
+        elif local in ERROR_TAGS:
+            errored = True
+    raw_status = elem.attrib.get("status", "").strip().lower()
+    if raw_status in SKIPPED_STATUSES:
+        skipped = True
+    elif raw_status in FAILED_STATUSES:
+        failed = True
+    elif raw_status in ERROR_STATUSES:
+        errored = True
+    return skipped, failed, errored
+
+
+def _tally_direct_testcases(
+    suite: ET.Element,
+    xml_name: str,
+    findings: list[Finding],
+) -> _SubtreeCounts:
+    counts = _SubtreeCounts()
+    seen_ids: set[str] = set()
+    for child in suite:
+        if _local_tag(child.tag) != "testcase":
+            continue
+        counts.tests += 1
+        tc_name = child.attrib.get("name", "").strip()
+        tc_class = child.attrib.get("classname", "").strip()
+        if tc_name:
+            identity = f"{tc_class}::{tc_name}"
+            if identity in seen_ids:
+                findings.append(
+                    _junit_finding(
+                        "junit-inconsistent-counts",
+                        xml_name,
+                        f"Duplicate JUnit <testcase> identity {identity!r} within the same suite.",
+                    )
+                )
+            seen_ids.add(identity)
+        skipped, failed, errored = _classify_testcase(child)
+        counts.skipped += int(skipped)
+        counts.failures += int(failed)
+        counts.errors += int(errored)
+    return counts
+
+
+def _parse_header_attr(
+    elem: ET.Element,
+    attr: str,
+    xml_name: str,
+    findings: list[Finding],
+) -> int | None:
+    raw = elem.attrib.get(attr)
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if stripped.isdigit():
+        return int(stripped)
+    findings.append(
+        _junit_finding(
+            "junit-inconsistent-counts",
+            xml_name,
+            f"Invalid non-integer JUnit attribute {attr}={raw!r}.",
+        )
+    )
+    return None
+
+
+def _check_declared_headers(
+    elem: ET.Element,
+    actual: _SubtreeCounts,
+    tag_label: str,
+    xml_name: str,
+    findings: list[Finding],
+) -> None:
+    pairs = (
+        ("tests", actual.tests),
+        ("skipped", actual.skipped),
+        ("failures", actual.failures),
+        ("errors", actual.errors),
+    )
+    for attr, expected in pairs:
+        declared = _parse_header_attr(elem, attr, xml_name, findings)
+        if declared is not None and declared != expected:
+            findings.append(
+                _junit_finding(
+                    "junit-inconsistent-counts",
+                    xml_name,
+                    (
+                        f"JUnit <{tag_label}> declared {attr}={declared} "
+                        f"but subtree contains {expected}."
+                    ),
+                )
+            )
+
+
+def _evaluate_suite(
+    elem: ET.Element,
+    xml_name: str,
+    findings: list[Finding],
+) -> _SubtreeCounts:
+    totals = _tally_direct_testcases(elem, xml_name, findings)
+    for child in elem:
+        local = _local_tag(child.tag)
+        if local in ERROR_TAGS:
+            totals.errors += 1
+        elif local in FAILURE_TAGS:
+            totals.failures += 1
+        elif local in {"testsuite", "testsuites"}:
+            totals.add(_evaluate_suite(child, xml_name, findings))
+    _check_declared_headers(elem, totals, _local_tag(elem.tag), xml_name, findings)
+    return totals
+
+
+def _load_junit_root(junit_path: Path) -> tuple[ET.Element | None, list[Finding]]:
+    if not junit_path.is_file():
+        return None, [
+            _junit_finding(
+                "junit-malformed-xml",
+                junit_path.name,
+                f"JUnit XML file not found: {junit_path!s}.",
+            )
+        ]
+    xml_text = junit_path.read_text(encoding="utf-8")
+    if DOCTYPE_ENTITY_RE.search(xml_text):
+        return None, [
+            _junit_finding(
+                "junit-malformed-xml",
+                junit_path.name,
+                "JUnit XML contains forbidden DOCTYPE or ENTITY declaration.",
+            )
+        ]
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        return None, [
+            _junit_finding(
+                "junit-malformed-xml",
+                junit_path.name,
+                f"Malformed JUnit XML: {exc}.",
+            )
+        ]
+    if _local_tag(root.tag) not in {"testsuite", "testsuites"}:
+        return None, [
+            _junit_finding(
+                "junit-malformed-xml",
+                junit_path.name,
+                f"Unexpected JUnit XML root element <{root.tag}>.",
+            )
+        ]
+    return root, []
+
+
+def _validate_junit_floors(
+    summary: JUnitSummary,
+    xml_name: str,
+    min_tests: int,
+    findings: list[Finding],
+) -> None:
+    executed = max(0, summary.tests - summary.skipped)
+    if executed < min_tests:
+        findings.append(
+            _junit_finding(
+                "junit-test-count-drop",
+                xml_name,
+                f"JUnit executed test count {executed} dropped below ratchet floor {min_tests}.",
+                metric=executed,
+            )
+        )
+    if summary.skipped > 0:
+        findings.append(
+            _junit_finding(
+                "junit-skipped-tests",
+                xml_name,
+                f"JUnit reported {summary.skipped} skipped test(s); zero skips allowed.",
+                metric=summary.skipped,
+            )
+        )
+    if summary.failures > 0 or summary.errors > 0:
+        findings.append(
+            _junit_finding(
+                "junit-test-failures",
+                xml_name,
+                f"JUnit reported failures={summary.failures}, errors={summary.errors}.",
+            )
+        )
+
+
+def evaluate_junit_xml(
+    junit_path: Path,
+    *,
+    min_tests: int = 1,
+) -> tuple[JUnitSummary, list[Finding]]:
+    """Structurally verify JUnit XML: no DOCTYPE, matching counts, zero skips/failures, floor."""
+    root, load_errors = _load_junit_root(junit_path)
+    if root is None:
+        return JUnitSummary(tests=0, skipped=0, failures=0, errors=0), load_errors
+
+    findings: list[Finding] = []
+    totals = _evaluate_suite(root, junit_path.name, findings)
+    summary = JUnitSummary(
+        tests=totals.tests,
+        skipped=totals.skipped,
+        failures=totals.failures,
+        errors=totals.errors,
+    )
+    _validate_junit_floors(summary, junit_path.name, min_tests, findings)
+    return summary, findings

@@ -1,0 +1,281 @@
+/**
+ * Shadow tool config, embedded-git, tracked-gitignored file, and protected rubric diff checks.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { GLOBAL_EXCLUDED_SEGMENTS } from "../config-defaults.ts";
+import { isUnderAny, normalizeRelPath, type SlopGuardConfig } from "../config.ts";
+import { createFinding, type Finding } from "../findings.ts";
+import { gitDiffChangedPaths, listTrackedGitignoredFiles } from "../git.ts";
+
+const SHADOW_CONFIG_PATTERNS: readonly RegExp[] = [
+  /^tsconfig.*\.json$/i,
+  /^\.oxlintrc(?:\..+)?$/i,
+  /^oxlint\.config\.(?:ts|mts|cts|js|mjs|cjs)$/i,
+  /^oxlint\.json$/i,
+  /^\.oxfmtrc(?:\..+)?$/i,
+  /^eslint\.config\.(?:ts|mts|cts|js|mjs|cjs)$/i,
+  /^\.eslintrc(?:\..+)?$/i,
+  /^\.eslintignore$/i,
+  /^\.prettierignore$/i,
+  /^\.prettierrc(?:\..+)?$/i,
+  /^prettier\.config\.(?:ts|mts|cts|js|mjs|cjs)$/i,
+  /^biome\.jsonc?$/i,
+  /^vitest\.(?:config|workspace)\.(?:ts|mts|cts|js|mjs|cjs|json)$/i,
+  /^vite\.config\.(?:ts|mts|cts|js|mjs|cjs)$/i,
+  /^stryker\.(?:config|conf)\.(?:ts|mts|cts|js|mjs|cjs|json)$/i,
+  /^jest\.config\.(?:ts|mts|cts|js|mjs|cjs|json)$/i,
+  /^\.c8rc(?:\..+)?$/i,
+  /^\.nycrc(?:\..+)?$/i,
+  /^knip\.(?:json|jsonc|ts|mts|cts|js|mjs|cjs)$/i,
+  /^playwright\.config\.(?:ts|mts|cts|js|mjs|cjs)$/i,
+  /^babel\.config\.(?:ts|mts|cts|js|mjs|cjs|json)$/i,
+  /^\.babelrc(?:\..+)?$/i,
+  /^\.?dependency-cruiser\.(?:js|cjs|mjs|json)$/i,
+  /^\.npmrc$/i,
+  /^\.pnpmfile\.cjs$/i,
+  /^\.editorconfig$/i,
+  /^slop-guard\.toml$/i,
+  /^waivers\.toml$/i,
+  /^package\.json$/i,
+];
+
+function isShadowConfigName(fileName: string): boolean {
+  return SHADOW_CONFIG_PATTERNS.some((pattern) => pattern.test(fileName));
+}
+
+function isExcludedConfigPath(relPath: string, excludePaths: readonly string[]): boolean {
+  const norm = normalizeRelPath(relPath);
+  if (norm.length === 0) {
+    return false;
+  }
+  if (isUnderAny(norm, excludePaths)) {
+    return true;
+  }
+  return norm.split("/").some((segment) => GLOBAL_EXCLUDED_SEGMENTS.has(segment));
+}
+
+function isEmbeddedGitDir(absDir: string): boolean {
+  const headPath = path.join(absDir, "HEAD");
+  const configPath = path.join(absDir, "config");
+  const objectsPath = path.join(absDir, "objects");
+  const refsPath = path.join(absDir, "refs");
+  try {
+    return (
+      fs.lstatSync(headPath).isFile() &&
+      fs.lstatSync(configPath).isFile() &&
+      fs.lstatSync(objectsPath).isDirectory() &&
+      fs.lstatSync(refsPath).isDirectory()
+    );
+  } catch {
+    return false;
+  }
+}
+
+function pushShadowFinding(findings: Finding[], childRel: string): void {
+  findings.push(
+    createFinding({
+      rule: "no-shadow-tool-config",
+      path: childRel,
+      line: 1,
+      blocking: true,
+      message: `Unallowlisted tool config '${childRel}'. Consolidate into allowlisted root config files.`,
+    }),
+  );
+}
+
+interface ConfigWalkContext {
+  readonly root: string;
+  readonly config: SlopGuardConfig;
+  readonly allowedSet: ReadonlySet<string>;
+  readonly findings: Finding[];
+}
+
+function handleConfigEntry(ctx: ConfigWalkContext, relDir: string, entry: fs.Dirent): void {
+  const childRel = relDir.length === 0 ? entry.name : normalizeRelPath(`${relDir}/${entry.name}`);
+  if (isExcludedConfigPath(childRel, ctx.config.excludePaths)) {
+    return;
+  }
+  if (entry.isDirectory() && !entry.isSymbolicLink()) {
+    walkConfigsInDir(ctx, childRel);
+    return;
+  }
+  const isCheckable = entry.isFile() || entry.isSymbolicLink();
+  if (isCheckable && isShadowConfigName(entry.name) && !ctx.allowedSet.has(childRel)) {
+    pushShadowFinding(ctx.findings, childRel);
+  }
+}
+
+function walkConfigsInDir(ctx: ConfigWalkContext, relDir: string): void {
+  const absDir = relDir.length === 0 ? ctx.root : path.join(ctx.root, relDir);
+  if (!fs.existsSync(absDir) || !fs.lstatSync(absDir).isDirectory()) {
+    return;
+  }
+  if (relDir.length > 0 && isEmbeddedGitDir(absDir)) {
+    ctx.findings.push(
+      createFinding({
+        rule: "no-embedded-git-repo",
+        path: relDir,
+        line: 1,
+        blocking: true,
+        message: `Embedded git repository detected at '${relDir}'. Remove nested git metadata from the workspace.`,
+      }),
+    );
+    return;
+  }
+  const entries = fs
+    .readdirSync(absDir, { withFileTypes: true })
+    .toSorted((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    handleConfigEntry(ctx, relDir, entry);
+  }
+}
+
+/**
+ * Scan repository tree for unallowlisted shadow configs (including symlinks) and embedded git dirs.
+ */
+export function checkShadowToolConfigsOnDisk(
+  root: string,
+  config: SlopGuardConfig,
+): readonly Finding[] {
+  const findings: Finding[] = [];
+  walkConfigsInDir(
+    {
+      root,
+      config,
+      allowedSet: new Set(config.allowedToolConfigs.map((item) => normalizeRelPath(item))),
+      findings,
+    },
+    "",
+  );
+  return findings;
+}
+
+function detectEmbeddedGitDirsInTree(treePaths: readonly string[]): readonly string[] {
+  const byDir = new Map<string, Set<string>>();
+  for (const rawPath of treePaths) {
+    const rel = normalizeRelPath(rawPath);
+    const parts = rel.split("/");
+    if (parts.length < 2) {
+      continue;
+    }
+    const parent = parts.slice(0, -1).join("/");
+    const name = parts[parts.length - 1] ?? "";
+    const existing = byDir.get(parent) ?? new Set<string>();
+    existing.add(name);
+    byDir.set(parent, existing);
+    if (parts.length >= 3) {
+      const grandParent = parts.slice(0, -2).join("/");
+      const dirName = parts[parts.length - 2] ?? "";
+      if (dirName === "objects" || dirName === "refs") {
+        const gpSet = byDir.get(grandParent) ?? new Set<string>();
+        gpSet.add(`${dirName}/`);
+        byDir.set(grandParent, gpSet);
+      }
+    }
+  }
+  return [...byDir.entries()]
+    .filter(([, entries]) => entries.has("HEAD") && entries.has("config"))
+    .map(([dir]) => dir)
+    .toSorted();
+}
+
+/**
+ * Check a git tree snapshot's file list for unallowlisted shadow configs and embedded git repos.
+ */
+export function checkShadowToolConfigsInTree(
+  treePaths: readonly string[],
+  config: SlopGuardConfig,
+): readonly Finding[] {
+  const allowedSet = new Set(config.allowedToolConfigs.map((item) => normalizeRelPath(item)));
+  const findings: Finding[] = [];
+  for (const embeddedDir of detectEmbeddedGitDirsInTree(treePaths)) {
+    if (!isExcludedConfigPath(embeddedDir, config.excludePaths)) {
+      findings.push(
+        createFinding({
+          rule: "no-embedded-git-repo",
+          path: embeddedDir,
+          line: 1,
+          blocking: true,
+          message: `Embedded git repository detected at '${embeddedDir}'.`,
+        }),
+      );
+    }
+  }
+  for (const rawPath of [...treePaths].toSorted()) {
+    const relPath = normalizeRelPath(rawPath);
+    if (isExcludedConfigPath(relPath, config.excludePaths)) {
+      continue;
+    }
+    const baseName = path.posix.basename(relPath);
+    if (isShadowConfigName(baseName) && !allowedSet.has(relPath)) {
+      pushShadowFinding(findings, relPath);
+    }
+  }
+  return findings;
+}
+
+/**
+ * Flag git-tracked files that are matched by .gitignore (silently skipped by oxlint).
+ */
+export function checkTrackedGitignoredFiles(
+  root: string,
+  config: SlopGuardConfig,
+): readonly Finding[] {
+  const findings: Finding[] = [];
+  for (const rawPath of listTrackedGitignoredFiles(root)) {
+    const relPath = normalizeRelPath(rawPath);
+    if (isExcludedConfigPath(relPath, config.excludePaths)) {
+      continue;
+    }
+    findings.push(
+      createFinding({
+        rule: "tracked-gitignored-file",
+        path: relPath,
+        line: 1,
+        blocking: true,
+        message: `Tracked file '${relPath}' is ignored by .gitignore and can evade linters.`,
+      }),
+    );
+  }
+  return findings;
+}
+
+/**
+ * Flag modifications to protected rubric/config/workflow paths relative to `baseSha` (scoped + repo-wide).
+ */
+export function checkProtectedConfigChanges(
+  root: string,
+  baseSha: string,
+  config: SlopGuardConfig,
+): readonly Finding[] {
+  const findings: Finding[] = [];
+  const seen = new Set<string>();
+  const changed = gitDiffChangedPaths(root, baseSha);
+
+  const checkCandidate = (rawPath: string): void => {
+    const relPath = normalizeRelPath(rawPath);
+    if (seen.has(relPath) || !isUnderAny(relPath, config.protectedPaths)) {
+      return;
+    }
+    seen.add(relPath);
+    findings.push(
+      createFinding({
+        rule: "protected-config-modified",
+        path: relPath,
+        line: 1,
+        blocking: true,
+        message: `Protected rubric/config path '${relPath}' modified without --allow-config-changes.`,
+      }),
+    );
+  };
+
+  for (const item of changed.scoped) {
+    checkCandidate(item);
+  }
+  for (const item of changed.repoWide) {
+    checkCandidate(item);
+  }
+  return findings;
+}

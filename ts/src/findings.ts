@@ -1,0 +1,92 @@
+/**
+ * Normalized diagnostic findings matching Python slop-guard's JSON and ratchet contract.
+ */
+
+import { RULE_CATALOG, type RuleDoc } from "./rule-catalog.ts";
+
+export { RULE_CATALOG, type RuleDoc };
+
+export interface Finding {
+  readonly rule: string;
+  readonly path: string;
+  readonly line: number;
+  readonly message: string;
+  readonly symbol: string;
+  readonly fingerprint: string;
+  readonly metricValue: number | null;
+  readonly blocking: boolean;
+}
+
+export interface FindingInput {
+  readonly rule: string;
+  readonly path: string;
+  readonly line: number;
+  readonly message: string;
+  readonly symbol?: string;
+  readonly fingerprint?: string;
+  readonly metricValue?: number | null;
+  readonly blocking?: boolean;
+}
+
+export interface FindingRecord {
+  readonly rule: string;
+  readonly path: string;
+  readonly line: number;
+  readonly symbol: string;
+  readonly fingerprint: string;
+  readonly metric_value: number | null;
+  readonly blocking: boolean;
+  readonly message: string;
+}
+
+/**
+ * Construct a normalized immutable Finding with defaults matching Python slop-guard.
+ */
+export function createFinding(input: FindingInput): Finding {
+  const catalogEntry = RULE_CATALOG[input.rule];
+  const defaultBlocking = catalogEntry !== undefined ? !catalogEntry.grandfatherable : false;
+  return {
+    rule: input.rule,
+    path: input.path,
+    line: input.line,
+    message: input.message,
+    symbol: input.symbol ?? "",
+    fingerprint: input.fingerprint ?? "",
+    metricValue: input.metricValue ?? null,
+    blocking: input.blocking ?? defaultBlocking,
+  };
+}
+
+/**
+ * Render a concise diagnostic string matching Python slop-guard output.
+ */
+export function formatFinding(finding: Finding): string {
+  const loc = `${finding.path}:${String(finding.line)}`;
+  const sym = finding.symbol.length > 0 ? ` (${finding.symbol})` : "";
+  return `${loc}${sym}: [${finding.rule}] ${finding.message}`;
+}
+
+/**
+ * Serialize a Finding into Python-compatible snake_case JSON shape.
+ */
+export function findingToDict(finding: Finding): FindingRecord {
+  return {
+    rule: finding.rule,
+    path: finding.path,
+    line: finding.line,
+    symbol: finding.symbol,
+    fingerprint: finding.fingerprint,
+    metric_value: finding.metricValue,
+    blocking: finding.blocking,
+    message: finding.message,
+  };
+}
+
+/**
+ * Compute line-independent identity key for differential ratcheting.
+ */
+export function ratchetKey(finding: Finding, canonicalPath?: string): string {
+  const resolvedPath = canonicalPath ?? finding.path;
+  const fp = finding.metricValue !== null ? "" : finding.fingerprint;
+  return JSON.stringify([finding.rule, resolvedPath, finding.symbol, fp]);
+}

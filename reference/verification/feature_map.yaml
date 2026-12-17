@@ -1,0 +1,66 @@
+version: 1
+service: refsvc
+flows:
+  - id: health_check
+    kind: http
+    entrypoint: "GET /health"
+    api_routes:
+      - "GET /health"
+    description: "Real TCP health check against the live Uvicorn process booted from the locked built wheel."
+    proof: "HTTP 200 {'ok': true} and OpenAPI route coverage verified in report.json"
+
+  - id: order_create_and_fetch
+    kind: http
+    entrypoint: "POST /orders -> GET /orders/{order_id}"
+    api_routes:
+      - "POST /orders"
+      - "GET /orders/{order_id}"
+    description: "Persist a new order against an Alembic-migrated DB and read it back over TCP."
+    proof: "HTTP 201 + HTTP 200 payload verified + decoded OTLP spans captured"
+
+  - id: order_lifecycle_transition
+    kind: http
+    entrypoint: "POST /orders/{order_id}/transition"
+    api_routes:
+      - "POST /orders/{order_id}/transition"
+    description: "Verify draft -> confirmed -> paid, draft -> cancelled, GET readbacks, and 409 Conflict on invalid/stale transitions."
+    proof: "Independent GET readback status and version verified in report.json"
+
+  - id: order_race_and_restart
+    kind: http
+    entrypoint: "Concurrent paid vs cancelled CAS race + Uvicorn restart persistence"
+    api_routes:
+      - "POST /orders/{order_id}/transition"
+      - "GET /orders/{order_id}"
+    description: "Race paid vs cancelled on confirmed orders (expect exactly one 200 and one 409) and confirm persisted state survives a fresh Uvicorn restart."
+    proof: "5/5 races produced [200, 409] and persisted winner survived server restart"
+
+  - id: live_chaos_and_redaction
+    kind: http
+    entrypoint: "concurrent POST /orders + 422/404/int64-overflow + positive-control canary scrubbing"
+    api_routes:
+      - "POST /orders"
+      - "GET /orders/{order_id}"
+    description: "Exercise concurrent TCP creates with unique IDs + p95 latency gate, malformed/overflow inputs, and positive-control OTLP secret+email redaction."
+    proof: "Zero 500s, p95 within budget, control value present, [Scrubbed] present, zero canary leaks"
+
+  - id: live_tachyon_profile
+    kind: profile
+    entrypoint: "python -m profiling.sampling attach <uvicorn_pid>"
+    api_routes: []
+    description: "Attach Python 3.15 Tachyon live to the running Uvicorn process under load and verify sampled server/app frames."
+    proof: "tachyon_flamegraph.html emitted with verified server/application frames"
+
+  - id: web_ui_playwright_cdp
+    kind: browser
+    entrypoint: "GET / in headless Chromium (Playwright + Chrome DevTools Protocol)"
+    api_routes: []
+    description: "Drive the live HTML order console in fresh desktop and mobile Chromium contexts with dynamic inputs, backend GET readback, 422 error state, zero console/page/network errors, and CDP Performance metrics."
+    proof: "web_ui_desktop.png, web_ui_mobile.png, playwright_trace.zip, and non-empty CDP metrics"
+
+  - id: cli_tmux_pty
+    kind: tmux
+    entrypoint: "refsvc --version, --bad-flag, and live server Ctrl-C inside real tmux PTY (120x40)"
+    api_routes: []
+    description: "Run the installed CLI inside an ephemeral tmux PTY, verify exact exit codes, boot the live server via CLI, interrupt with Ctrl-C, and verify session cleanup."
+    proof: "tmux_cli.txt pane capture saved and tmux has-session teardown confirmed"

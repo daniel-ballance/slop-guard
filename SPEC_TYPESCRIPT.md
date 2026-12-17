@@ -1,0 +1,285 @@
+# High-Trust Agentic Engineering — TypeScript & Optional React Implementation Spec
+
+Concrete implementation spec for [CONCEPT.md](./CONCEPT.md) targeting **TypeScript 7 (native Go `tsc`) + Node.js 26 + pnpm 12 + VoidZero/Oxc Rust tooling** with **optional React 19 + React Compiler** support, 100% self-hosted.
+
+> **Status:** Empirically validated against Node.js 26.15.0, pnpm 12.29.0, TypeScript 7.0.2, Oxc (`oxc-parser`, `oxlint`, `oxlint-tsgolint`, `oxfmt`), Knip 6, Vitest 5, Stryker 10, Hono 5, Zod 4, Vite 8, React 19, and OpenTelemetry SDK Node 0.302. Every toolchain caveat below reflects live probe results rather than documentation assumptions.
+
+---
+
+## Core Baseline Decisions & Self-Hosted Definition
+
+| Axis | Standard Choice | Rationale |
+| :--- | :--- | :--- |
+| **Runtime** | **Node.js 26** (pinned via `.node-version` / `engines`; `slop-guard-ts` CLI compiled to ESM JS supporting Node `>=22`) | Built-in `node:sqlite` (release candidate, zero flags), `fetch`, ESM-only (`"type": "module"`). Published CLI and server artifacts emit compiled JS because Node refuses type-stripping inside `node_modules` and cannot strip `.tsx`. |
+| **Package Manager** | **`pnpm` 12** (`--frozen-lockfile`) + **`minimumReleaseAge: 10080`** (7 days) + **`allowBuilds:`** in `pnpm-workspace.yaml` | Strict phantom-dep isolation, content-addressable store, supply-chain release cooldown (enforced even under `--frozen-lockfile`), and explicit lifecycle build allowlist (`allowBuilds`, not deprecated `allowScripts`/`onlyBuiltDependencies`). |
+| **Type Checking** | **TypeScript 7.0.x** (`tsc`, native Go compiler) with split root tsconfigs (`server`, `ui`, `tests`) | 10x faster strict checking; `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitOverride`, `verbatimModuleSyntax`, `erasableSyntaxOnly`, `skipLibCheck: false`, plus `tsc --listFilesOnly` coverage check ensuring zero uncompiled source files. |
+| **Lint & Format** | **`oxlint` (`--type-aware` via `oxlint-tsgolint`, `--deny-warnings`)** + **`oxfmt`** + **`rumdl`** (Markdown) + **`hadolint`** (Docker) | Sub-second Rust/Go linting + type-aware checks (`no-floating-promises`, `no-unsafe-type-assertion`, `import/no-cycle`, `react/rules-of-hooks`) with an explicit tested rule list (no conflicting `pedantic` or `react-perf` presets). |
+| **Boundaries, Dead Code & Guardrails** | Isolated **`slop-guard-ts`** (`oxc-parser` AST + layer/purity rules + differential git ratchet) + **`knip`** (+ optional **`dependency-cruiser`** with TS 6.0.3 `packageExtensions` + non-empty graph canary) | `slop-guard-ts` owns unsuppressible syntax, comment, shim, anti-monolith, layer, pure-domain, and test-integrity rules directly (zero TS-7 silent-pass risk); `knip` catches dead files/exports/deps/types; `oxlint import/no-cycle` bans circular imports. |
+| **Escape Hatch & Shims** | **`src/_shims/` quarantine** + `SHIM(<pkg>):` + `Remove when:` JSDoc | Zero `//`, non-JSDoc `/* */`, or body-level `/** ... */` comments in `src/`. Declaration-attached JSDoc `/** ... */` allowed with zero embedded directives. Lockfile-checked semver retirement against the owning importer in `pnpm-lock.yaml` v9 or `package-lock.json`. |
+| **Validation & HTTP** | **`zod` v4** + **`Hono` v5** + **`@hono/node-server`** + native `fetch` with `AbortSignal.timeout()` | Strict boundary parsing (`z.strictObject`), immutable domain DTOs (`Readonly<...>` + validated `Object.freeze()` constructors), explicit outbound timeouts. |
+| **Persistence** | **Direct `node:sqlite`** + explicit SQL migrations under `migrations/` (outside `src/`) | Zero ORM abstraction drift, atomic compare-and-swap (`WHERE status = ? AND version = ? RETURNING ...`), explicit `PRAGMA busy_timeout`, independent connections for real concurrency tests. |
+| **Observability & Logging** | **Generic OpenTelemetry (`@opentelemetry/api` 1.10+, `@opentelemetry/sdk-node` 0.302+, `@opentelemetry/sdk-trace` 3.1+, `@opentelemetry/exporter-trace-otlp-proto`)** | Vendor-neutral OTLP export via non-blocking `new BatchSpanProcessor({ exporter })` + `batch.forceFlush()` + `sdk.shutdown()`, immutable `ScrubbingSpanExporter` wrapper projecting redacted copies, and structured JSON logging sharing the same scrubber. |
+| **Testing & Verification** | **`Vitest` 5** + **`fast-check` 4** + **`Stryker` 10** (`@stryker-mutator/vitest-runner`) + **`Playwright`** (+ CDP + **`@axe-core/playwright`**) + **`tmux`** | Explicit `coverage.include`, `expect: { requireAssertions: true }`, structural XML JUnit gate, domain mutation testing, live isolated build + HTTP + CAS + OTLP + desktop/mobile browser/axe + PTY verification. |
+| **Optional React Overlay** | **React 19** + **`babel-plugin-react-compiler`** (`@rolldown/plugin-babel` + Babel 7.29.x) + **Vite 8** + **`@testing-library/react`** | Strict compiler verification build (`panicThreshold: "all_errors"`), Oxlint Rules-of-Hooks, structural ban on raw `useEffect`/`useLayoutEffect`/`useInsertionEffect` outside bounded `hooks_paths`, ban on `dangerouslySetInnerHTML`/`innerHTML`, and gzip bundle budget. |
+| **Version Control** | **`prek`** / **`lefthook`** + Conventional Commits + CODEOWNERS + branch protection | Fast frozen local hooks, machine-readable commit history, and owner approval on rubric/config/CI/migration/shim paths. |
+
+**Self-hosted guarantee:** Zero SaaS telemetry, benchmarking, or cloud visual-diff lock-in. All OTLP exports target self-hosted collectors; all package installs honor `pnpm-lock.yaml`, `minimumReleaseAge: 10080`, and `allowBuilds`.
+
+---
+
+## TypeScript 7 & pnpm 12 Compatibility Matrix (Empirically Verified)
+
+Every item below was verified on Node 26.15.0 + pnpm 12.29.0 + TypeScript 7.0.2:
+
+1. **TypeScript 7 native Go `tsc` has no legacy JS Compiler API:**
+   * `typescript@7.0.2` exports only `./lib/version.cjs` at `.` (`ts.createSourceFile` and `ts.parseConfigFileTextToJson` are `undefined`).
+   * **`slop-guard-ts` uses `oxc-parser`** (native Rust ESTree/TS/TSX/comment parser), never `typescript`.
+   * **`dependency-cruiser@18.9.1`** supports TS `<7.0.0 || >=7.1.0` and silently reports `"0 modules, 0 dependencies cruised"` with **exit 0** under TS 7.0.2! Therefore:
+     * Primary layer & purity enforcement lives **inside `slop-guard-ts`** (AST-level) + `oxlint`'s `import/no-cycle` (cannot silently skip TS 7).
+     * When `dependency-cruiser` is also enabled, pin its private compiler via `pnpm-workspace.yaml` `packageExtensions` (`typescript: "6.0.3"`) **and** enforce a permanent non-empty graph canary (`modulesCruised > 0` + negative fixture failing on a forbidden edge).
+   * **`@stryker-mutator/core@10.1.1`** calls `ts.parseConfigFileTextToJson` and crashes on TS 7.0.2 unless given the same `packageExtensions` `typescript: "6.0.3"` compatibility pin **and** explicit `"plugins": ["@stryker-mutator/vitest-runner"]` in `stryker.config.mjs` (pnpm strict isolation hides implicit plugin discovery). Root `tsc` stays on **7.0.2**.
+2. **pnpm 12 supply-chain configuration:**
+   * Put `minimumReleaseAge: 10080` and `allowBuilds:` in **`pnpm-workspace.yaml`** (never `allowScripts` or `onlyBuiltDependencies`, which pnpm 12 ignores). Example:
+
+     ```yaml
+     minimumReleaseAge: 10080
+
+     allowBuilds:
+       esbuild: true
+       protobufjs: false
+
+     packageExtensions:
+       'dependency-cruiser@18.9.1':
+         dependencies:
+           typescript: 6.0.3
+       '@stryker-mutator/core@10.1.1':
+         dependencies:
+           typescript: 6.0.3
+     ```
+
+   * Pin only versions published **at least 7 days prior** so `pnpm install --frozen-lockfile` passes under its own `minimumReleaseAge: 10080` rule without bypassing cooldowns. Any emergency security-patch exception uses human-owned `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`.
+3. **Node 26 execution vs. distribution:**
+   * Native type stripping refuses `node_modules/**/*.ts` (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`), cannot strip `.tsx`, and does not rewrite `.js` specifiers to `.ts`.
+   * Therefore `slop-guard-ts` and production servers **emit compiled ESM JavaScript** (`dist/`) via `tsc` (`rewriteRelativeImportExtensions: true`), with executable `bin` pointing to `dist/cli.js`. Local standalone scripts executed directly by Node 26 use explicit `.ts` specifiers and `erasableSyntaxOnly: true`.
+4. **Vite 8 + React Compiler typing:**
+   * Wire `@vitejs/plugin-react` + `@rolldown/plugin-babel` with `reactCompilerPreset()` using **Babel 7.29.x + `@types/babel__core`** (Babel 8 causes strict `tsc` declaration mismatches with `babel-plugin-react-compiler`).
+   * Because default React Compiler skips invalid components silently (exit 0), run a dedicated verification build with **`reactCompilerPreset({ panicThreshold: "all_errors" })`** alongside Oxlint's independent `react/rules-of-hooks`.
+
+---
+
+## Layer 1: Architecture, Boundaries & Anti-Monolith Design
+
+### Canonical Layout (`src/` + `bootstrap/` Composition Root)
+
+```text
+repo/
+├── .node-version                # 26
+├── package.json                 # "type": "module", engines, scripts, locked deps
+├── pnpm-lock.yaml               # Committed lockfile (v9.0; source of truth for shim retirement)
+├── pnpm-workspace.yaml          # minimumReleaseAge, allowBuilds, workspace members, packageExtensions
+├── slop-guard.toml              # Single canonical policy file ([ts] table)
+├── waivers.toml                 # Optional dated human-approved waivers ([[waiver]])
+├── tsconfig.base.json           # Shared strict compiler options
+├── tsconfig.server.json         # NodeNext, types: ["node"], emits dist/server/
+├── tsconfig.ui.json             # Bundler, DOM libs, jsx: "react-jsx", Vite types (when react = true)
+├── tsconfig.tests.json          # Tests + scripts strict checking
+├── .oxlintrc.json               # Explicit tested Oxlint + type-aware + optional React rules
+├── .oxfmtrc.json                # Oxfmt deterministic formatting
+├── .dependency-cruiser.cjs      # Optional graph check (gated on modulesCruised > 0 + canary)
+├── knip.json                    # Dead files, unused exports, unused dependencies, unused types
+├── migrations/                  # Explicit SQL migrations (OUTSIDE src/)
+├── verification/                # feature_map.yaml, optional TLA+ & manifest.json
+├── .github/CODEOWNERS           # Protects rubric, configs, workflows, tests, migrations, _shims
+├── AGENTS.md                    # Thin Layer 4 entrypoint (< 60 lines)
+├── src/
+│   ├── _shims/                  # Quarantined upstream workarounds (SHIM(pkg): + Remove when: JSDoc)
+│   ├── config/                  # Sole owner of process.env (Zod-validated typed config)
+│   ├── telemetry/               # Generic OTel SDK, BatchSpanProcessor, ScrubbingSpanExporter, JSON logger
+│   ├── domain/                  # PURE business logic (allowlisted imports + ZERO ambient impure globals)
+│   ├── db/                      # Direct node:sqlite repositories, atomic CAS queries, pragma setup
+│   ├── clients/                 # Outbound fetch wrappers with mandatory AbortSignal.timeout()
+│   ├── services/                # Use-case orchestration over TypeScript interface ports
+│   ├── interfaces/              # Inbound delivery adapters: api/ (Hono), cli/, ui/ (optional React)
+│   └── bootstrap/               # Single composition root wiring concrete dependencies & shutdown
+└── tests/
+    ├── unit/                    # Pure domain, mocked fetch clients, positive-control OTel scrubbing
+    ├── properties/              # fast-check arbitrary + stateful model-based tests
+    ├── integration/             # Real HTTP + real SQLite + concurrent CAS + migration checks
+    └── ui/                      # Optional React Testing Library behavioral tests (role locators)
+```
+
+### Enforcing Separation of Concerns & Preventing Monoliths
+
+1. **Layered boundaries enforced directly in `slop-guard-ts` (`layer_rules` + `domain-purity` + `ui-forbidden-import`) and `oxlint` (`import/no-cycle`):**
+   * `src/domain/**`: may import ONLY `src/domain/**` and an explicit pure allowlist (`zod`), AND may NOT access ambient impure globals (`fetch`, `process`, `Date.now`, `new Date()`, `Math.random`, `crypto.randomUUID`, `setTimeout`, `setInterval`, `performance.now`, `window`, `document`, `localStorage`, `console`) — inject clocks/IDs/I/O through explicit ports.
+   * `src/services/**`: depends only on `src/domain/**` and `src/telemetry/**` (ports for persistence/clients).
+   * `src/interfaces/api/**`: depends on `src/domain/**`, `src/services/**`, `src/telemetry/**`, `src/_shims/**` — never `src/db/**` or `src/clients/**`.
+   * `src/interfaces/ui/**` (browser boundary): forbidden from importing `node:*`, `src/db/**`, `src/clients/**`, `src/services/**`, `src/telemetry/**`, or `src/bootstrap/**` — consumes only browser-safe contracts (`src/domain/**` or `src/interfaces/ui/**`).
+   * Only **`src/bootstrap/**`** wires concrete DB connections, clients, repositories, services, telemetry, and HTTP adapters.
+   * Zero circular dependencies (`oxlint import/no-cycle`) and zero dead files/exports/deps (`knip`).
+2. **Hard AST size & complexity caps (`slop-guard-ts` + `oxlint`):**
+   * **File LOC cap:** ≤ 350 LOC in `src/` (`max_file_loc`), ≤ 600 LOC in `tests/` (`max_test_file_loc`).
+   * **Function / Component LOC cap:** ≤ 60 LOC (`max_function_loc`, with distinct structural identities for anonymous callbacks and repeated method names in the differential ratchet).
+   * **Max nesting depth:** ≤ 4 nested control-flow blocks (`max_nesting_depth`; flat `else if` unpenalized).
+   * **Max public methods per class:** ≤ 12 (`max_class_methods`).
+   * **Oxlint shape rules:** `complexity` (≤ 10), `max-params` (≤ 5).
+3. **Junk-drawer bans + clone detection + type coverage:**
+   * Ban `utils.ts`, `util.ts`, `helpers.ts`, `helper.ts`, `common.ts`, `misc.ts`, `*_utils.ts`, `*_helpers.ts`, and `utils/` / `helpers/` directories.
+   * Per-occurrence 10-line normalized clone detection across `src/`.
+   * `tsc --listFilesOnly` across root tsconfigs must cover 100% of tracked `.ts`/`.tsx` files under `source_roots` and `test_roots`.
+
+---
+
+## Layer 2: Static Guardrails (Zero-Token Enforcement)
+
+### 1. Split Strict TypeScript 7 Configs
+
+* **`tsconfig.base.json`**: `target: "ES2024"`, `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, `noImplicitOverride: true`, `noImplicitReturns: true`, `noFallthroughCasesInSwitch: true`, `noPropertyAccessFromIndexSignature: true`, `verbatimModuleSyntax: true`, `erasableSyntaxOnly: true`, `skipLibCheck: false`.
+* **`tsconfig.server.json`**: extends base; `module: "NodeNext"`, `moduleResolution: "NodeNext"`, `types: ["node"]`, `rewriteRelativeImportExtensions: true`, `outDir: "dist/server"`, `rootDir: "src"`, includes server/shared `src/` (excludes `src/interfaces/ui/**`).
+* **`tsconfig.ui.json`** (when `react = true`): extends base; `module: "ESNext"`, `moduleResolution: "Bundler"`, `lib: ["ES2024", "DOM", "DOM.Iterable"]`, `jsx: "react-jsx"`, `types: ["vite/client"]`, `noEmit: true`, includes `src/interfaces/ui/**` and shared browser-safe contracts.
+* **`tsconfig.tests.json`**: extends base; `module: "NodeNext"`, `moduleResolution: "NodeNext"`, `jsx: "react-jsx"`, `types: ["node"]`, `allowImportingTsExtensions: true`, `noEmit: true`, includes `tests/**`, `scripts/**`, and root TS config files.
+
+### 2. Explicit `oxlint` (`--type-aware --deny-warnings`) + `oxfmt`
+
+* Configure explicit plugins (`typescript`, `unicorn`, `oxc`, `import`, `vitest`, plus `react` and `jsx-a11y` when React is enabled) rather than broad conflicting presets:
+  * **Do NOT enable `pedantic`** (conflicts on `max-lines` 300 vs 350 and `max-lines-per-function` 50 vs 60) or **`react-perf`** (contradicts React Compiler by demanding manual memoization).
+  * Explicitly enable `typescript/no-floating-promises`, `typescript/no-misused-promises`, `typescript/no-unsafe-type-assertion`, `typescript/no-explicit-any`, `typescript/no-non-null-assertion`, `import/no-cycle`, `complexity`, `max-params`, and (for React) `react/rules-of-hooks`, `react/exhaustive-deps`, `react/no-danger`, `react/no-array-index-key`, while disabling legacy `react/react-in-jsx-scope`.
+* Format deterministically with **`oxfmt --check`**.
+
+### 3. Unsuppressible AST Guardrails (`slop-guard-ts`)
+
+* **Strict comment & directive ban (`no-comments`, `no-inline-suppression`):**
+  * Inspect `oxc-parser` comment ranges independently of AST nodes; parse errors (`syntax-error`) are ALWAYS blocking and non-waivable.
+  * Ban ALL `//` comments, non-JSDoc `/* ... */` comments, `/***/` / `/*** ... */` pseudo-JSDoc, JSX `{/* ... */}` / `{/** ... */}`, and **body-level `/** ... */` comments**.
+  * Allow JSDoc (`/** ... */`) **ONLY** when immediately attached to a declaration (module-top comment, `export`, `function`, `class`, `interface`, `type`, `enum`, method/property/field, or top-level `const`/`let`/`var`) — mirroring Python's docstring-position rule.
+  * Ban suppression directives **inside any comment including declaration JSDoc** outside `_shims/`: `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `oxlint-disable`, `eslint-disable`, `biome-ignore`, `istanbul ignore`, `v8 ignore`, `c8 ignore`, `Stryker disable`.
+  * Explicit tiny magic-comment allowlist (default: `/* @__PURE__ */`, `/* @__NO_SIDE_EFFECTS__ */`, `/* @vite-ignore */`, and `/// <reference types="vite/client" />` in allowlisted ambient `vite-env.d.ts`). Hashbangs (`#!/usr/bin/env node`) at byte 0 are allowed.
+* **Escape-hatch bans outside canonical `shim_paths`:**
+  * `no-any-outside-shims`: `TSAnyKeyword` in any position (`: any`, `any[]`, `Record<string, any>`, `<T = any>`, `as any`, `<any>x`).
+  * `no-unsafe-cast-outside-shims`: `as unknown as T` (including parenthesized `(x as unknown) as T` and angle-bracket casts) while permitting `as const` and `satisfies`.
+  * `no-non-null-assertion-outside-shims`: `x!` (`TSNonNullExpression`) and definite-assignment `x!: T`.
+  * `no-dynamic-eval-outside-shims`: `eval(...)`, `(0, eval)(...)`, `globalThis.eval(...)`, `globalThis["eval"](...)`, `window["eval"](...)`, `new Function(...)`, `Function(...)`, `globalThis.Function(...)`, `node:vm`, `require(...)`, `createRequire(...)`.
+  * `no-global-mutation-outside-shims`: `globalThis[k] = ...`, `Object.assign(globalThis, ...)`, `Reflect.set(...)`, namespace mutation.
+  * `no-dynamic-import`: `import(...)` outside `bootstrap_paths` (except literal-specifier `import("./...")` inside `ui_paths` when `react = true`, supporting `React.lazy` route splitting).
+  * `no-untyped-js-in-src`: `.js`/`.mjs`/`.cjs`/`.jsx` files inside TypeScript `source_roots`.
+  * `no-ambient-escape-outside-shims`: `.d.ts` files, `declare module`, or `declare global` outside allowlisted ambient files (e.g., `src/vite-env.d.ts`) or `shim_paths`.
+* **Shadow-config & visibility integrity (ALWAYS blocking, non-waivable):**
+  * `no-shadow-tool-config`: reject nested `.oxlintrc*`, `oxlint.config.*`, `.oxfmtrc*`, `tsconfig*.json`, `eslint.config.*`, `.eslintrc*`, `biome.json*`, `vitest.config.*`, `vite.config.*`, `stryker.config.*`, `knip.*`, `playwright.config.*`, `babel.config.*`, `.dependency-cruiser.*`, `.npmrc`, `.pnpmfile.cjs`, `slop-guard.toml`, `waivers.toml`, or unallowlisted `package.json` inside root / `source_roots` / `test_roots` (auto-allowing declared `pnpm-workspace.yaml` / `"workspaces"` member `package.json` manifests).
+  * `tracked-gitignored-file`: run `git ls-files -i --exclude-standard` and block any tracked-but-gitignored file (which `oxlint` skips while `tsc` includes).
+  * `empty-role-path`: block when a configured role path (`domain_paths`, `ui_paths`, `hooks_paths`, `bootstrap_paths`) matches zero files (prevents vacuous greens like default `src/interfaces/ui` on Electron's `src/renderer`).
+  * `protected-config-modified` (when `--protect-configs` is active without explicit human-set `--allow-config-changes`): block PR diffs modifying protected rubric/config/CI paths.
+  * Explicit unsupported-file reporting in `doctor` and `check` summary (e.g., `.svelte`, `.vue`, `.astro` files) with optional `fail_on_unsupported_extensions = true`.
+* **The sole sanctioned outlet (`src/_shims/`):**
+  * Exact canonical `shim_paths` prefix; barrel `index.ts` restricted to pure local `export` re-exports only (no external package re-export laundering); capped by `max_shim_files`.
+  * Every shim module requires a leading JSDoc with `SHIM(<pkg>): <concrete reason>` and `Remove when: <pkg> >= <semver>` (where `<pkg>` matches `SHIM(<pkg>)`) OR `Remove when: review-by: YYYY-MM-DD`.
+  * **Importer-scoped lockfile resolution (`pnpm-lock.yaml` v9 & `package-lock.json` v2/v3):** resolve the shim's owning workspace importer's direct/installed dependency version (stripping peer suffixes like `1.2.3(react@19.3.1)`), reject `workspace:`/`link:`/`file:`/unresolvable/ambiguous targets and unsupported lockfiles (`yarn.lock`, `bun.lock`), and evaluate retirement against **each revision's own lockfile** in `--base` ratchet mode.
+
+### 4. Optional React Guardrails (`react = true` in `slop-guard.toml`)
+
+Enabled **only** when a project opts into React (`react = true`):
+
+* **`no-raw-use-effect`:** Bans `useEffect`, `useLayoutEffect`, and `useInsertionEffect` outside `hooks_paths` and `shim_paths` — resolving direct imports, aliased imports (`useEffect as fx`), default/namespace imports (`React.useEffect`, `React["useEffect"]`), and destructuring (`const { useEffect: fx } = React`) without flagging unrelated objects. Also enforces **`max_hooks_files`** (default `5`) so effects cannot be laundered through proliferation of wrapper hooks.
+* **`no-dangerously-set-inner-html`:** Bans `dangerouslySetInnerHTML` in JSX props, object spreads (`<div {...{ dangerouslySetInnerHTML }} />`), `createElement` props, plus `.innerHTML`, `.outerHTML`, and `.insertAdjacentHTML()` outside `sanitizer_paths` / `shim_paths`.
+* **`no-jsx-inline-comment`:** Bans JSX `{/* ... */}` and `{/** ... */}` comments.
+* **`no-array-index-key`:** Tracks the actual `.map((item, idx) => ...)` second-parameter binding into `key={idx}` or template literals `key={\`row-\${idx}\`}`.
+* **`no-manual-memo-with-compiler`** (when `react_compiler = true`): flags redundant `useMemo`/`useCallback`/`React.memo` outside `hooks_paths` / `shim_paths`.
+* **React Compiler strict verification:** Build with `reactCompilerPreset({ panicThreshold: "all_errors" })` in CI so any unoptimizable component fails loudly.
+
+---
+
+## Layer 3: Verification, Telemetry, Live Proof & Formal Escalation
+
+### 1. Unit, Property & Anti-Gaming (`Vitest` 5 + `fast-check` 4)
+
+* Configure Vitest with `restoreMocks: true`, `clearMocks: true`, `sequence: { shuffle: true }`, **`expect: { requireAssertions: true }`**, explicit `include: ["tests/**/*.test.{ts,tsx}"]`, explicit `exclude: ["**/node_modules/**", "**/dist/**", "**/.stryker-tmp/**", "**/artifacts/**"]`, and **`coverage: { provider: "v8", include: ["src/**/*.{ts,tsx}"], thresholds: { lines: 85, branches: 85, functions: 85, statements: 85 } }`** (pinned matching `@vitest/coverage-v8`).
+* **Anti-gaming checks (`slop-guard-ts` + structural JUnit XML gate):**
+  * Ban `.skip`, `.only`, `.todo`, `.fails`, `skipIf`, `runIf`, `ctx.skip()`, `xit`, `xdescribe`, `xtest`, `fit`, `fdescribe`, options-object `{ skip: true }` / `{ only: true }` / `{ fails: true }` / `{ todo: true }`, empty `test.each([])` / `it.each([])` / `describe.each([])`, aliased `vitest` skips, and `vi.stubEnv("VITEST", ...)` in `tests/`.
+  * Ban `process.env.VITEST`, `import.meta.vitest`, `process.env.NODE_ENV === "test"`, and `import "vitest"` inside `source_roots`.
+  * Ban behavioral tests from reading `src/` files via `fs.readFileSync`/`readFile` (ignoring temp-dir paths).
+  * **Structural JUnit XML gate** (`slop-guard-ts check --junit <xml> --min-tests <N>`): parse XML structurally via `fast-xml-parser` (with entities disabled), count actual `<testcase>` elements and `<skipped/>` children directly, reject inconsistent header totals, zero skipped/errored/failed cases, and enforce `executed >= min-tests`.
+* **Property & stateful testing (`fast-check` 4):** Use `fc.assert(fc.property(...))` and `fc.commands` / `fc.modelRun` for domain invariants and state transitions with deterministic logged seeds.
+
+### 2. Ratcheted Mutation Testing (`Stryker` 10 + `@stryker-mutator/vitest-runner`)
+
+* Scope strictly to pure `src/domain/**/*.ts` in Tier 3 / nightly, with explicit `"plugins": ["@stryker-mutator/vitest-runner"]` and TS 6.0.3 `packageExtensions` pin.
+* Default report path: `reports/mutation/mutation.json`.
+* Parse via `slop-guard-ts check --stryker-report <json> --stryker-min-score 0.80`:
+  * Validate schema, verify `config.mutate` covers all `domain_paths` files, count `files[*].mutants` statuses (`Killed`, `Timeout`, `Survived`, `NoCoverage`, `CompileError`, `RuntimeError`, `Ignored`, `Pending`).
+  * Treat `Killed + Timeout` as detected (mutants in loops legitimately time out); fail loudly on `total === 0`, `CompileError > 0`, `RuntimeError > 0`, `Pending > 0`, `NoCoverage > 0`, or `Ignored > 0`.
+  * Compute score over full denominator `(Killed + Timeout) / (Killed + Timeout + Survived + NoCoverage + CompileError + RuntimeError + Ignored)`.
+
+### 3. Generic OpenTelemetry & Immutable Exporter Scrubbing
+
+* Pure libraries depend on **`@opentelemetry/api` only**.
+
+* Services wire `@opentelemetry/sdk-node` (`0.302.x`) + `@opentelemetry/sdk-trace` (`3.1.x`) + `@opentelemetry/exporter-trace-otlp-proto`:
+
+  ```ts
+  const scrubbedExporter = new ScrubbingSpanExporter(rawOtlpExporter);
+  const batchProcessor = new BatchSpanProcessor({ exporter: scrubbedExporter });
+  const sdk = new NodeSDK({ spanProcessors: [batchProcessor] });
+  sdk.start();
+  ```
+
+* On `SIGTERM`/`SIGINT`, call `await batchProcessor.forceFlush()` then `await sdk.shutdown()`.
+
+* **`ScrubbingSpanExporter`** projects immutable sanitized copies of every `ReadableSpan` before export — scrubbing span names, attributes (including arrays/nested structures), events (including exception messages & stack traces), links, resource attributes, and status descriptions against both sensitive key names (`api_key`, `authorization`, `bearer`, `password`, `secret`, `token`, `email`) and value regexes (`Bearer ...`, `sk-...`, emails). Structured JSON logs share the exact same sanitizer.
+
+* **Positive-control proof:** Verify inside a disposable local test that disabling scrubbing leaks the canary secret + email, while enabling scrubbing preserves a benign control marker, emits `[Scrubbed`, and leaves zero raw leaks in decoded OTLP spans or logs (never writing raw canary payloads into uploaded proof artifacts).
+
+### 4. Live Verification Harness (`verification/feature_map.yaml` + `scripts/verify-live.ts`)
+
+* Build compiled server (`dist/server/`) + production UI bundle (`dist/ui/`), verify deterministic **gzip bundle budget** (e.g., main JS gzip ≤ 150 KB), and boot inside an **isolated temp directory** with a hermetic environment (stripping ambient `OTEL_*`/`APP_*` vars), running explicit SQL migrations and booting an ephemeral local OTLP receiver + HTTP server over ephemeral TCP:
+  * Real HTTP CRUD, readbacks, concurrent CAS transition races across **independent SQLite connections/workers** (`[200, 409]` + persisted final state check), and server-restart persistence.
+  * Live **Playwright + Chrome DevTools Protocol (CDP) + `@axe-core/playwright`** against the built React UI in **fresh desktop (`1280x800`) and mobile (`390x844`) contexts** with separate trace archives: dynamic inputs, `POST` network verification, independent backend `GET` readback, keyboard navigation & focus management, loading/error/empty-state UI verification (distinguishing expected negative-journey HTTP 4xx from unexpected network errors), reduced-motion check, zero `console.error`/`pageerror`/`requestfailed`, **zero critical/serious axe-core violations**, non-empty CDP `Performance.getMetrics`, and recorded browser/Chromium version compatibility.
+  * Live **`tmux` PTY** verification for CLI + server boot + `Ctrl-C` clean shutdown and verified `tmux has-session` teardown on every exit path (including failures).
+  * Optional V8 CPU profile capture (informational/Tier 3, non-gating on runner wall-clock variance).
+  * **Provenance-stamped proof bundle (`artifacts/live/<run-id>/`)** always emitted: `summary.md`, `report.json` (`commitSha`, `policySha`, `guardVersion`, `pnpmLockSha256`, `featureMapSha256`, artifact hashes, Node/Chromium versions, bundle gzip bytes, query counts, decoded OTLP span summary, CDP metrics, axe summary), desktop/mobile screenshots & traces, and `tmux` capture.
+
+### 5. Opt-In Formal Verification (Tier 3 `--formal`)
+
+* Optional TLA+ two-actor CAS model + `verification/manifest.json` SHA-256 drift check invoked explicitly with `--formal` (never required in Tier 1/2 or for repos without concurrent state machines).
+
+---
+
+## Layer 4 & 5: Governance, Protected Paths & Independent Acceptance
+
+| Protected Surface | Enforcement Mechanism | Human Approval Trigger |
+| :--- | :--- | :--- |
+| `slop-guard.toml`, `waivers.toml`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `tsconfig*.json`, `.oxlintrc.json`, `.oxfmtrc.json`, `vitest.config.*`, `stryker.config.*`, `knip.json`, `.github/**` | `.github/CODEOWNERS` + branch protection + trusted static job `--policy-ref <base-sha>` + `--protect-configs` | Explicit owner review + workflow input for intentional rubric updates |
+| `src/_shims/**`, `migrations/**`, `verification/feature_map.yaml` | `.github/CODEOWNERS` + lockfile semver retirement & migration verification | Human review of workaround justification, expiry, or schema change |
+| Acceptance & regression | Live verification driver executes compiled artifacts against `feature_map.yaml`; differential `--base` ratchet blocks new debt while permitting brownfield shrinkage | Every PR must ship verifiable proof artifacts without mutating the rubric |
+
+---
+
+## Standalone Distribution & CLI Parity (`slop-guard-ts`)
+
+Do **not** install `slop-guard-ts` inside the guarded repository's `package.json` or `pnpm-lock.yaml`. Ship it as a compiled ESM Node `>=22` package under `ts/` using only audited minimal dependencies (`oxc-parser`, `semver`, `smol-toml`, `yaml`, `fast-xml-parser`).
+
+### Single Policy File (`slop-guard.toml`) & Python Parity
+
+* **One canonical file:** `slop-guard.toml` at repo root using a `[ts]` table (polyglot repos like `ara` can coexist cleanly with Python without touching `package.json` on every dependency bump), plus `waivers.toml` (`[[waiver]]` with `rule`, `path`, `reason`, `expires`).
+* **Verbatim CLI & JSON contract parity with Python `slop-guard`:**
+  * Commands: `init`, `check`, `explain`, `doctor`.
+  * Flags: `--json`, `--base`, `--policy-ref`, `--junit`, `--min-tests`, `--stryker-report`, `--stryker-min-score`, `--protect-configs`, `--allow-config-changes`, `--dry-run`, `--github`, `--react`.
+  * Exit codes: `0` pass, `1` violations, `2` CLI/config/git error.
+  * Identical JSON finding shape (`rule`, `path`, `line`, `symbol`, `fingerprint`, `metric_value`, `blocking`, `message`) and shared rule IDs (`syntax-error`, `no-shadow-tool-config`, `max-file-loc`, `max-function-loc`, `max-nesting-depth`, `max-class-methods`, `no-junk-drawer-module`, `no-duplicate-blocks`, `domain-purity`, `shim-*`, `waiver-expired`, etc.).
+* **Strict Git trust (no silent fallbacks):**
+  * Resolve `--policy-ref` once via `git rev-parse --verify --end-of-options <ref>^{commit}` — **fail with exit 2** if the ref does not exist (never treat a bad ref as empty config!).
+  * Require explicit `git merge-base` resolution for `--base` — **fail with exit 2** on shallow/unrelated history rather than silently falling back.
+  * Use NUL-delimited Git paths (`-z`), canonical repo-relative POSIX paths, and reject escaping symlinks.
+* **Trusted GitHub Action (`ts/action.yml`):**
+  * Lives at `ts/action.yml` (valid GitHub composite action path, consumed via `uses: owner/slop-guard/ts@<commit-sha>`).
+  * Installs the scanner into `$RUNNER_TEMP` with `--ignore-scripts` and sanitized npm/pnpm config (zero PR `.npmrc` or `minimumReleaseAge` inheritance!), passes the target checkout path as an argument, and never executes PR-controlled JS configs or lifecycle scripts.
+* **Thin opt-in adoption skill (`skills/slop-guard-adopt-ts/SKILL.md`):**
+  * Guides staged brownfield adoption (running `doctor` first to inspect workspace layout and uncovered extensions like `.svelte`, running `init --dry-run` with `--react` only when React is present, verifying `--base origin/main`, and progressively enabling stricter checks over subsequent PRs).
+
+---
+
+## Verification Cadence
+
+| Tier | Trigger | Checks |
+| :--- | :--- | :--- |
+| **1. Fast Inner Loop** | Every edit / pre-commit | `oxlint --type-aware --deny-warnings`, `oxfmt --check`, `tsc` (server/ui/tests), `slop-guard-ts check .`, `vitest run tests/unit` |
+| **2. PR Merge Gate** | Every PR | **Job 1 (Trusted Static, `ts/action.yml`):** `slop-guard-ts check --base <sha> --policy-ref <sha> --protect-configs`. **Job 2 (Project Execution):** `pnpm install --frozen-lockfile`, `tsc` + `--listFilesOnly` coverage, `oxlint --type-aware --deny-warnings`, `oxfmt --check`, `knip`, optional `dependency-cruiser` (gated on `modulesCruised > 0` + canary), strict React Compiler verification build (`panicThreshold: "all_errors"`), `rumdl`, `vitest run --coverage --reporter=junit`, `slop-guard-ts check --junit`, live verification (`scripts/verify-live.ts` — HTTP/CAS/restart/OTLP/Playwright+CDP+axe/bundle-budget/tmux), `pnpm audit --audit-level=high`, `hadolint` |
+| **3. Heavy / Nightly Gate** | Nightly / critical paths | Tier 2 + ratcheted **Stryker 10** domain mutation gate (`slop-guard-ts check --stryker-report`) + optional V8 CPU profile + opt-in TLA+ `--formal` gate |

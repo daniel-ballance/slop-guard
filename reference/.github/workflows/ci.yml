@@ -1,0 +1,161 @@
+name: refsvc-ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trusted-static-guardrails:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full history for base policy and differential ratchet
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+
+      - name: Run isolated slop-guard against immutable base policy
+        uses: ./
+        with:
+          python-version: "3.15"
+          slop-guard-spec: "slop-guard==0.1.0"
+          path: "reference"
+          base-ref: "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}"
+          policy-ref: "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}"
+
+  tier-2-and-live:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: reference
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.11.17"
+
+      - name: Install system tmux and Chromium for live verification
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tmux chromium-browser
+
+      - name: Sync coherent locked PR environment (no formal extras)
+        run: uv sync --locked
+
+      - name: Verify Conventional Commits on PR range
+        if: github.event_name == 'pull_request'
+        run: uv run --locked cz check --rev-range "origin/${{ github.base_ref }}..HEAD"
+
+      - name: Run Tier 2 gate (static + coverage + JUnit zero-skip + live harness)
+        run: uv run --locked python scripts/check.py --tier 2
+
+      - name: Run dependency vulnerability audit
+        run: uvx pip-audit --strict --locked
+
+      - name: Upload immutable live proof bundle
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: live-proof-bundle-${{ github.sha }}
+          path: reference/artifacts/live/
+          if-no-files-found: error
+          retention-days: 14
+
+  formal-verification:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: reference
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.11.17"
+
+      - name: Set up Java 21 for SHA-256-pinned TLC model checker
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Sync locked formal environment
+        run: uv sync --locked --group formal
+
+      - name: Run formal verification gate (TLA+, Z3 proofs, CrossHair, formal ty)
+        run: uv run --locked --group formal python scripts/check.py --formal
+
+  container-smoke:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: reference
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Lint Dockerfile with Hadolint
+        uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf
+        with:
+          dockerfile: reference/Dockerfile
+
+      - name: Build and live-smoke-test runtime container
+        run: |
+          docker build -t refsvc:ci-smoke .
+          cid="$(docker run -d -p 127.0.0.1:18080:8000 refsvc:ci-smoke)"
+          trap 'docker logs "$cid" || true; docker rm -f "$cid" || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/health | grep -q '"ok":true'; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:18080/health | grep -q '"ok":true'
+          curl -fsS -X POST http://127.0.0.1:18080/orders \
+            -H 'Content-Type: application/json' \
+            -d '{"customer_id":"docker-smoke","lines":[{"sku":"DK-1","quantity":1,"unit_price_cents":500}]}' \
+            | grep -q '"total_cents":540'
+
+  tier-3-nightly:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: reference
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.11.17"
+
+      - name: Install system tmux and Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tmux chromium-browser
+
+      - name: Sync locked environment
+        run: uv sync --locked
+
+      - name: Run Tier 3 (Tier 2 + ratcheted mutmut 3 mutation gate)
+        run: uv run --locked python scripts/check.py --tier 3

@@ -1,0 +1,25 @@
+[ts]
+source_roots = ["src"]
+test_roots = ["tests"]
+exclude_paths = ["artifacts", "coverage", "dist", "node_modules", "reports", ".stryker-tmp"]
+allowed_tool_configs = [
+  "package.json",
+  "pnpm-workspace.yaml",
+  "slop-guard.toml",
+  "tsconfig.json",
+  "tsconfig.tests.json",
+  ".oxlintrc.json",
+  ".oxfmtrc.json",
+  "knip.json",
+  "vitest.config.ts",
+]
+guardrails_test_exempt_paths = [
+  "tests/checks-core.test.ts",
+  "tests/checks-react.test.ts",
+  "tests/checks-shims-tests.test.ts",
+]
+max_file_loc = 350
+max_test_file_loc = 600
+max_function_loc = 60
+max_nesting_depth = 4
+max_public_methods = 12

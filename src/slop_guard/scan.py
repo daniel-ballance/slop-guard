@@ -1,0 +1,274 @@
+"""Repository-wide scanner orchestrating all enabled static checks."""
+
+from __future__ import annotations
+
+import ast
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from packaging.version import Version
+
+from slop_guard.checks import (
+    check_bare_strings,
+    check_comments,
+    check_duplication,
+    check_escapes_and_monkey_patches,
+    check_imports_and_laziness,
+    check_shadow_configs,
+    check_shim_policy,
+    check_size_and_structure,
+    check_test_file,
+    check_tracked_gitignored_files,
+    load_locked_versions,
+)
+from slop_guard.config import SlopGuardConfig, is_path_excluded, load_config
+from slop_guard.findings import Finding
+from slop_guard.syntax import build_aliases, path_matches_prefix
+
+
+def _symlink_finding(rel: str, detail: str) -> Finding:
+    return Finding(
+        rule="escaping-symlink",
+        path=rel,
+        line=1,
+        fingerprint=rel,
+        blocking=True,
+        message=detail,
+    )
+
+
+def _has_symlink_component(root: Path, rel_path: str) -> bool:
+    current = root
+    for segment in rel_path.strip("/").split("/"):
+        if not segment:
+            continue
+        current = current / segment
+        if current.is_symlink():
+            return True
+    return False
+
+
+@dataclass(slots=True)
+class _WalkState:
+    root: Path
+    config: SlopGuardConfig
+    suffixes: frozenset[str]
+    files: list[Path]
+    symlink_findings: list[Finding]
+
+
+def _walk_python_files(rel_dir: str, state: _WalkState) -> None:
+    abs_dir = state.root / rel_dir
+    try:
+        entries = sorted(os.scandir(abs_dir), key=lambda e: e.name)
+    except OSError:
+        return
+    for entry in entries:
+        child_rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+        if is_path_excluded(child_rel, state.config.exclude_paths):
+            continue
+        if entry.is_symlink():
+            state.symlink_findings.append(
+                _symlink_finding(
+                    child_rel,
+                    f"Symlink {child_rel!r} is banned inside scanned source/test roots.",
+                )
+            )
+            continue
+        if entry.is_dir(follow_symlinks=False):
+            _walk_python_files(child_rel, state)
+        elif entry.is_file(follow_symlinks=False):
+            path = Path(entry.path)
+            if path.suffix in state.suffixes:
+                state.files.append(path)
+
+
+def _collect_source_files(root: Path, config: SlopGuardConfig) -> tuple[list[Finding], list[Path]]:
+    if not config.source_roots:
+        return [
+            Finding(
+                rule="missing-src-tree",
+                path=".",
+                line=1,
+                fingerprint="no-source-roots",
+                blocking=True,
+                message="No source roots configured or detected (set source_roots).",
+            )
+        ], []
+
+    files: list[Path] = []
+    root_findings: list[Finding] = []
+    walk_state = _WalkState(
+        root=root,
+        config=config,
+        suffixes=frozenset({".py", ".pyi"}),
+        files=files,
+        symlink_findings=root_findings,
+    )
+    for rel_root in config.source_roots:
+        if _has_symlink_component(root, rel_root):
+            root_findings.append(
+                _symlink_finding(
+                    rel_root,
+                    f"Configured source root {rel_root!r} traverses a symlink.",
+                )
+            )
+            continue
+        target = root / rel_root
+        if not target.is_dir():
+            root_findings.append(
+                Finding(
+                    rule="missing-src-tree",
+                    path=rel_root,
+                    line=1,
+                    fingerprint=rel_root,
+                    blocking=True,
+                    message=f"Configured source root {rel_root!r} does not exist.",
+                )
+            )
+            continue
+        _walk_python_files(rel_root, walk_state)
+
+    if any(f.rule == "missing-src-tree" for f in root_findings):
+        return root_findings, []
+    if not files and not root_findings:
+        return [
+            Finding(
+                rule="empty-src-tree",
+                path=config.source_roots[0],
+                line=1,
+                fingerprint="empty-src",
+                blocking=True,
+                message="Configured source roots contain zero Python files.",
+            )
+        ], []
+    return root_findings, sorted(set(files))
+
+
+def _scan_one_source_file(
+    rel: str,
+    text: str,
+    config: SlopGuardConfig,
+    *,
+    has_lock: bool,
+    locked: dict[str, list[Version]],
+) -> list[Finding]:
+    findings: list[Finding] = []
+    try:
+        tree: ast.Module | None = ast.parse(text, filename=rel)
+    except SyntaxError as exc:
+        findings.append(
+            Finding(
+                rule="syntax-error",
+                path=rel,
+                line=exc.lineno or 1,
+                fingerprint=str(exc.msg),
+                blocking=True,
+                message=str(exc.msg),
+            )
+        )
+        tree = None
+    findings.extend(check_comments(rel, text, tree))
+    if tree is None:
+        return findings
+    aliases = build_aliases(tree)
+    findings.extend(check_escapes_and_monkey_patches(rel, tree, aliases, config))
+    if not rel.endswith(".py"):
+        return findings
+    findings.extend(check_bare_strings(rel, tree))
+    findings.extend(check_size_and_structure(rel, text, tree, config))
+    findings.extend(check_shim_policy(rel, tree, config, has_lock=has_lock, locked_versions=locked))
+    findings.extend(check_imports_and_laziness(rel, tree, config))
+    return findings
+
+
+def _scan_tests(root: Path, config: SlopGuardConfig) -> list[Finding]:
+    findings: list[Finding] = []
+    test_files: list[Path] = []
+    walk_state = _WalkState(
+        root=root,
+        config=config,
+        suffixes=frozenset({".py"}),
+        files=test_files,
+        symlink_findings=findings,
+    )
+    for rel_root in config.test_roots:
+        if _has_symlink_component(root, rel_root):
+            findings.append(
+                _symlink_finding(
+                    rel_root,
+                    f"Configured test root {rel_root!r} traverses a symlink.",
+                )
+            )
+            continue
+        tests_dir = root / rel_root
+        if not tests_dir.is_dir():
+            continue
+        _walk_python_files(rel_root, walk_state)
+
+    for path in sorted(set(test_files)):
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        try:
+            tree = ast.parse(text, filename=rel)
+        except SyntaxError as exc:
+            findings.append(
+                Finding(
+                    rule="syntax-error",
+                    path=rel,
+                    line=exc.lineno or 1,
+                    fingerprint=str(exc.msg),
+                    blocking=True,
+                    message=str(exc.msg),
+                )
+            )
+            continue
+        findings.extend(check_test_file(rel, text, tree, config))
+    return findings
+
+
+def scan_repository(root: Path, config: SlopGuardConfig | None = None) -> list[Finding]:
+    """Run all configured checks across source roots and test roots."""
+    resolved = load_config(root) if config is None else config
+    disabled = set(resolved.disabled_rules)
+
+    findings = check_shadow_configs(root, resolved)
+    findings.extend(check_tracked_gitignored_files(root, resolved))
+    root_findings, src_files = _collect_source_files(root, resolved)
+    findings.extend(root_findings)
+    if not src_files:
+        return [f for f in findings if f.rule not in disabled]
+
+    has_lock, locked = load_locked_versions(root / "uv.lock")
+    py_texts: dict[str, str] = {}
+    shim_count = 0
+
+    for path in src_files:
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        findings.extend(
+            _scan_one_source_file(rel, text, resolved, has_lock=has_lock, locked=locked)
+        )
+        if path.suffix == ".py":
+            py_texts[rel] = text
+            if path_matches_prefix(rel, resolved.shim_paths) and path.name != "__init__.py":
+                shim_count += 1
+
+    if shim_count > resolved.max_shim_files:
+        findings.append(
+            Finding(
+                rule="shim-budget-exceeded",
+                path=resolved.shim_paths[0] if resolved.shim_paths else "src",
+                line=1,
+                metric_value=shim_count,
+                message=(
+                    f"Found {shim_count} shim modules (budget {resolved.max_shim_files}). "
+                    "Retire existing shims before adding new ones."
+                ),
+            )
+        )
+
+    findings.extend(check_duplication(py_texts, resolved))
+    findings.extend(_scan_tests(root, resolved))
+    return [f for f in findings if f.rule not in disabled]

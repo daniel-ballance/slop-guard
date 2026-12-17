@@ -1,0 +1,30 @@
+id: require-relationship-lazy-raise
+language: python
+severity: error
+files:
+  - src/**/*.py
+message: "SQLAlchemy relationship() must explicitly set lazy='raise'."
+note: |
+  ### Why this is blocked
+  Implicit ORM lazy loading triggers silent N+1 queries and fails under async
+  sessions.
+
+  ### How to fix
+  Pass `lazy="raise"` to `relationship(...)` (qualified or direct) and load
+  associations explicitly with `selectinload(...)` or `joinedload(...)`.
+rule:
+  all:
+    - any:
+        - pattern: relationship($$$)
+        - pattern: $MOD.relationship($$$)
+    - not:
+        has:
+          stopBy: end
+          all:
+            - kind: keyword_argument
+            - has:
+                field: name
+                regex: "^lazy$"
+            - has:
+                field: value
+                regex: "^['\"]raise['\"]$"

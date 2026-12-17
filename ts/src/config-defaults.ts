@@ -1,0 +1,157 @@
+/**
+ * Policy interfaces and default constants for slop-guard-ts.
+ */
+
+export interface Waiver {
+  readonly rule: string;
+  readonly path: string;
+  readonly reason: string;
+  readonly expires: string;
+}
+
+export interface LayerRule {
+  readonly name: string;
+  readonly from: readonly string[];
+  readonly forbid: readonly string[];
+}
+
+export interface SlopGuardConfig {
+  readonly sourceRoots: readonly string[];
+  readonly testRoots: readonly string[];
+  readonly domainPaths: readonly string[];
+  readonly shimPaths: readonly string[];
+  readonly bootstrapPaths: readonly string[];
+  readonly uiPaths: readonly string[];
+  readonly hooksPaths: readonly string[];
+  readonly sanitizerPaths: readonly string[];
+  readonly allowedAmbientPaths: readonly string[];
+  readonly guardrailsTestExemptPaths: readonly string[];
+  readonly allowedToolConfigs: readonly string[];
+  readonly excludePaths: readonly string[];
+  readonly domainAllowedImports: readonly string[];
+  readonly uiForbiddenImports: readonly string[];
+  readonly layerRules: readonly LayerRule[];
+  readonly allowedMagicComments: readonly string[];
+  readonly protectedPaths: readonly string[];
+  readonly disabledRules: readonly string[];
+  readonly react: boolean;
+  readonly reactCompiler: boolean;
+  readonly failOnUnsupportedExtensions: boolean;
+  readonly maxFileLoc: number;
+  readonly maxTestFileLoc: number;
+  readonly maxFunctionLoc: number;
+  readonly maxNestingDepth: number;
+  readonly maxPublicMethods: number;
+  readonly maxShimFiles: number;
+  readonly maxHooksFiles: number;
+  readonly cloneWindowLines: number;
+  readonly minCloneLineLength: number;
+  readonly requiredVersion: string | null;
+  readonly policySha: string | null;
+  readonly waivers: readonly Waiver[];
+}
+
+export const KNOWN_TS_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  "source_roots",
+  "test_roots",
+  "domain_paths",
+  "shim_paths",
+  "bootstrap_paths",
+  "ui_paths",
+  "hooks_paths",
+  "sanitizer_paths",
+  "allowed_ambient_paths",
+  "guardrails_test_exempt_paths",
+  "allowed_tool_configs",
+  "exclude_paths",
+  "domain_allowed_imports",
+  "ui_forbidden_imports",
+  "layer_rules",
+  "allowed_magic_comments",
+  "protected_paths",
+  "disabled_rules",
+  "react",
+  "react_compiler",
+  "fail_on_unsupported_extensions",
+  "max_file_loc",
+  "max_test_file_loc",
+  "max_function_loc",
+  "max_nesting_depth",
+  "max_public_methods",
+  "max_shim_files",
+  "max_hooks_files",
+  "clone_window_lines",
+  "min_clone_line_length",
+  "required_version",
+]);
+
+const SHARED_TOOL_CONFIG_FILES: readonly string[] = [
+  "package.json",
+  "pnpm-workspace.yaml",
+  "slop-guard.toml",
+  "waivers.toml",
+  "tsconfig.json",
+  "tsconfig.base.json",
+  "tsconfig.server.json",
+  "tsconfig.ui.json",
+  "tsconfig.tests.json",
+  ".oxlintrc.json",
+  ".oxfmtrc.json",
+  ".dependency-cruiser.cjs",
+  "knip.json",
+  "vitest.config.ts",
+  "vite.config.ts",
+  "stryker.config.mjs",
+  "playwright.config.ts",
+];
+
+export const DEFAULT_ALLOWED_TOOL_CONFIGS: readonly string[] = [...SHARED_TOOL_CONFIG_FILES];
+
+export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
+  ...SHARED_TOOL_CONFIG_FILES,
+  "pnpm-lock.yaml",
+  "package-lock.json",
+  ".eslintignore",
+  ".prettierignore",
+  "scripts/check.ts",
+  ".github",
+];
+
+export const GLOBAL_EXCLUDED_SEGMENTS: ReadonlySet<string> = new Set([
+  ".git",
+  ".hg",
+  ".stryker-tmp",
+  "node_modules",
+]);
+
+export const DEFAULT_EXCLUDE_PATHS: readonly string[] = [
+  ".git",
+  ".hg",
+  ".stryker-tmp",
+  "artifacts",
+  "build",
+  "coverage",
+  "dist",
+  "migrations",
+  "node_modules",
+  "out",
+  "reports",
+  "target",
+];
+
+export const DEFAULT_DOMAIN_ALLOWED_IMPORTS: readonly string[] = ["zod"];
+
+export const DEFAULT_UI_FORBIDDEN_IMPORTS: readonly string[] = [
+  "node:",
+  "src/db",
+  "src/clients",
+  "src/services",
+  "src/telemetry",
+  "src/bootstrap",
+];
+
+export const DEFAULT_MAGIC_COMMENTS: readonly string[] = [
+  "@__PURE__",
+  "@__NO_SIDE_EFFECTS__",
+  "@vite-ignore",
+];

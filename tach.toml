@@ -1,0 +1,90 @@
+source_roots = ["src"]
+forbid_circular_dependencies = true
+root_module = "forbid"
+
+[[modules]]
+path = "slop_guard.catalog"
+depends_on = []
+
+[[modules]]
+path = "slop_guard.defaults"
+depends_on = []
+
+[[modules]]
+path = "slop_guard.discovery"
+depends_on = []
+
+[[modules]]
+path = "slop_guard.findings"
+depends_on = ["slop_guard.catalog"]
+
+[[modules]]
+path = "slop_guard.git"
+depends_on = []
+
+[[modules]]
+path = "slop_guard.syntax"
+depends_on = []
+
+[[modules]]
+path = "slop_guard.config"
+depends_on = ["slop_guard.defaults", "slop_guard.discovery", "slop_guard.git"]
+
+[[modules]]
+path = "slop_guard.checks"
+depends_on = [
+  "slop_guard.config",
+  "slop_guard.defaults",
+  "slop_guard.findings",
+  "slop_guard.git",
+  "slop_guard.syntax",
+]
+
+[[modules]]
+path = "slop_guard.scan"
+depends_on = [
+  "slop_guard.checks",
+  "slop_guard.config",
+  "slop_guard.defaults",
+  "slop_guard.findings",
+  "slop_guard.syntax",
+]
+
+[[modules]]
+path = "slop_guard.ratchet"
+depends_on = [
+  "slop_guard.checks",
+  "slop_guard.config",
+  "slop_guard.findings",
+  "slop_guard.git",
+  "slop_guard.scan",
+]
+
+[[modules]]
+path = "slop_guard.junit_gate"
+depends_on = ["slop_guard.findings"]
+
+[[modules]]
+path = "slop_guard.gates"
+depends_on = ["slop_guard.findings", "slop_guard.junit_gate"]
+
+[[modules]]
+path = "slop_guard.init"
+depends_on = ["slop_guard.config"]
+
+[[modules]]
+path = "slop_guard.doctor"
+depends_on = ["slop_guard.config", "slop_guard.git"]
+
+[[modules]]
+path = "slop_guard.cli"
+depends_on = [
+  "slop_guard.config",
+  "slop_guard.doctor",
+  "slop_guard.findings",
+  "slop_guard.gates",
+  "slop_guard.git",
+  "slop_guard.init",
+  "slop_guard.ratchet",
+  "slop_guard.scan",
+]

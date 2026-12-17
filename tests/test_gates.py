@@ -1,0 +1,61 @@
+"""Unit tests for JUnit zero-skip/count gates and total-denominator mutmut accounting."""
+
+from pathlib import Path
+
+from slop_guard.gates import evaluate_junit_xml, evaluate_mutmut_output
+
+
+def _make_cases(count: int, *, skipped: int = 0, failures: int = 0) -> str:
+    items: list[str] = []
+    for idx in range(count):
+        if idx < skipped:
+            items.append(f'<testcase classname="t" name="case_{idx}"><skipped/></testcase>')
+        elif idx < skipped + failures:
+            items.append(f'<testcase classname="t" name="case_{idx}"><failure msg="x"/></testcase>')
+        else:
+            items.append(f'<testcase classname="t" name="case_{idx}"/>')
+    return "".join(items)
+
+
+def test_junit_gate_enforces_zero_skips_and_floor(tmp_path: Path):
+    good = tmp_path / "good.xml"
+    good.write_text(
+        f'<testsuite tests="42" skipped="0" failures="0" errors="0">{_make_cases(42)}</testsuite>',
+        encoding="utf-8",
+    )
+    summary, findings = evaluate_junit_xml(good, min_tests=40)
+    assert summary.tests == 42
+    assert findings == []
+
+    bad = tmp_path / "bad.xml"
+    bad.write_text(
+        '<testsuite tests="10" skipped="2" failures="1" errors="0">'
+        f"{_make_cases(10, skipped=2, failures=1)}</testsuite>",
+        encoding="utf-8",
+    )
+    _, bad_findings = evaluate_junit_xml(bad, min_tests=40)
+    rules = {f.rule for f in bad_findings}
+    assert {"junit-test-count-drop", "junit-skipped-tests", "junit-test-failures"} == rules
+
+
+def test_mutmut_gate_counts_no_tests_and_rejects_timeouts():
+    passing = "\n".join([*(f"m.x_{i}: killed" for i in range(9)), "m.x_9: survived"])
+    summary, findings = evaluate_mutmut_output(passing, min_score=0.80)
+    assert summary.score == 0.9
+    assert findings == []
+
+    with_untested = "\n".join(
+        [
+            *(f"m.k_{i}: killed" for i in range(8)),
+            "m.s_0: survived",
+            *(f"m.n_{i}: no tests" for i in range(10)),
+        ]
+    )
+    bad_summary, bad_findings = evaluate_mutmut_output(with_untested, min_score=0.80)
+    assert bad_summary.total == 19
+    assert bad_summary.score < 0.5
+    rules = {f.rule for f in bad_findings}
+    assert {"mutmut-no-tests", "mutmut-score-below-threshold"} <= rules
+
+    _, zero_findings = evaluate_mutmut_output("", min_score=0.80)
+    assert zero_findings[0].rule == "mutmut-zero-mutants"

@@ -1,0 +1,36 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import", "react", "jsx-a11y", "vitest"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error",
+    "perf": "error"
+  },
+  "rules": {
+    "complexity": ["error", { "max": 12 }],
+    "max-params": ["error", { "max": 5 }],
+    "import/no-cycle": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/no-unsafe-type-assertion": "error",
+    "typescript/consistent-type-imports": "error",
+    "react/react-in-jsx-scope": "off",
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    "react/no-danger": "error",
+    "react/no-array-index-key": "error"
+  },
+  "overrides": [
+    {
+      "files": ["tests/**/*.{ts,tsx}", "scripts/**/*.ts"],
+      "rules": {
+        "complexity": "off",
+        "max-params": "off",
+        "vitest/no-disabled-tests": "error",
+        "vitest/no-focused-tests": "error"
+      }
+    }
+  ]
+}

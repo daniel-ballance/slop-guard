@@ -1,0 +1,105 @@
+"""Default policy constants and allowed configuration schema keys for slop-guard."""
+
+from __future__ import annotations
+
+DEFAULT_ALLOWED_TOOL_CONFIGS: tuple[str, ...] = (
+    ".pre-commit-config.yaml",
+    "pyproject.toml",
+    "sgconfig.yml",
+    "slop-guard.toml",
+    "tach.toml",
+    "waivers.toml",
+)
+
+GLOBAL_EXCLUDED_SEGMENTS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".mypy_cache",
+        ".nox",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        ".venv",
+        "__pycache__",
+        "node_modules",
+        "venv",
+    }
+)
+
+DEFAULT_EXCLUDE_PATHS: tuple[str, ...] = (
+    ".git",
+    ".hg",
+    ".mypy_cache",
+    ".nox",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ".venv",
+    "__pycache__",
+    "artifacts",
+    "build",
+    "dist",
+    "migrations",
+    "mutants",
+    "node_modules",
+    "target",
+    "venv",
+)
+
+DEFAULT_PROTECTED_PATHS: tuple[str, ...] = (
+    ".github",
+    ".pre-commit-config.yaml",
+    "pyproject.toml",
+    "scripts/check.py",
+    "sgconfig.yml",
+    "slop-guard.toml",
+    "tach.toml",
+    "uv.lock",
+    "waivers.toml",
+)
+
+DEFAULT_DOMAIN_ALLOWED_IMPORTS: tuple[str, ...] = (
+    "__future__",
+    "collections",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "enum",
+    "fractions",
+    "functools",
+    "itertools",
+    "math",
+    "operator",
+    "pydantic",
+    "re",
+    "types",
+    "typing",
+    "uuid",
+)
+
+ALLOWED_CONFIG_KEYS: frozenset[str] = frozenset(
+    {
+        "allowed_tool_configs",
+        "bootstrap_paths",
+        "clone_window_lines",
+        "disabled_rules",
+        "domain_allowed_imports",
+        "domain_paths",
+        "exclude_paths",
+        "forbidden_lazy_modules",
+        "guardrails_test_exempt_paths",
+        "max_file_loc",
+        "max_function_loc",
+        "max_nesting_depth",
+        "max_public_methods",
+        "max_shim_files",
+        "max_test_file_loc",
+        "min_clone_line_length",
+        "protected_paths",
+        "required_version",
+        "shim_paths",
+        "source_roots",
+        "test_roots",
+    }
+)

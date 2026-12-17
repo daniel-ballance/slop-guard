@@ -1,0 +1,309 @@
+# High-Trust Agentic Engineering — Python 3.15 Implementation Spec
+
+Concrete implementation spec for [CONCEPT.md](./CONCEPT.md) targeting **Python 3.15 (standard GIL)**, **self-hosted**, built around the **Astral + Pydantic + FastAPI/Textual + Rust-tooling** ecosystem, with core Web API / HTML / CLI / formal / live-verification paths empirically verified in [reference/](./reference/).
+
+## Capability Status Matrix (Honesty Boundary)
+
+| Capability | Status | Where Verified |
+| :--- | :--- | :--- |
+| **Standalone `slop-guard` CLI & Differential Ratchet** (`init`, `check --base --policy-ref`, `explain`, `doctor`, JUnit + mutmut gates, isolated `uvx` execution, Python 3.12+) | **Implemented & verified live** | [src/slop_guard/](./src/slop_guard/) + 60 tests in [tests/](./tests/) + [action.yml](./action.yml) + [slop-guard-adopt](./skills/slop-guard-adopt/SKILL.md) |
+| **Core Python 3.15 stack** (`uv`, `uv_build`, `ruff ALL`, `ty`, `tach` `root_module = "forbid"`, `ast-grep`, `rumdl`, `vulture`) | **Implemented & verified live** | [reference/](./reference/) Tier 1 / Tier 2 |
+| **Structural guardrails** (comment ban, shadow-config ban, domain allowlist, canonical `_shims/` + `packaging.version` + budget, anti-monolith, anti-gaming) | **Implemented & verified live** | Consumed via isolated `uvx slop-guard` in [reference/](./reference/) (zero duplicated scripts) |
+| **Web API + HTML + SQLAlchemy 2.1 CAS + Alembic** (optimistic concurrency, `lazy="raise"`, FK/WAL pragmas, query budgets, `/health` DB readiness) | **Implemented & verified live** | [reference/src/refsvc/](./reference/src/refsvc/) + integration & live suites |
+| **Telemetry & PII/secret scrubbing** (non-blocking `BatchSpanProcessor`, `transform_string`, positive-control canary, decoded OTLP protobuf spans) | **Implemented & verified live** | [telemetry/setup.py](./reference/src/refsvc/telemetry/setup.py) + `--live` |
+| **Live Verification Harness** (locked `--require-hashes` wheel install, Alembic, Uvicorn, CAS race + restart, OTLP decode, Tachyon PID attach, Playwright + CDP desktop/mobile, `tmux` PTY Ctrl-C) | **Implemented & verified live** | [scripts/verify_live.py](./reference/scripts/verify_live.py) |
+| **Opt-in Formal Verification** (2-actor CAS TLA+ via SHA-256-pinned TLC, Z3 universal proofs + Python correspondence, Hypothesis CrossHair, `manifest.json` drift gate) | **Implemented & verified live** | [reference/verification/](./reference/verification/) (`--formal`) |
+| **Ratcheted Mutation Gate** (`mutmut` 3 `forkserver`, counting `no_tests`/`timeout`/`other` in denominator via `slop-guard`) | **Implemented & verified live** | [scripts/check.py](./reference/scripts/check.py) (`--tier 3`) |
+| **CI Workflow, Container Smoke & Supply Chain** (trusted isolated static job via `action.yml` + coherent project job, `cz check`, `pip-audit`, `hadolint`, container smoke) | **Authored in workflow (CI-only)** | [action.yml](./action.yml) + [ci.yml](./reference/.github/workflows/ci.yml) + [Dockerfile](./reference/Dockerfile) |
+| **Archetype Overlays** (Textual TUI, FastMCP / Pydantic AI, Postgres `testcontainers`, `squawk`, `Schemathesis`, `pytest-benchmark`, `memray`, `axe-core`, Lean 4) | **Proposed overlay (not in `reference/`)** | Documented below; add per project archetype |
+
+## Deploying `slop-guard` in Real Projects (Greenfield & Brownfield)
+
+Do **not** install `slop-guard` inside the guarded repository's `pyproject.toml`/`uv.lock` (`uv add --dev`). Keeping the guard outside the project's dependency graph prevents agents from downgrading/repointing it in PRs and eliminates dependency co-resolution conflicts (`playwright`, `opentelemetry-proto`, `mutmut`, Python 3.12 vs. 3.15).
+
+```bash
+uvx --python 3.12 slop-guard doctor                                          # Inspect layout & tools
+uvx --python 3.12 slop-guard init --dry-run --github                         # Preview non-destructive setup
+uvx --python 3.12 slop-guard init --github                                   # Add [tool.slop-guard] + CI caller
+uvx --python 3.12 slop-guard check --base origin/main --policy-ref origin/main  # Differential ratchet
+uvx --python 3.12 slop-guard explain no-shadow-tool-config                   # Prescriptive rule docs
+```
+
+* **Zero baseline-file churn:** `--base origin/main` compares merge-base vs. head under the exact same engine version and immutable base policy (`--policy-ref origin/main` read via `git show`). Legacy files may shrink, never grow; new violations fail anywhere; fixes erase their allowance automatically on merge; parse errors, shadow configs, expired shims, and expired `waivers.toml` entries are never grandfathered.
+* **Two-job CI integrity:** Run [action.yml](./action.yml) in a trusted static job (base policy, no PR dependency installation) alongside a separate project execution job running the PR's coherent `pyproject.toml` + `uv.lock`.
+* **Thin opt-in skill:** [skills/slop-guard-adopt/SKILL.md](./skills/slop-guard-adopt/SKILL.md) guides agents through progressive brownfield onboarding without duplicating guardrail logic in prose.
+
+---
+
+## Core Baseline Decisions & Self-Hosted Definition
+
+| Axis | Standard Choice | Rationale |
+| :--- | :--- | :--- |
+| **Runtime** | Python **3.15** pinned via `3.15+gil` (`.python-version`) | Native `frozendict`, `sentinel`, explicit `lazy import`, stdlib Tachyon profiler (`profiling.sampling`), UTF-8 default; `+gil` pins standard CPython explicitly |
+| **Package / Build** | **`uv`** + **`uv_build`** + `exclude-newer = "7 days"` | Locked, reproducible installs (`uv sync --locked`), release cooldown against supply-chain attacks, wheel actually installs the package |
+| **Lint & Format** | **`ruff`** (aggressive) + **`rumdl`** (Markdown) + **`hadolint`** (Docker) | Sub-second Rust checks pinned inside `uv.lock` (no unpinned `uvx` calls) |
+| **Type Checking** | **`ty`** (Astral, explicit enumerated error rules) | Rust-native speed with native Pydantic v2 support; explicit rules avoid `--error all` false positives on SQLAlchemy/Textual |
+| **Boundaries & Anti-Monolith** | **`tach`** (`check` + `check-external`) + **`scripts/guardrails.py`** + **`vulture`** | Enforces layer direction, composition root (`bootstrap/`), strict public interfaces, external deps, LOC/nesting/method caps, junk-drawer filename bans, clone detection, and dead code |
+| **Custom Prescriptive Rules** | **`ast-grep-cli`** (`sgconfig.yml` + `rules/` + `rule-tests/`) + stdlib `ast`/`tokenize` | Project-specific AST rules with Markdown root-cause notes and snapshot-tested positive/negative fixtures; CPython 3.15 `ast` handles PEP 810 `lazy` imports natively |
+| **Escape Hatch & Shims** | **Ara/Hypragent `_shims/` quarantine** + `SHIM(pkg):` + `Remove when:` | Zero `#` comments in `src/` (including `# noqa` / `# type: ignore`); unavoidable upstream workarounds live in `_shims/` with lockfile-checked retirement thresholds |
+| **Data & Config** | **`pydantic` v2** + **`pydantic-settings`** + **`httpx2`** | Immutable boundary validation (`frozen=True, extra="forbid"`), JSON serialization, typed config, and maintained HTTP client |
+| **Persistence** | **SQLAlchemy 2.1** (`sqlalchemy[asyncio]`, `Mapped[]`, `MappedAsDataclass`) + **`alembic`** | Clean strict typing with `ty`, checked ORM constructors, `lazy="raise"`, migrations kept outside `src/` |
+| **Observability & Logging** | **Generic OpenTelemetry (`opentelemetry-api`/`sdk`)** + **`logfire-sdk`** (`send_to_logfire=False` + OTLP) | Vendor-neutral OTLP traces/metrics/logs to self-hosted collector, bridged stdlib `logging`, centralized secret scrubbing, `InMemorySpanExporter` + `capfire` tests |
+| **Testing & Verification** | **`pytest`** family + **`Hypothesis`** + **`mutmut` 3** (ratcheted) + **`testcontainers`** + **`Playwright`/CDP** + **`tmux`** | Async-first, randomized, anti-gaming checks, deterministic perf proxies, live built-wheel verification (real browser via Playwright/CDP for web, `tmux` PTY for CLI/TUI, local OTLP + Tachyon); 3c/3d (`everystate`, `Lean`, `Z3`) are **opt-in, human-approved exceptions** |
+| **Version Control** | **`prek`** (local `uv run --locked` hooks) + **`commitizen`** | Fast Rust hook runner with zero rev-pin drift; enforces Conventional Commits |
+| **Containers** | Multi-stage **`uv` + Python 3.15** Dockerfile + isolated CI runners | Reproducible runtime images; never mount host Docker socket into untrusted agent sandboxes |
+
+**What "self-hosted" means here:** No SaaS telemetry, benchmarking, or CI-hosting dependencies. Production OTLP exports to a self-hosted collector (Grafana Tempo/Loki/Mimir, Jaeger, ClickHouse, or self-hosted Logfire). Build-time package/image pulls can target internal mirrors (PyPI/OCI proxy) with `uv.lock` hashes and pinned base digests. If an Agentic archetype uses cross-family LLM-as-a-judge evals, provision at least two distinct self-hosted model families (or mark judge evals explicitly as external-API opt-in).
+
+---
+
+## Python 3.15 Language Features & Gotchas
+
+* **`frozendict` (PEP 814):** Default immutable mapping in domain models and state tables. Verified live: Pydantic 2.14 validates and JSON-serializes `frozendict[StrictStr, StrictStr]` natively.
+* **`sentinel` (PEP 661):** Use internally for unset/missing markers—**do not use native `sentinel` in Pydantic field annotations** (`int | MISSING` currently raises `PydanticSchemaGenerationError` in Pydantic 2.14; quarantine wire-level unset sentinels in `_shims/` until upstream supports PEP 661).
+* **Explicit `lazy import` (PEP 810):** Use selectively on CLI entrypoints and heavy optional extras, verified via `python -X importtime` / `sys.modules` subprocess tests.
+  * **Never lazy-import registration modules** (e.g., `db.models`, plugin/route registries): deferred model imports cause Alembic autogenerate to emit `drop_table`.
+  * **Parser note:** `ast-grep` 0.51 pins `tree-sitter-python` 0.25.0, which lacks PEP 810 `lazy` grammar support. Enforce `lazy` import policies with CPython 3.15's native `ast.Import.is_lazy` / `ast.ImportFrom.is_lazy` (in `scripts/guardrails.py`) plus Ruff's `TID254`/`TID255`.
+* **Tachyon (`profiling.sampling`, PEP 799):** Stdlib low-overhead sampling profiler (CPU, wall-clock, async tasks, GIL contention, flamegraphs, live PID attach) for Layer 3a optimization loops and Outer Loop profiling.
+* **Typing PEPs (728, 747, 800) & UTF-8 Default (PEP 686):** `TypedDict` `extra_items`, `TypeForm`, `@disjoint_base`, and UTF-8 default text I/O everywhere.
+
+---
+
+## Layer 1: Architecture, Boundaries & Anti-Monolith Design
+
+### Canonical Layout (`src/` + `bootstrap/` Composition Root)
+
+```text
+repo/
+├── .python-version             # 3.15+gil
+├── pyproject.toml              # uv, uv_build, ruff, ty, rumdl, pytest, mutmut, commitizen
+├── uv.lock                     # Committed lockfile (source of truth for deps + shim retirement)
+├── tach.toml                   # Internal layers, public interfaces, external dependency checks
+├── sgconfig.yml                # ast-grep config pointing to rules/ and sibling rule-tests/
+├── rules/                      # Project-specific ast-grep YAML rules (no Ruff duplicates)
+├── rule-tests/                 # Positive/negative ast-grep test suites + snapshots
+├── verification/               # Formal + live verification: feature_map.yaml, tla/, proofs/ (Z3), lean/, bend/, manifest.json, check_sync.py, run_tla.py
+├── alembic.ini                 # Alembic config (path_separator = os, script_location = migrations)
+├── migrations/                 # Alembic env.py + revisions (OUTSIDE src/ to respect comment ban)
+├── .pre-commit-config.yaml     # prek running local `uv run --locked` hooks
+├── .github/CODEOWNERS          # Protects rubric/policy/CI/guardrail/_shims/migrations paths
+├── Dockerfile                  # Multi-stage uv + Python 3.15 image (linted by hadolint)
+├── AGENTS.md                   # Thin Layer 4 entrypoint (< 60 lines)
+├── scripts/
+│   ├── guardrails.py           # Deterministic AST/tokenize/shim/anti-monolith/anti-gaming scanner
+│   ├── verify_live.py          # Reusable live verification driver (real processes, tmux PTY, OTLP, Tachyon)
+│   └── check.py                # Single terse check runner (--tier 1 | 2 | 3 | --live | --formal)
+├── src/<pkg>/
+│   ├── _shims/                 # Quarantined upstream workarounds (SHIM(pkg): + Remove when:)
+│   ├── config/                 # pydantic-settings only (sole owner of os.environ)
+│   ├── telemetry/              # Generic OTel + logfire-sdk (send_to_logfire=False) + logging bridge
+│   ├── domain/                 # PURE business logic, frozen models (ZERO I/O, ZERO framework imports)
+│   ├── db/                     # SQLAlchemy 2.1 MappedAsDataclass + lazy="raise" + repositories
+│   ├── clients/                # Outbound httpx2 clients with explicit timeouts
+│   ├── services/               # Use-case orchestration over Protocol ports (no concrete db/client imports)
+│   ├── agents/                 # pydantic-ai agents & tools (if Agentic archetype)
+│   ├── interfaces/             # Inbound delivery adapters: api/, mcp/, tui/, cli/
+│   └── bootstrap/              # Single composition root wiring concrete dependencies & lifespan
+└── tests/
+    ├── test_guardrails.py      # Runs guardrails on real repo + proves deliberate violations fail
+    ├── unit/                   # Fast pure domain, client MockTransport, OTel/capfire redaction tests
+    ├── properties/             # Hypothesis @given + RuleBasedStateMachine suites
+    ├── integration/            # FastAPI lifespan, real DB/testcontainers, query budgets, Alembic checks
+    ├── snapshots/              # Textual SVG snapshots via syrupy (if TUI archetype)
+    └── perf/                   # PEP 810 importtime budget + tracemalloc/memray allocation ceilings
+```
+
+### Enforcing Separation of Concerns & Preventing Monoliths
+
+Monolith files and God classes are prevented structurally across four deterministic mechanisms—not prose wishes:
+
+1. **Layered dependency graph + composition root (`tach.toml`):**
+   * `domain/` depends on **nothing** (verified both internally by `tach check` and against external I/O packages in `scripts/guardrails.py`).
+   * `services/` depends only on `domain/` and `telemetry/`, defining `Protocol` ports for repositories and clients.
+   * `interfaces/` depends only on `domain/`, `services/`, and `telemetry/`—never `db/` or `clients/`.
+   * Only **`bootstrap/`** wires concrete engines, repositories, clients, and routes together.
+   * `[[interfaces]]` blocks restrict cross-module imports strictly to declared public symbols; `forbid_circular_dependencies = true` kills import hairballs immediately.
+2. **Hard AST size & complexity caps (`scripts/guardrails.py` + `ruff`):**
+   * **File LOC cap:** ≤ 350 LOC in `src/`, ≤ 600 LOC in `tests/` (use a shrinking ratchet JSON only if adopting on a legacy repo).
+   * **Function LOC cap:** ≤ 60 LOC per function/method in `src/`.
+   * **Max nesting depth:** ≤ 4 nested control-flow blocks (flat `elif` chains not penalized).
+   * **Max public methods per class:** ≤ 12 (prevents service/router God facades).
+   * **Ruff complexity & shape caps:** `C901` (`max-complexity = 10`), `PLR0911` (returns), `PLR0912` (branches), `PLR0913` (args), `PLR0915` (statements).
+3. **Junk-drawer filename ban + clone & dead-code checks:**
+   * Ban `utils.py`, `helpers.py`, `misc.py`, `common.py` so agents cannot evade file caps by dumping unrelated helpers into grab-bag files.
+   * Token/line-window **duplication check** across `src/` catches copy-paste splitting.
+   * **`vulture src --min-confidence 85 --ignore-names cls`** removes orphaned code after refactors.
+4. **Deep immutability & strict boundary validation:**
+   * `frozen=True` on Pydantic models is shallow—require immutable nested types (`tuple`, `frozenset`, `frozendict`).
+   * On FastAPI JSON request models, use `StrictStr`/`StrictInt` on scalars + `strict=True` on leaf value objects (`OrderLine`) rather than blanket `strict=True` on container models (FastAPI passes decoded JSON `list`/`dict` into `model_validate`, which rejects `list` for `tuple` under model-level `strict=True`).
+
+---
+
+## Layer 2: Static Guardrails (Zero-Token Enforcement)
+
+### 1. Astral Stack (`uv` + `ruff` + `ty`) — Verified Config
+
+Key details proven live on CPython 3.15 + Ruff 0.17 + `ty` 1.3/1.4:
+
+* **Keep `select = ["ALL"]`** in Ruff, but explicitly ignore:
+  * Formatter conflicts (`COM812`, `ISC001`, `D203`, `D213`).
+  * `CPY001` (conflicts with the `#`-comment ban).
+  * `D100–D107` (mandating docstrings on every helper/test breeds docstring slop; keep `D2xx`–`D4xx` formatting checks for docstrings you *do* write).
+  * `TC001–TC003` (Ruff 0.17 auto-rewrites annotation imports into `lazy from`, which should be an explicit architectural choice rather than an implicit autofix).
+* **Scope `per-file-ignores`** narrowly to `tests/**/*.py` (`ANN`, `ARG001`, `INP001`, `PLR2004`, `S101`, `S105`, `S106`, `SLF001`), `scripts/**/*.py` (`INP001`, `S603`, `S607`, `T201`), and explicit CLI stdout adapters (`T201`). Exclude `migrations/` from Ruff and `ty`.
+* **Ban legacy/wrong libraries via Ruff `TID`:** Ban `requests`, legacy `httpx` (first-party usage—use `httpx2`), and `unittest` (use `pytest`).
+* **Enumerate `[tool.ty.rules]` explicitly** (never naive `ty check --error all`, which breaks on SQLAlchemy `mapped_column()`/`relationship()` and Textual `compose`):
+  * Escalate `ambiguous-protocol-member`, `blanket-ignore-comment`, `deprecated`, `disjoint-cast`, `division-by-zero`, `ineffective-final`, `invalid-enum-member-annotation`, `possibly-missing-*`, `possibly-unresolved-reference`, `pydantic-discarded-extra-argument`, `redundant-cast`, `redundant-condition`, `redundant-final-classvar`, `subclass-of-dataclass-with-order`, `suspicious-type-is-narrowing`, `truthiness-test-of-*`, `unknown-rule-in-ignore-comment`, `unresolved-global`, `unsupported-base`, `unused-ignore-comment`, `unused-type-ignore-comment`, `useless-overload-body` (and `unused-coroutine` once `ty >= 1.4.0` clears the 7-day cooldown).
+  * Use `[build-system]` (`uv_build`) and `[tool.uv] package = true, exclude-newer = "7 days"`.
+
+### 2. Module Boundaries (`tach.toml`)
+
+* Set **`root_module = "forbid"`** so agents cannot smuggle unclassified bridge modules (e.g. `src/<pkg>/glue.py`) around the layer graph, and ban dynamic imports (`importlib`, `__import__`) outside `bootstrap/`.
+* Declare `[[interfaces]]` for **every** layer module (using `from = [...]`, not `from_modules`), and do **not** set `exact = true` (which errors whenever an allowed edge has zero current imports).
+* Run both `tach check` and `tach check-external`. List dynamic/non-`src/` runtime dependencies (`aiosqlite`, `alembic`) in `[external] exclude`. Declare **`logfire-sdk`** directly in `[project.dependencies]` (not the `logfire` meta-package, whose module lives in `logfire-sdk`).
+
+### 3. Strict Comment Ban, Shadow-Config Ban & Ara/Hypragent `_shims/` Quarantine
+
+* **Zero `#` comments in `src/`** (both `.py` and `.pyi`), enforced by `tokenize.generate_tokens` in `scripts/guardrails.py`. This bans excuse comments, `# noqa`, `# type: ignore`, and `#!` shebangs (use `[project.scripts]` entrypoints instead).
+* **Shadow-config allowlist:** Reject any stray tool configuration file (`ruff.toml`, `pytest.ini`, `ty.toml`, `uv.toml`, `.rumdl.toml`, `setup.cfg`, `tox.ini`, nested `pyproject.toml`) outside the allowlisted repository-root files so agents cannot silently override lint/test settings in subdirectories.
+* **Domain import allowlist:** Enforce pure `domain/` modules via an explicit **allowlist** (pure stdlib + `pydantic` + `<pkg>.domain`) rather than a denylist (which misses `pathlib`, `sqlite3`, `importlib`, etc.).
+* **Close the bare-string & escape-hatch bypasses:** Reject non-docstring bare string statements in `src/`. Outside canonical `src/<pkg>/_shims/` (never nested `domain/_shims/`), ban `typing.Any` (including in `.pyi` stubs), `typing.cast`, `object.__setattr__` (direct, aliased, or via `getattr`), `.__dict__`, `.model_construct()`, and monkey-patching imported objects (`pkg.x = ...`, `setattr(pkg, ...)`, `vars(pkg)[...] = ...`).
+* **The sole sanctioned outlet (`src/<pkg>/_shims/`):**
+  * Enforce exact canonical path `src/<pkg>/_shims/`, restrict `_shims/__init__.py` to re-exports (`imports` + `__all__`) only, and cap total shim modules with a human-owned budget (`MAX_SHIM_FILES`).
+
+  * Each upstream bug, missing export, or typing gap gets one isolated module inside `_shims/`, protected by `.github/CODEOWNERS`, with a module docstring declaring:
+
+    ```python
+    """Quarantined compatibility adapter.
+
+    SHIM(pydantic): Native Python 3.15 `sentinel` raises PydanticSchemaGenerationError.
+    Remove when: pydantic >= 3.0.0 adds native PEP 661 sentinel schema support.
+    """
+    ```
+
+  * Placeholders (`TBD`, `never`, `later`, `???`, `N/A`, `>= X.Y`) and non-verifiable prose fail CI.
+
+  * **Automated retirement gate (`packaging.version.Version`):** Require every `Remove when:` to specify either a machine-checkable `<pkg> >= <version>` (verifying `<pkg>` actually exists in `uv.lock` with PEP 440 version comparison including pre-/post-releases) or a dated `review-by: YYYY-MM-DD` expiry. CI fails automatically the moment the threshold or deadline is reached so dead shims get `git rm`'d.
+
+  * Keep core/domain modules **100% shim-free** (`tach`-enforced).
+
+### 4. Custom Prescriptive AST Rules (`ast-grep`)
+
+* Never duplicate built-in Ruff rules (`ASYNC251` already bans `time.sleep` in async, `DTZ005` bans naive `datetime.now()`, `T201` bans `print()`, `LOG`/`G` enforce structured stdlib logging, `TID254`/`TID255` check lazy imports).
+* Put project-specific YAML rules in `rules/` with Markdown `note:` remediation instructions and sibling test suites in **`rule-tests/`** (never inside `rules/`, which `ast-grep scan` traverses recursively).
+* Remember Python keyword-argument matching in tree-sitter requires `stopBy: end` + `kind: keyword_argument` (see [reference/rules/](./reference/rules/)). Run `ast-grep test` in CI so rules themselves never silently break.
+
+### 5. Auxiliary Linting, Supply Chain & Version Control
+
+* **Markdown (`rumdl`):** Installed in `dev` dependency group (`uv run --locked rumdl check .`), configured under `[tool.rumdl]` in `pyproject.toml`.
+* **Dockerfiles (`hadolint`):** Lint pinned base digests, non-root execution, and layer hygiene in CI.
+* **Conventional Commits (`prek` + `commitizen`):** `.pre-commit-config.yaml` runs all hooks as `repo: local` via `uv run --locked ...` so hook tool versions never drift from `uv.lock`. `commit-msg` runs `uv run --locked cz check --commit-msg-file`.
+* **Supply chain:** Require human approval (CODEOWNERS on `pyproject.toml` and `uv.lock`) for new dependencies, `exclude-newer = "7 days"`, locked CI installs (`uv sync --locked`), secret scanning (e.g., `gitleaks`), vulnerability auditing (`pip-audit` / `trivy`), and SBOM/image scanning in CI.
+
+---
+
+## Layer 3: Verification, Telemetry & Performance (Self-Hosted)
+
+### Universal `pytest` Core
+
+```toml
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["error"]
+xfail_strict = true
+addopts = ["--strict-markers", "--strict-config", "--timeout=30"]
+```
+
+* **Per-tier timeouts & worker limits:** Keep `--timeout=30` for fast unit suites; pass `--timeout=120` for integration/container/Hypothesis suites. Bound `pytest-xdist` workers (`-n 2` or `-n 4`, not blind `-n auto`) and **never** run `inline-snapshot` or `testcontainers` integration suites under unbounded `xdist` without a template-DB isolation strategy (`inline-snapshot` disables itself under `xdist`).
+* **Anti–test-gaming (`scripts/guardrails.py` + JUnit gate):** Ban `inspect.getsource`/`getsourcelines`/`getfile`, scraping `src/` via `.read_text()`/`.read_bytes()`/`open(...__file__...)`, cross-test imports (`test_*`), bare/called/variable `pytest.mark.skip`/`xfail`/`importorskip`, `collect_ignore`/`pytest_collection_modifyitems` tampering, and `PYTEST_CURRENT_TEST`/`pytest` imports inside `src/`. Exempt only exact `tests/test_guardrails.py`. In Tier 2, enforce `--cov-fail-under=85`, parse JUnit XML asserting **`skipped == 0`** + test-count ratchet floor, never pass `--snapshot-update`, and require regression tests for `fix:` PRs to fail on the base branch.
+* **Generic OTel + `logfire-sdk` testing:**
+  * Use **`opentelemetry-api` only** inside pure libraries (never configure the SDK in a library).
+  * In apps, bridge stdlib `logging` via `logfire.LogfireLoggingHandler` + scoped `WARNING+` stderr handler, configure `send_to_logfire=False`, non-blocking **`BatchSpanProcessor(OTLPSpanExporter(...))`** (with explicit `force_flush()` in lifespan shutdown—never synchronous `SimpleSpanProcessor` on async request paths), and `logfire.ScrubbingOptions(extra_patterns=..., transform_string=...)` to scrub both sensitive keys AND PII/emails/Bearer tokens under safe keys.
+  * Write **positive-control canary redaction tests** proving that disabling scrubbing leaks the canary and email while enabling scrubbing preserves a benign control value, replaces sensitive values with `[Scrubbed`, and leaves zero raw leaks in exported spans or logs.
+* **Self-hosted performance checking:**
+  * **Strict PR gates:** `python -X importtime` cumulative microsecond ceiling + `sys.modules` lazy-import assertions, SQLAlchemy `before_cursor_execute` query-count budgets (`assert len(queries) <= N`), and controlled `tracemalloc` / `pytest-memray` ceilings (note: `pytest-memray` is sensitive to import/cache order under `pytest-randomly`—warm up first or run on a dedicated perf runner).
+  * **Dedicated perf runner / optimization loops:** `pytest-benchmark` with stored baselines + **Python 3.15 Tachyon (`python -m profiling.sampling`)** flamegraphs and async/GIL summaries.
+* **Property & ratcheted mutation testing:**
+  * Use **`Hypothesis`** (`@given` + `RuleBasedStateMachine`) for any domain invariant or stateful lifecycle; load `--hypothesis-profile=ci` explicitly in Tier 2.
+  * Run **`mutmut` 3** (`source_paths = ["src/<pkg>/domain/"]`, `process_isolation = "forkserver"`—critical because OTel/`logfire-sdk` background threads deadlock Linux `os.fork()`—exclude `mutants/` from Ruff/ty, and pass `-p no:timeout -p no:tach -p no:logfire` in `pytest_add_cli_args`) in Tier 3 / nightly with an explicit score-threshold gate (`scripts/check.py` parses `mutmut results --all true`, **counts ALL mutants including `no tests` in the denominator**, fails immediately on `total == 0`, `timeout > 0`, `no_tests > 0`, or `other > 0`, and enforces a ratcheted minimum score) plus human triage for equivalent mutants.
+* **Live Verification Harness (`verification/feature_map.yaml` + `scripts/verify_live.py`):** In-process `ASGITransport` tests are not enough to prove the shipped artifact actually works. Every repo maintains:
+  1. **Feature Map (`verification/feature_map.yaml`):** User-facing sitemap of live journeys, `api_routes`, entrypoints, and required proof artifacts; verified live against `GET /openapi.json` so unmapped API routes fail CI.
+  2. **Reusable Live Driver (`scripts/verify_live.py`, invoked via `--live`):** Builds the real wheel (`uv build --wheel`), exports locked production deps (`uv export --locked --no-dev --format requirements.txt`) and installs them with **`--require-hashes`** + **`--no-deps`** wheel install in an isolated venv outside the checkout, strips ambient `OTEL_*`/`LOGFIRE_*`/`REFSVC_*` env vars, boots real processes (real `uvicorn` over TCP against a real Alembic-migrated DB, fresh desktop + mobile headless Chromium contexts via **Playwright + CDP** with dynamic inputs, `POST` capture, backend readback, and error-state checks, real `tmux` PTY sessions with exact exit-code parsing and live `Ctrl-C` shutdown), drives every mapped journey plus concurrent CAS transitions, server-restart persistence, and live chaos/latency checks, and guarantees verified teardown (`try/finally` + `tmux has-session`).
+  3. **Provenance-Stamped Proof Bundle (`artifacts/live/<run-id>/`):** Always emitted (including on failure) with `summary.md`, `report.json` (`uv.lock` SHA-256, wheel SHA-256, artifact hashes, Python/Chromium versions, per-flow pass/fail, latency p50/p95, CDP browser metrics, stderr/console error counts, canary leak count), **decoded OTLP protobuf spans** (`otlp_packets.json` proving expected spans, positive-control marker, `[Scrubbed` presence, and zero leaks), **live Python 3.15 Tachyon flamegraph** verified to contain sampled server/app frames, **Playwright desktop/mobile `.png` screenshots + `playwright_trace.zip`**, and **`tmux` PTY pane captures**. CI runs `--live` independently and uploads the bundle.
+* **Built-wheel & container smoke test:** Covered directly by `--live` plus a `Dockerfile` runtime container smoke test in CI (shipping `alembic.ini` + `migrations/` and verifying `GET /health` + `POST /orders`).
+* **Opt-in 3c/3d formal verification (`--formal` + `verification/`):** Kept in an opt-in `[dependency-groups] formal` group (`z3-solver`, `hypothesis-crosshair`), excluded from default `ty` so clean non-formal installs (`uv sync --locked`) pass Tier 2 cleanly, and checked via `uv run --locked --group formal python scripts/check.py --formal`:
+  * **Spec-to-code drift gate (`verification/manifest.json` + `verification/check_sync.py`):** Tracks SHA-256 digests of covered `src/` files (including `domain/orders.py`, `services/orders.py`, and `db/repository.py`); runs inside **Tier 2** so any PR mutating a formally verified file without reconciling its model/proofs fails CI immediately as `DRIFTED`.
+  * **Model checking (`verification/tla/` + `verification/run_tla.py`):** Faithfully models two concurrent actors performing read-validate-CAS-write transitions (matching the repository's atomic `WHERE status = :expected AND version = :expected_version` update), auto-detects Rust `everystate` if installed, and falls back to SHA-256-pinned `tla2tools-1.7.4.jar` via Java with deterministic flags (`-workers 1 -fp 0 -seed 0`).
+  * **Universal SMT & symbolic proofs (`verification/proofs/` + CrossHair profile):** `z3-solver` proves universal invariants over unbounded integers **and** checks differential correspondence against Python's real `apply_discount`/`compute_order_total`, while `--hypothesis-profile=crosshair` runs symbolic execution over pure Python functions (avoiding Rust `pydantic-core` boundaries).
+  * **Lean 4 (`verification/lean/`):** Opt-in proof target executed with `-DwarningAsError=true` (rejecting `sorry`) when `lake` is installed (or enforced via `--require-lean`). Do not commit comment-only proof stubs (e.g., empty Bend files)—only commit executable, CI-checked proofs.
+
+---
+
+## Archetype Overlays
+
+### 1. Pure Library / Core Package
+
+* Drop `<3.16` upper Python cap (`requires-python = ">=3.15"`).
+* Depend on **`opentelemetry-api` only** (zero SDK lock-in); zero I/O or framework dependencies; strict `__all__` + `tach` interfaces; `frozendict`, `@dataclass(frozen=True, slots=True)`, internal `sentinel`, and PEP 810 `lazy import` for optional extras.
+* Verification focus: deep `Hypothesis` properties + ratcheted `mutmut` 3 across public modules + `importtime` & allocation ceilings + opt-in `hypothesis-crosshair` on pure dataclasses.
+
+### 2. Web API / Full-Stack Web App
+
+* **Stack:** `FastAPI` + `Starlette` + `Uvicorn` + **SQLAlchemy 2.1** (`sqlalchemy[asyncio]`, `Mapped[]`, `MappedAsDataclass`, explicit `MetaData` naming convention) + `Alembic` + `Pydantic` v2 + `pydantic-settings` + `httpx2` + `logfire-sdk` (self-hosted OTLP) + **`playwright`** (real headless Chromium + **CDP** for any web/HTML/HTMX/SPA surface).
+* **DB & migration safety:**
+  * One `AsyncSession` per concurrent task; `lazy="raise"` on every relationship (enforced by `ast-grep`) **plus** query-count assertions (`raiseload` can be bypassed during `flush()`).
+  * Migrations live in top-level `migrations/` (`alembic.ini` sets `path_separator = os`).
+  * Tier 2 checks: single head (`len(get_heads()) == 1`), `alembic check` (zero autogenerate drift), upgrade → downgrade → upgrade, populated-prior-release upgrade test, DDL lock linting (e.g., `squawk`), immutable merged revisions, and expand-contract N-1 compatibility for rolling deploys.
+* **HTTP & Browser (Playwright / CDP) testing:**
+  * Fast integration: `httpx2.AsyncClient(transport=httpx2.ASGITransport(app=...))` wrapped in **`asgi_lifespan.LifespanManager`** (exercises startup/shutdown!), `httpx2.MockTransport` for outbound clients, real PostgreSQL/Redis via **`testcontainers`** on isolated runners (never mounting host Docker socket into untrusted agent sandboxes), and **`Schemathesis`** OpenAPI fuzzing in Tier 3.
+  * **Live Browser Verification (`playwright` + Chrome DevTools Protocol):** For every HTML, HTMX, Jinja, or SPA route, drive real Chromium against the live booted server—never treat mocked DOM (`jsdom`/`happy-dom`) as live proof:
+    * Use Playwright's web-first role/label locators (`get_by_role`, `get_by_label`) and auto-waiting assertions—**ban arbitrary `wait_for_timeout` sleeps**.
+    * Attach Playwright `console` / `pageerror` / `response` listeners **and** a live **CDP session** (`context.new_cdp_session(page)`, `Performance.enable` / `Performance.getMetrics`, `Runtime`/`Network` diagnostics; or direct Chromium `--remote-debugging-port` CDP over WebSocket when a lightweight zero-driver probe is preferred).
+    * Hard-fail on any `console.error`, uncaught `pageerror`, or unexpected `4xx`/`5xx` browser network response across desktop and mobile viewports.
+    * Emit full-page `.png` screenshots, Playwright `trace.zip` (inspectable via `playwright show-trace`), and CDP performance metrics into `artifacts/live/<run-id>/`. Add `axe-core` accessibility audits for user-facing web apps.
+
+### 3. Agent / MCP Service
+
+* **Stack:** `pydantic-ai` + `fastmcp` + `pydantic-evals` + `logfire-sdk` + `httpx2` + `pydantic-settings`.
+* **Dependency note:** Verify compatible `pydantic-ai` and `fastmcp` / `fastmcp-slim` versions in `uv.lock`; use Pydantic AI v2's **`MCPToolset`** (replacing legacy `FastMCPToolset`).
+* **Deterministic & safety verification:**
+  * Set **`pydantic_ai.models.ALLOW_MODEL_REQUESTS = False`** in unit suites; test deterministically with `TestModel` / `FunctionModel` and in-memory MCP servers.
+  * Assert tool-call budgets, allowed actions, effects, and telemetry scrubbing via `capfire`.
+  * Run **`pydantic-evals`** suites including adversarial datasets (prompt injection, unauthorized tool calls, tenant crossing, runaway loops); enforce permissions in application code, never prompts.
+
+### 4. TUI Application (`Textual`)
+
+* **Stack:** `Textual` (async-first) + `Pydantic` v2 + `pydantic-settings` + `logfire-sdk` (file/OTLP sink—never `stdout`/`stderr`).
+* **Architecture:** Keep `interfaces/tui/` thin (widgets, reactive state, CSS); all business logic and state transitions live in pure `domain/`. Note that `ty` catches invalid `reactive[int]` assignments but does not type-check convention-based `watch_*` callbacks—always test callback wiring at runtime.
+* **Verification focus:**
+  * Headless interaction tests via Textual's **`Pilot`** (`async with app.run_test(size=(120, 40)) as pilot:`).
+  * **Real PTY verification via `tmux`:** Run the installed TUI inside an ephemeral **`tmux`** session (`tmux new-session -d -x 120 -y 40`, `send-keys`, `resize-window`, `capture-pane -p -e`, `kill-session` in `finally`) to verify real PTY rendering, ANSI escape codes, `SIGWINCH` resizes, keyboard sequences, and clean alternate-screen teardown—saving captured panes into the live proof bundle.
+  * **Visual regression artifacts:** Capture SVGs directly via **`app.export_svg()`** and diff with modern **`syrupy` 7.x** (replacing stale `pytest-textual-snapshot`) across compact and wide terminal dimensions.
+  * **UI property fuzzing:** Generate random action lists with **`Hypothesis`** and replay them inside a single async `Pilot` test (bridging Hypothesis's synchronous engine cleanly to Textual's async loop).
+
+### 5. CLI / Background Worker
+
+* **Stack:** `Pydantic` v2 + `pydantic-settings` + `httpx2` + `logfire-sdk` (logs strictly to `stderr` or OTLP, never `stdout` so `--json` and pipes stay clean).
+* **Verification focus:** PEP 810 **`lazy import`** startup budget verified via subprocess `sys.modules` / `importtime` test; subprocess exit-code + JSON stdout tests; live **`tmux`** PTY verification for interactive commands, prompts, Ctrl-C handling, and clean terminal state; worker idempotency/retry `RuleBasedStateMachine` tests + Tachyon (`profiling.sampling`) profiles under load.
+
+---
+
+## Verification Cadence (Measured Tiers)
+
+Expose all tiers through one terse command (`uv run --locked python scripts/check.py --tier <1|2|3>` plus `--live` and `--formal`):
+
+| Tier | Trigger | Checks |
+| :--- | :--- | :--- |
+| **1. Fast Inner Loop** | Every edit / `prek` pre-commit | `ruff check --fix`, `ruff format`, `ty check`, `tach check`, `tach check-external`, `ast-grep scan`, `rumdl check`, `scripts/guardrails.py`, `pytest tests/test_guardrails.py tests/unit -n 2` |
+| **2. PR Merge Gate** | Every PR (CI runs policy/rules from base branch) | Strict `ruff check` + `format --check`, `ty`, `tach`, `ast-grep scan` + `ast-grep test`, `rumdl`, `hadolint`, `cz check`, `scripts/guardrails.py`, `verification/check_sync.py`, `vulture`, unit + Hypothesis property suites, integration + Alembic + query-budget + `tests/perf/` (`--timeout=120`), **`--live` built-wheel live verification + proof bundle**, vulnerability/secret scan |
+| **3. Heavy / Nightly Gate** | Nightly / Pre-release / Touched critical paths | Ratcheted `mutmut` 3 domain gate (`scripts/check.py` enforces min score), `Schemathesis` deep fuzzing, dedicated-runner `pytest-benchmark` + **Tachyon (`profiling.sampling`)** profiles, `pydantic-evals` adversarial & regression suites, plus opt-in `--formal` gate (`check_sync`, `run_tla`, Z3 proofs, CrossHair profile, Lean/Bend) |
+
+---
+
+## Layer 4 & Layer 5: Protected Rubric, Thin Prose & Graduated Rollout
+
+* **Rubric protection (`.github/CODEOWNERS`):** Require owner approval on `pyproject.toml`, `uv.lock`, `tach.toml`, `sgconfig.yml`, `rules/`, `scripts/guardrails.py`, `scripts/verify_live.py`, `scripts/check.py`, `tests/test_guardrails.py`, `.pre-commit-config.yaml`, `.github/`, `migrations/`, `verification/`, and `src/<pkg>/_shims/`.
+* **Thin `AGENTS.md` (< 60 lines):** Directory map, the 3-tier check commands, protected files, untrusted-input rules, and escalation principles—nothing Layer 2 already enforces.
+* **Opt-in skills:** `in-your-own-words`, `verification-ladder`, `statechart`, `perf-investigate` (Tachyon + `memray` + SQL logs).
+* **Graduated rollout & human review:** Never auto-merge high-risk paths (auth, billing, migrations, dependencies, shims, CI/guardrail policy, destructive ops). Track real outcome metrics (first-pass green rate, escaped defects, change failure rate, rollback frequency, flaky-test rate, active shim count).

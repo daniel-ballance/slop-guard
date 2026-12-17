@@ -1,0 +1,40 @@
+[ts]
+source_roots = ["src"]
+test_roots = ["tests"]
+domain_paths = ["src/domain"]
+shim_paths = ["src/_shims"]
+bootstrap_paths = ["src/bootstrap"]
+ui_paths = ["src/interfaces/ui"]
+hooks_paths = ["src/interfaces/ui/hooks"]
+allowed_ambient_paths = ["src/vite-env.d.ts"]
+domain_allowed_imports = ["zod"]
+react = true
+react_compiler = true
+max_file_loc = 350
+max_test_file_loc = 600
+max_function_loc = 60
+max_nesting_depth = 4
+max_public_methods = 12
+max_shim_files = 3
+max_hooks_files = 3
+required_version = ">=0.1.0"
+
+[[ts.layer_rules]]
+name = "services-no-db-or-clients"
+from = ["src/services"]
+forbid = ["src/db", "src/clients", "src/interfaces", "src/bootstrap"]
+
+[[ts.layer_rules]]
+name = "api-no-db-or-clients"
+from = ["src/interfaces/api"]
+forbid = ["src/db", "src/clients", "src/bootstrap"]
+
+[[ts.layer_rules]]
+name = "db-no-interfaces-or-services"
+from = ["src/db"]
+forbid = ["src/services", "src/interfaces", "src/bootstrap"]
+
+[[ts.layer_rules]]
+name = "clients-no-db-or-services"
+from = ["src/clients"]
+forbid = ["src/db", "src/services", "src/interfaces", "src/bootstrap"]

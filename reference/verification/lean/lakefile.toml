@@ -1,0 +1,6 @@
+name = "order_pricing"
+version = "0.1.0"
+defaultTargets = ["OrderPricing"]
+
+[[lean_lib]]
+name = "OrderPricing"
