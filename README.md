@@ -103,6 +103,8 @@ Pin both composite actions to an immutable 40-character commit SHA of `daniel-ba
     protect-configs: "true"
 ```
 
+The workflows written by `init --github` also run on pushes to `main`. There they pass `allow-config-changes: "true"`, because a commit that reached `main` through branch protection and `CODEOWNERS` review is owner-approved; the run log lists every protected path that changed. A pull request that edits policy or a protected file stays blocked until an owner merges it. Without branch protection on `main` this approval is automatic, so protect the branch first.
+
 ### Running Locally Without GitHub Actions
 
 Repositories that use a local verification script as their merge gate can enforce the same trust boundary without GitHub Actions. See [`scripts/slop-guard.sh`](https://github.com/daniel-ballance/pi-packages/blob/main/scripts/slop-guard.sh) and [`scripts/mutation.sh`](https://github.com/daniel-ballance/pi-packages/blob/main/scripts/mutation.sh) in `daniel-ballance/pi-packages` for a worked example of this pattern:

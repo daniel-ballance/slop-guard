@@ -119,6 +119,7 @@ def _render_github_workflow(python_version: str) -> str:
         "(!github.event.created && github.event.before) || '' }}"
     )
     protect_expr = "${{ github.event_name == 'pull_request' && 'true' || 'false' }}"
+    allow_expr = "${{ github.event_name == 'push' && !github.event.created && 'true' || 'false' }}"
     return (
         "name: slop-guard\n"
         "\n"
@@ -144,6 +145,7 @@ def _render_github_workflow(python_version: str) -> str:
         f'          python-version: "{python_version}"\n'
         f'          base-ref: "{ref_expr}"\n'
         f'          protect-configs: "{protect_expr}"\n'
+        f'          allow-config-changes: "{allow_expr}"\n'
     )
 
 

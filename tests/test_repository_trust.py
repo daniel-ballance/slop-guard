@@ -217,6 +217,8 @@ def test_initializer_approves_only_present_configs_and_pins_release(repo):
     workflow = (repo / ".github/workflows/slop-guard.yml").read_text()
     assert "daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5" in workflow
     assert "policy-ref" not in workflow
+    approval = "${{ github.event_name == 'push' && !github.event.created && 'true' || 'false' }}"
+    assert f'allow-config-changes: "{approval}"' in workflow
 
 
 def test_initializer_rejects_old_interpreter(repo):
