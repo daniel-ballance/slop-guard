@@ -2,6 +2,7 @@
 
 import io
 import json
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -336,9 +337,12 @@ def test_approve_command_exits_and_interactive_flow(repo: Path):
     assert "slop-guard.toml" in out_notty.getvalue()
     assert "deleted" in out_notty.getvalue()
     assert "uv.lock" in out_notty.getvalue()
-    assert (
-        "Review with: git diff HEAD -- conftest.py slop-guard.toml uv.lock" in out_notty.getvalue()
+    expected_cmd = (
+        f"Review with: git -C {shlex.quote(str(repo.resolve()))} diff HEAD -- "
+        "conftest.py slop-guard.toml uv.lock"
     )
+    assert expected_cmd in out_notty.getvalue()
+    assert "Read any untracked files directly. Git diff omits them." in out_notty.getvalue()
     assert "interactive terminal" in err_notty.getvalue()
     assert not (repo / "slop-guard.approval").exists()
 
@@ -424,7 +428,10 @@ def test_explain_and_help_describe_approval_record(capsys):
     with pytest.raises(SystemExit) as check_help:
         main(["check", "--help"])
     assert check_help.value.code == 0
-    assert "--allow-config-changes" not in capsys.readouterr().out
+    check_text = capsys.readouterr().out
+    assert "--allow-config-changes" not in check_text
+    assert "slop-guard.approval" in check_text
+    assert "terminal" in check_text
 
     with pytest.raises(SystemExit) as approve_help:
         main(["approve", "--help"])
@@ -432,3 +439,5 @@ def test_explain_and_help_describe_approval_record(capsys):
     help_text = capsys.readouterr().out
     assert "--base" in help_text
     assert "approve" in help_text
+    assert "slop-guard.approval" in help_text
+    assert "terminal" in help_text

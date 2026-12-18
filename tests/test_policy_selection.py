@@ -206,8 +206,13 @@ def test_invalid_head_cannot_replace_or_break_the_base_scan(repo, capsys):
         assert result["grandfathered_count"] == 1
         assert [v["path"] for v in result["violations"]] == [policy.name]
         (repo / "slop-guard.approval").write_text(saved_record, encoding="utf-8")
-        assert main(args) == 2
-        capsys.readouterr()
+        assert main(args) == 1
+        mismatch = json.loads(capsys.readouterr().out)
+        assert mismatch["policy_source"] == "base"
+        assert {v["path"] for v in mismatch["violations"]} == {
+            policy.name,
+            "slop-guard.approval",
+        }
 
 
 def test_approval_reports_only_protected_changes_in_order(repo: Path, capsys):

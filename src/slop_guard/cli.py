@@ -28,6 +28,33 @@ _REMOVED_FLAGS: tuple[tuple[str, str], ...] = (
 )
 
 
+_CHECK_DESCRIPTION = (
+    "Run structural, shim, and anti-gaming checks. With --base, protected changes require a "
+    "matching slop-guard.approval record (a content-bound TOML file tying approval to the exact "
+    "protected diff); an owner must run `slop-guard approve --base <ref>` at an interactive "
+    "terminal and commit slop-guard.approval."
+)
+_APPROVE_DESCRIPTION = (
+    "Write slop-guard.approval, a content-bound TOML record tying owner approval to the exact "
+    "protected diff against --base. Must be run by a person at an interactive terminal, then "
+    "committed with the changes."
+)
+
+
+def _is_disallowed_symlink(component: Path, top: Path | None, boundary: Path) -> bool:
+    if not component.is_symlink():
+        return False
+    target = component.resolve()
+    points_to_allowed_target = target in boundary.parents or (
+        top is not None and target.is_relative_to(top)
+    )
+    return (
+        not points_to_allowed_target
+        or component.parent.resolve().is_relative_to(boundary)
+        or any((ancestor / ".git").exists() for ancestor in component.parents)
+    )
+
+
 def _root(path: str) -> Path:
     cwd = Path.cwd()
     logical = Path(os.environ.get("PWD", ""))
@@ -37,18 +64,16 @@ def _root(path: str) -> Path:
     if not root.is_dir():
         msg = f"Expected a directory: {path!r}"
         raise ValueError(msg)
-    boundary = git_top_level(root) or root.resolve()
+    resolved = root.resolve()
+    top = git_top_level(resolved)
+    boundary = top or resolved
     component = Path(root.anchor)
     for part in root.parts[1:]:
         component /= part
-        if component.is_symlink() and (
-            component.resolve() not in boundary.parents
-            or component.parent.resolve().is_relative_to(boundary)
-            or any((ancestor / ".git").exists() for ancestor in component.parents)
-        ):
+        if _is_disallowed_symlink(component, top, boundary):
             msg = f"Expected a directory without a symlink: {path!r}"
             raise ValueError(msg)
-    return root.resolve()
+    return resolved
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -226,7 +251,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"slop-guard {ENGINE_VERSION}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_check = sub.add_parser("check", help="Run structural, shim, and anti-gaming checks.")
+    p_check = sub.add_parser(
+        "check",
+        help="Run structural, shim, and anti-gaming checks.",
+        description=_CHECK_DESCRIPTION,
+    )
     p_check.add_argument("path", nargs="?", default=".")
     p_check.add_argument(
         "--base", default=None, help="Git ref for differential ratchet and policy source."
@@ -242,6 +271,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_approve = sub.add_parser(
         "approve",
         help="Record owner approval of protected changes in slop-guard.approval.",
+        description=_APPROVE_DESCRIPTION,
     )
     p_approve.add_argument("path", nargs="?", default=".")
     p_approve.add_argument(

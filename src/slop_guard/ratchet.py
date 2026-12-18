@@ -248,6 +248,7 @@ def evaluate_check(
     if base_ref is None and protect_configs:
         msg = "--protect-configs requires --base"
         raise GitTrustError(msg)
+    root = root.resolve()
     base_tip = rev_parse_commit(root, base_ref) if base_ref is not None else None
     config = load_config(root, base_ref=base_tip)
     trust = inspect_trust(root, config)
