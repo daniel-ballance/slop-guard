@@ -99,7 +99,7 @@ Prioritize effort from **top to bottom**—moving guardrails out of expensive, p
 ### 1. The agent cannot edit its own rubric (Guardrail Integrity)
 
 * Protect CI workflows, lint/type/boundary configs, guardrail tests, coverage/mutation thresholds, snapshot baselines, dependency sources, and release permissions via CODEOWNERS / protected paths; require human approval to weaken any check.
-* In CI, read lint/guardrail policy from the **base commit**, block policy changes by default, and require explicit owner approval of the reviewed diff before head policy changes take effect.
+* In CI, read lint/guardrail policy from the **base commit**, block policy changes by default, and let head policy changes take effect only with an owner's approval record that is committed with the change and tied to the exact protected files reviewed.
 * Execute untrusted agent runs in **disposable isolated runners** with restricted egress and no production credentials. Never mount the host Docker socket into an untrusted agent container (root-equivalent on the host).
 
 ### 2. Push every failure *up* the pyramid
