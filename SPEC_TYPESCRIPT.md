@@ -285,11 +285,12 @@ For local evaluation only, a disposable checkout can use `npm install --ignore-s
 
 ### Rule 7a. Checking protected changes
 
-Resolve the checked directory to its real path before determining the repository root and the Git prefix. Both `check --base B` and `approve` use the same path names and object IDs described below.
+Resolve the checked directory to its real path before determining the repository root and the Git prefix. Both `check --base B` and `approve` use the same path names and manifest entries described below.
 
 1. Compute the ordinary protected changes **N** under the policy at B. Adding, editing or removing `slop-guard.toml` or `waivers.toml` requires approval, including first adoption. So does weakening or removing a surviving shim’s retirement trigger. `--protect-configs` extends N to the wider protected set.
-2. Look for `slop-guard.approval` only at the checked root in the working tree. If the file has a well-formed `[ts]` table, try to load the head policy even when N is empty. Failure to load that policy counts as a mismatch. Otherwise compute the full protected diff **W**. Approve only if W is nonempty and the record matches both its digest and its complete sorted path list. This includes changes protected only under the head policy, such as a new member’s `package.json` under an existing workspace pattern.
-3. Without approval, keep the base policy. When N is empty, ignore a missing, malformed or stale record without a finding. When N is nonempty, every finding in N blocks and explains how to obtain owner approval. First adoption gets dedicated guidance. A missing file or missing `[ts]` table adds nothing. An unreadable file or malformed table adds one blocking `protected-config-modified` finding on the record. A mismatch adds one such finding saying the record covers different changes and asking the owner to repeat approval. Never print a replacement digest.
+2. Look for `slop-guard.approval` only at the checked root in the working tree. With a well-formed `[ts]` table, try to compute the full protected diff **W** even when N is empty. Approve only if W is nonempty and the record matches both its digest and its complete sorted path list. This includes changes protected only under the head policy, such as a new member’s `package.json` under an existing workspace pattern.
+3. If any step from loading the head policy through computing and comparing W fails, the record grants no approval. Return exactly the output and exit status of the run without a record, even when N is nonempty. This includes invalid head JSONC, a `tsconfig` that extends outside the checked root and control characters found only in W. Errors in the ordinary check, including computing N, still surface. Explicit `approve` reports errors computing W and exits 2.
+4. Without approval, keep the base policy. When N is empty, ignore a missing, malformed or stale record without a finding. When N is nonempty, every finding in N blocks and explains how to obtain owner approval. First adoption gets dedicated guidance. A missing file or missing `[ts]` table adds nothing. An unreadable file or malformed table adds one blocking `protected-config-modified` finding on the record. If W was computed successfully but the record does not match it, add one such finding saying the record covers different changes and asking the owner to repeat approval. Never print a replacement digest.
 
 For both `approve` and record verification, compute W with `--protect-configs` semantics and the union of base and head protections. Include every path in N, weakened shim triggers, newly protected files and both trees’ local `tsconfig` inheritance chains. Use the same file visibility as an unapproved run. An edited `.gitignore` cannot hide an untracked protected directory or a moved shim from W. Trust approved ignore rules for scanning only after a match.
 
@@ -297,26 +298,47 @@ A match suppresses the protected findings and applies the head policy to both sc
 
 Report the record, all approved paths and the effective policy on stderr. JSON retains `policy_source` (`worktree`, `base` or `head`), `policy_sha` (commit B or null for local and approved head policy), `base_policy_missing` and `config_changes_allowed` (all approved paths in UTF-8 byte order, otherwise empty).
 
+### Newly inferred roots
+
+Compare source roots and test roots separately. For each kind the head policy leaves to inference, include every root the approved configuration would use that the base configuration lacks for that kind. For this comparison a base without a `[ts]` policy has no roots, so first adoption lists all inferred roots. An explicit `source_roots` or `test_roots` setting binds that kind through the policy itself and adds no root rows. Omit indexed submodule directories from working-tree root inference for approval.
+
+Each distinct new root contributes one row to W with path `<root>/` relative to the checked root, base entry `-` and head entry `root`. Sort it alongside file rows. Include the trailing slash in the record’s `paths`, the approval disclosure and JSON `config_changes_allowed`. The row binds the directory name. Files under it remain subject to the ordinary rules.
+
+New roots never add findings to N. Changed code outside the base roots still gets the usual findings until approved. W may consist entirely of roots, so an owner can approve a new inferred root without editing policy. Adding another inferred root later changes W and restores the base policy until approval is renewed.
+
 ### Protected paths and manifest
 
-Use forward slashes and name each path relative to the checked root in findings, disclosures, the record and the manifest. For a check of `sub/`, `../package.json` names the repository manifest and `package.json` names the member manifest. Sort these exact strings by UTF-8 bytes. If a path in N or W contains an ASCII control character (U+0000 through U+001F or U+007F), both commands name the path and exit 2. Spaces, quotes, backslashes and non-ASCII characters are allowed.
+Use forward slashes and name each path relative to the checked root in findings, disclosures, the record and the manifest. For a check of `sub/`, `../package.json` names the repository manifest and `package.json` names the member manifest. Sort these exact strings by UTF-8 bytes. ASCII controls (U+0000 through U+001F or U+007F) in N make `check` name the path and exit 2. In W they make `approve` do the same. A failure confined to verifying W during `check` follows Rule 7a above. Spaces, quotes, backslashes and non-ASCII characters are allowed.
 
-After identifying candidate paths, compare Git object IDs. Drop equal pairs from both N and W, including mode-only changes and differences removed by repository-local clean filters or line-ending conversion. Each manifest row is `<path> TAB <base> TAB <head> LF`.
+For each candidate file, compare the complete base and head entries. Each is `<mode>:<id>` or `-` for no entry. Drop equal pairs from both N and W, including differences removed by repository-local clean filters or line-ending conversion when the mode stays the same. A mode-only change counts, as does replacing a file with a symbolic link whose text equals the old contents.
 
-* For the base, use the ID of the entry in the tree at B, including the blob for a regular file or symbolic link and the commit for a submodule. Use `-` only when the entry is absent.
-* For a regular file on disk, use the working-tree blob ID from `git hash-object -- <path>`. This applies repository attributes and local configuration such as `core.autocrlf`.
-* For a symbolic link, hash the link text returned by the operating system as raw bytes, with no normalization. Never follow intermediate symbolic links while enumerating protected directories.
-* For a submodule in the index or at B, use the object ID recorded in the index (`git ls-files --stage -- <path>`), or `-` if the index has no entry. A different recorded submodule commit changes the digest. Do not enumerate the submodule checkout.
-* For any other absent head path use `-`.
+Read the exact base entry with `git ls-tree` at B. Use the Git mode and blob ID for a regular file (`100644` or `100755`) or symbolic link (`120000`), and the mode and commit ID for a submodule (`160000`). A tree directory or missing path gives `-`.
 
-Concatenate W’s rows in UTF-8 byte order by path. Hash the UTF-8 bytes with SHA-256 and prefix the lowercase hexadecimal result with `sha256:`. File modes and the containing repository’s commit IDs are excluded. Rebasing, squashing or editing unrelated files preserves approval when the protected changes stay identical. Reverting even one of several protected changes invalidates the record.
+Resolve the head entry in this order, starting at the repository root.
+
+1. If any proper ancestor is a symbolic link on disk or a submodule in the index, use `-`. Never enumerate, read or hash descendants through such an ancestor for the manifest, even when a base directory became a populated submodule.
+2. Inspect the path on disk without following links. For a symbolic link use `120000` and hash the link text as raw bytes from the operating system, without normalization. For a regular file use the working-tree blob ID from `git hash-object -- <path>`, which applies repository attributes and local configuration such as `core.autocrlf`. These contents take precedence over any staged object and any former submodule at this path.
+3. Use mode `100755` for a regular file with its owner-executable bit set and `100644` otherwise. When the repository sets `core.fileMode=false`, take the executable bit from the regular file’s index mode instead. Use `100644` if there is no indexed regular file.
+4. For an absent path, directory or other file type, use `160000:<commit id>` only for an exact stage-0 submodule entry in `git ls-files --stage`. Otherwise use `-`. A change of the recorded submodule commit changes the digest.
+
+An unresolved index entry (a nonzero stage) is an operational error only when that entry is needed. Unrelated conflicts have no effect. Errors confined to record verification follow Rule 7a.
+
+Each manifest row is `<path> TAB <base entry> TAB <head entry> LF`. Concatenate W’s rows in UTF-8 byte order by path. Hash the UTF-8 bytes with SHA-256 and prefix the lowercase hexadecimal result with `sha256:`. The containing repository’s commit IDs are excluded. Rebasing, squashing or editing unrelated files preserves approval when the protected changes stay identical. Reverting even one of several protected changes invalidates the record.
+
+The shared test vector produces `sha256:f7caa699a16ea44ea34bb7006c89248db3e0ac266a06c495b1bcd1a17cbe43b7`.
+
+| Path | Base entry | Head entry |
+|---|---|---|
+| `a.toml` | `-` | `100644:3b18e512dba79e4c8300dd08aeb37f8e728b8dad` |
+| `dir/b.json` | `100644:95d09f2b10159347eece71399a7e2e907ea3df4f` | `100755:e69de29bb2d1d6434b8b29ae775ad8c2e48c5391` |
+| `z.lock` | `120000:257cc5642cb1a054f08cc83f2d943e56fd3ebe99` | `-` |
 
 ### Recording Owner Approval
 
 An owner reviews the listed paths, runs `slop-guard-ts approve [path] --base <ref>` at a terminal and commits `slop-guard.approval` with the changes. This record is a visible, content-bound check. It offers no protection against deliberate forgery. Keep independent owner review and branch protection.
 
 1. Require exactly one base. If W is empty, print `No protected changes to approve.` and exit 0 without touching the record.
-2. List each path as added, modified or deleted in UTF-8 byte order. Print `Review with: git -C <checked root> diff <base> -- <paths…>` in the same order, quoting arguments so the command also works for `../` paths. Always follow it with `Read any untracked files directly. Git diff omits them.`
+2. List all rows in UTF-8 byte order by path. Label files as added, modified (including mode-only changes) or deleted. Show inferred roots as `new root  <root>/` and count them in the prompt. Print `Review with: git -C <checked root> diff <base> -- <paths…>` with file paths only, in the same order, quoting arguments so the command also works for `../` paths. With only roots, end the command at `--`. Always follow it with `Read any untracked files directly. Git diff omits them.`
 3. Require both standard input and standard output to be terminals. Otherwise explain that a person must record approval at a terminal and exit 2 without writing. No option or environment variable bypasses this requirement.
 4. Prompt with `Type "approve" to record approval of these N path(s):`. Only the exact trimmed reply `approve` writes the record, prints its path, reminds the owner to commit it and exits 0. Any other reply prints `Not approved.` and exits 1 without writing.
 
@@ -324,14 +346,14 @@ Both `check --help` and `approve --help` explain what the record approves and wh
 
 ### Record format and writes
 
-Read the file as bytes and decode strictly as UTF-8 without newline translation before parsing TOML. Bare carriage returns as line endings are invalid. Only `python` and `ts` are allowed at the top level. Validate `[ts]` when checking and `[python]` before preserving it on write. Each table must have exactly two keys.
+Read the file as bytes and decode strictly as UTF-8 without newline translation before parsing TOML. A leading UTF-8 byte order mark and bare carriage returns as line endings are invalid. Only `python` and `ts` are allowed at the top level. Validate `[ts]` when checking and `[python]` before preserving it on write. Each table must have exactly two keys.
 
 * `digest` is a string containing `sha256:` followed by exactly 64 lowercase hexadecimal digits.
 * `paths` is an array of strings in strictly ascending UTF-8 byte order. Duplicates and ASCII controls are invalid.
 
 The writer replaces `[ts]` and renders any valid `[python]` table from its parsed values. Write the shared header, then `[python]` if present, then `[ts]`, with one blank line between sections and one final newline. Each table puts `digest` before `paths`, with each JSON-quoted path on its own line indented four spaces and followed by a comma. Changing or deleting the record itself requires no approval. Exclude it from the protected diff, digest, shadow configuration checks and unscanned code.
 
-Refuse to write with exit 2 if the destination exists as a symbolic link, directory or other non-regular file, the file cannot be parsed, a top-level key is unknown or the other engine’s table is malformed. For both creation and replacement, write the complete record to a temporary file in the same directory, flush it and atomically rename it over `slop-guard.approval`. On failure remove the temporary file, keep any previous record intact and exit 2.
+Refuse to write with exit 2 if the destination exists as a symbolic link, directory or other non-regular file, the file cannot be parsed, a top-level key is unknown or the other engine’s table is malformed. Write the complete record to a temporary file in the same directory. Set permissions to `0644` for a new record or preserve the existing record’s permission bits on replacement, regardless of the umask or temporary file mode. Flush the file and atomically rename it over `slop-guard.approval`. On failure remove the temporary file, keep any previous record intact and exit 2.
 
 Regression tests exercise the real CLI with stdin, stdout and both redirected, duplicate and unsorted paths, non-regular destinations, failed writes, submodule revisions, exact link bytes and same-named files at the checked and repository roots.
 
@@ -355,6 +377,8 @@ Regression tests exercise the real CLI with stdin, stdout and both redirected, d
 
 ## Known limitations
 
+* Sparse checkouts that omit protected files from the working tree are unsupported. The missing files appear deleted even in a clean checkout.
+* A record approves a transition between contents and modes. It has no time limit. If an approved change is reverted without removing its record, making the same change again matches that old record.
 * The engine runs Git without global or system configuration. Filters and line-ending conversion configured only there are unavailable. A checkout made with those settings can produce a different digest from the one recorded.
 * A protected Git blob larger than 64 MiB can exceed the fallback reader’s buffer and end the scan with exit 2.
 * Static analysis of dynamic imports in bootstrap code can miss targets assigned through a reassigned or initially uninitialized `let`, or through `var`.
