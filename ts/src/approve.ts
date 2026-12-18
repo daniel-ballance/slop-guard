@@ -17,14 +17,17 @@ function quote(arg: string) {
 }
 
 function showReview(root: string, ref: string, rows: ReturnType<typeof changesToApprove>) {
-  for (const row of rows) {
-    const change = row.base === "-" ? "added" : row.head === "-" ? "deleted" : "modified";
-    console.log(`${change}  ${row.path}`);
+  const paths: string[] = [];
+  for (const { path: file, base, head } of rows) {
+    if (head === "root") {
+      console.log("new root  " + file);
+      continue;
+    }
+    const change = base === "-" ? "added" : head === "-" ? "deleted" : "modified";
+    console.log(`${change}  ${file}`);
+    paths.push(quote(/^:|[*?[\\]/.test(file) ? ":(literal)" + file : file));
   }
-  const paths = rows
-    .map(({ path: file }) => quote(/^:|[*?[\\]/.test(file) ? ":(literal)" + file : file))
-    .join(" ");
-  console.log("Review with: git -C " + quote(root) + " diff " + quote(ref) + " -- " + paths);
+  console.log(["Review with: git -C", quote(root), "diff", quote(ref), "--", ...paths].join(" "));
   console.log("Read any untracked files directly. Git diff omits them.");
 }
 

@@ -179,11 +179,12 @@ it("keeps repository and member names distinct through a linked checked root", (
   const paths = ["../../package.json", "package.json", "slop-guard.toml"];
   expect(evaluateCheck(alias, undefined, options).violations.map((f) => f.path)).toEqual(paths);
   recordApproval(alias);
-  expect(readApproval(member, "ts")?.paths).toEqual(paths);
+  const approved = [...paths, "src/"];
+  expect(readApproval(member, "ts")?.paths).toEqual(approved);
   expect(evaluateCheck(alias, undefined, options)).toMatchObject({
     ok: true,
     policySource: "head",
-    configChangesAllowed: paths,
+    configChangesAllowed: approved,
   });
   fs.writeFileSync(path.join(member, "package.json"), "{ }");
   expect(evaluateCheck(alias, undefined, options).policySource).toBe("base");

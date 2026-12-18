@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { approve } from "../src/approve.ts";
 import { APPROVAL_FILE, readApproval } from "../src/approval-record.ts";
 import { evaluateCheck, loadConfig, runDoctor } from "../src/index.ts";
-import { capture, recordApproval, repo } from "./policy-repo.ts";
+import { capture, commit, recordApproval, repo } from "./policy-repo.ts";
 
 const options = { baseRef: "HEAD", protectConfigs: true };
 const policy = "slop-guard.toml";
@@ -23,13 +22,6 @@ paths = [
 
 function write(root: string, file: string, contents: string) {
   fs.writeFileSync(path.join(root, file), contents);
-}
-
-function commit(root: string) {
-  execFileSync("git", ["add", "."], { cwd: root });
-  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=", "commit", "-qm", "update"], {
-    cwd: root,
-  });
 }
 
 it("requires one base and rejects the removed flag and unattended options", () => {
@@ -123,6 +115,7 @@ digest = "${table?.digest}"
 paths = [
     "gates/é\\"check",
     "slop-guard.toml",
+    "src/",
 ]
 `);
   recordApproval(root);
@@ -130,7 +123,7 @@ paths = [
   write(root, policy, "[ts]");
   recordApproval(root);
   expect(fs.readFileSync(file, "utf8")).toContain(header + "\n\n" + python + "\n[ts]\n");
-  expect(readApproval(root, "ts")?.paths).toEqual([policy]);
+  expect(readApproval(root, "ts")?.paths).toEqual([policy, "src/"]);
 });
 
 it.each([
@@ -184,9 +177,9 @@ it("only reads the root TypeScript table and keeps first adoption guidance until
   expect(run(args)).toMatchObject({
     code: 0,
     stderr: expect.stringContaining(
-      "Approved by slop-guard.approval: slop-guard.toml. The head policy is in effect for both scans.",
+      "Approved by slop-guard.approval: slop-guard.toml, src/. The head policy is in effect for both scans.",
     ),
-    json: { policy_source: "head", policy_sha: null, config_changes_allowed: [policy] },
+    json: { policy_source: "head", policy_sha: null, config_changes_allowed: [policy, "src/"] },
   });
   write(
     root,
@@ -335,6 +328,7 @@ it("distinguishes root and member paths with the same file name", () => {
     "../package.json",
     "package.json",
     policy,
+    "src/",
   ]);
   write(root, "package.json", "{ }");
   expect(evaluateCheck(member, undefined, options).policySource).toBe("base");

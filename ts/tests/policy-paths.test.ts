@@ -114,7 +114,7 @@ it("finds declared npm members and multi-segment globs identically on disk and a
 });
 
 it.each(["test", "tests", "__tests__", "new-folder", "packages/a/test"])(
-  "blocks uncovered new code in %s without granting test privileges",
+  "requires approval to grant inferred test privileges in %s",
   (dir) => {
     const root = repo({
       "package.json": '{"workspaces":["packages/*"]}',
@@ -125,13 +125,19 @@ it.each(["test", "tests", "__tests__", "new-folder", "packages/a/test"])(
     for (const attemptApproval of [false, true]) {
       if (attemptApproval) recordApproval(root);
       const result = evaluateCheck(root, undefined, { baseRef: "HEAD" });
+      const approvedTest = attemptApproval && dir !== "new-folder";
+      const message = expect.stringContaining("reviewed policy");
+      const failure = approvedTest
+        ? { rule: "no-unapproved-test-skip", blocking: false }
+        : {
+            rule: "missing-src-tree",
+            blocking: true,
+            message,
+          };
       expect(result.violations).toContainEqual(
-        expect.objectContaining({
-          blocking: true,
-          path: dir + "/hidden.test.ts",
-          message: expect.stringContaining("reviewed policy"),
-        }),
+        expect.objectContaining({ ...failure, path: dir + "/hidden.test.ts" }),
       );
+      expect(result.configChangesAllowed.includes(dir + "/")).toBe(approvedTest);
     }
   },
 );
@@ -285,12 +291,13 @@ it("protects newly discovered workspace configs even without a change to a base 
   const root = repo({ "package.json": '{"workspaces":["packages/*"]}' });
   put(root, { "packages/new/package.json": "{}", "packages/new/src/b.ts": "export {};" });
   recordApproval(root);
-  expect(readApproval(root, "ts")?.paths).toEqual(["packages/new/package.json"]);
+  const paths = ["packages/new/package.json", "packages/new/src/", "src/"];
+  expect(readApproval(root, "ts")?.paths).toEqual(paths);
   const options = { baseRef: "HEAD", protectConfigs: true };
   expect(evaluateCheck(root, undefined, options)).toMatchObject({
     ok: true,
     policySource: "head",
-    configChangesAllowed: ["packages/new/package.json"],
+    configChangesAllowed: paths,
   });
   put(root, { "packages/new/package.json": "{ }" });
   const stale = evaluateCheck(root, undefined, options);
@@ -302,7 +309,12 @@ it("protects newly discovered workspace configs even without a change to a base 
   put(root, { "slop-guard.toml": "[ts]" });
   recordApproval(root);
   const result = evaluateCheck(root, undefined, options);
-  expect(result.configChangesAllowed).toEqual(["packages/new/package.json", "slop-guard.toml"]);
+  expect(result.configChangesAllowed).toEqual([
+    "packages/new/package.json",
+    "packages/new/src/",
+    "slop-guard.toml",
+    "src/",
+  ]);
   expect(result.ok).toBe(true);
 });
 
@@ -372,7 +384,7 @@ it("exempts only allowed tool configs from unscanned code in check and doctor", 
   ).toEqual([nested, "tools/other.ts"].toSorted());
   recordApproval(root);
   const result = evaluateCheck(root, undefined, options);
-  expect(result.configChangesAllowed).toEqual([...files, "slop-guard.toml"].toSorted());
+  expect(result.configChangesAllowed).toEqual([...files, "slop-guard.toml", "src/"].toSorted());
   expect(result.violations.map((f) => f.path)).toEqual(["tools/other.ts"]);
   expect(runDoctor(root).unscannedCodeFiles).toEqual(["tools/other.ts"]);
 });
@@ -394,7 +406,7 @@ it("discloses a head extends target with no filename extension", () => {
   recordApproval(root);
   expect(
     evaluateCheck(root, undefined, { baseRef: "HEAD", protectConfigs: true }).configChangesAllowed,
-  ).toEqual(["rules", "tsconfig.json"]);
+  ).toEqual(["rules", "src/", "tsconfig.json"]);
 });
 
 it("refuses production re-exports reaching sibling test modules from a member", () => {
@@ -481,7 +493,10 @@ it("protects ignore files in tracked directories and refuses untrusted shadow ex
       .toSorted(),
   ).toEqual(["no-any-outside-shims", "no-shadow-tool-config", "protected-config-modified"]);
   recordApproval(root);
-  expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual(["src/.gitignore"]);
+  expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual([
+    "src/",
+    "src/.gitignore",
+  ]);
 });
 it("does not let an edited trusted ignore file hide new code", () => {
   const root = repo({ ".gitignore": "old/\n" });
@@ -553,8 +568,8 @@ it("uses one NUL-delimited ignore query even when checking a JUnit report", () =
   ).toHaveLength(1);
 });
 
-it("does not let an undisclosed ignore rule change a base scan under approval", () => {
-  const root = repo();
+it.each([false, true])("keeps undisclosed ignore rules untrusted with base policy %s", (policy) => {
+  const root = repo(policy ? { "slop-guard.toml": "[ts]" } : {});
   put(root, { "work/.gitignore": "hidden/\n", "work/hidden/tsconfig.json": "{}" });
   for (const attemptApproval of [false, true]) {
     if (attemptApproval) recordApproval(root);
@@ -562,8 +577,9 @@ it("does not let an undisclosed ignore rule change a base scan under approval", 
       baseRef: "HEAD",
       protectConfigs: true,
     });
-    expect(result.policySource).toBe("base");
-    expect(result.configChangesAllowed).toEqual([]);
+    const approved = attemptApproval && !policy;
+    expect(result.policySource).toBe(approved ? "head" : "base");
+    expect(result.configChangesAllowed).toEqual(approved ? ["src/"] : []);
     expect(result.violations.map((f) => f.path)).toEqual(["work/hidden/tsconfig.json"]);
   }
 });

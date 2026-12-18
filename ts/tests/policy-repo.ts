@@ -26,6 +26,13 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { force: true, recursive: true });
 });
 
+export function commit(root: string) {
+  execFileSync("git", ["add", "."], { cwd: root });
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=", "commit", "-qm", "update"], {
+    cwd: root,
+  });
+}
+
 export function capture() {
   const out = vi.spyOn(console, "log").mockImplementation(() => {});
   const err = vi.spyOn(console, "error").mockImplementation(() => {});

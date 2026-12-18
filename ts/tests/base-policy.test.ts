@@ -26,7 +26,8 @@ it.each(switches)("selects policy for %o", ({ basePolicy, headPolicy, base, prot
   const invalid = !base && protect;
   const sha = expect.stringMatching(/^[a-f0-9]{40}$/);
   const different = basePolicy || headPolicy;
-  const approved = base && different && allow;
+  const paths = [...(different ? ["slop-guard.toml"] : []), ...(basePolicy ? [] : ["src/"])];
+  const approved = base && allow;
   const blocked = base && different && !allow;
   const explicitAny = !headPolicy || (base && !approved);
   expect(result.code).toBe(invalid ? 2 : blocked || explicitAny ? 1 : 0);
@@ -34,11 +35,14 @@ it.each(switches)("selects policy for %o", ({ basePolicy, headPolicy, base, prot
   expect(result.json).toMatchObject({
     policy_source: !base ? "worktree" : approved ? "head" : "base",
     policy_sha: base && !approved ? sha : null,
-    config_changes_allowed: approved ? ["slop-guard.toml"] : [],
+    config_changes_allowed: approved ? paths : [],
     violation_count: Number(blocked) + Number(explicitAny),
   });
   expect(result.stdout.includes("protected-config-modified")).toBe(blocked);
-  expect(/slop-guard.toml.*head policy/i.test(result.stderr)).toBe(approved);
+  expect(/slop-guard.toml.*head policy/i.test(result.stderr)).toBe(approved && different);
+  expect(result.stderr.includes("Approved by slop-guard.approval: " + paths.join(", "))).toBe(
+    approved,
+  );
   expect(result.stderr.includes("base has no slop-guard policy")).toBe(base && !basePolicy);
 });
 
@@ -136,7 +140,7 @@ it("grandfathers existing debt under the approved policy and reports approved wa
   expect(run(args).json).toMatchObject({
     waived_count: 1,
     grandfathered_count: 0,
-    config_changes_allowed: ["slop-guard.toml", "waivers.toml"],
+    config_changes_allowed: ["slop-guard.toml", "src/", "waivers.toml"],
   });
 });
 
@@ -266,7 +270,9 @@ it("discloses approved head-only extends targets on stderr and in JSON", () => {
   recordApproval(root);
   const result = capture()(["check", root, "--base", "HEAD", "--protect-configs", "--json"]);
   expect(result.stderr).toContain("rules.json");
-  expect(result.json).toMatchObject({ config_changes_allowed: ["rules.json", "tsconfig.json"] });
+  expect(result.json).toMatchObject({
+    config_changes_allowed: ["rules.json", "src/", "tsconfig.json"],
+  });
 });
 
 it("batches snapshot reads across unicode, newline paths and embedded newlines", () => {

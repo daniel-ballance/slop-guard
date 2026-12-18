@@ -1,4 +1,10 @@
-import { APPROVAL_FILE, approvalFor, matchesApproval, readApproval } from "./approval-record.ts";
+import {
+  APPROVAL_FILE,
+  approvalFor,
+  comparePaths,
+  matchesApproval,
+  readApproval,
+} from "./approval-record.ts";
 import { approvalObjects } from "./approval-blobs.ts";
 import { diskVisibility, diskExclusions } from "./files-visibility.ts";
 import { checkProtectedConfigChanges } from "./checks/protected-changes.ts";
@@ -93,22 +99,34 @@ function loadBase(root: string, ref: string) {
 
 type Base = ReturnType<typeof loadBase>;
 
-function fullDiff(
-  root: string,
-  { base, commit, visibility, objects }: Base,
-  head: SlopGuardConfig,
-) {
-  return checkProtectedConfigChanges(root, commit, base, {
+function newRootRows(base: SlopGuardConfig, config: SlopGuardConfig) {
+  const roots = new Set<string>();
+  function include(current: readonly string[], previous: readonly string[]) {
+    const known = new Set(base.hasTsPolicy ? previous : []);
+    for (const dir of current) if (!known.has(dir)) roots.add(dir);
+  }
+  if (!config.hasExplicitSourceRoots) include(config.sourceRoots, base.sourceRoots);
+  if (!config.hasExplicitTestRoots) include(config.testRoots, base.testRoots);
+  return [...roots].map((dir) => ({ path: dir + "/", base: "-", head: "root" }));
+}
+
+function fullDiff(root: string, { base, commit, visibility, objects }: Base) {
+  const config = approvedConfig(root, base, loadConfig(root));
+  const { rows } = checkProtectedConfigChanges(root, commit, base, {
     protectConfigs: true,
     visibility,
     objects,
-    head,
-  }).rows;
+    head: config,
+  });
+  const changes = [...rows, ...newRootRows(base, config)].toSorted((a, b) =>
+    comparePaths(a.path, b.path),
+  );
+  return { config, changes };
 }
 
 export function changesToApprove(root: string, ref: string) {
   checkLocalRoot(root);
-  return fullDiff(root, loadBase(root, ref), loadConfig(root));
+  return fullDiff(root, loadBase(root, ref)).changes;
 }
 
 function recordFinding(message: string) {
@@ -144,10 +162,9 @@ function checkApproval(root: string, context: Base, changes: readonly Finding[])
   const mismatch =
     "The record covers different changes. An owner must re-run slop-guard-ts approve --base <ref> at a terminal and commit slop-guard.approval.";
   try {
-    const head = loadConfig(root);
-    const expected = approvalFor(fullDiff(root, context, head));
+    const { config, changes: rows } = fullDiff(root, context);
+    const expected = approvalFor(rows);
     if (!expected.paths.length || !matchesApproval(record, expected)) return denied(mismatch);
-    const config = approvedConfig(root, context.base, head);
     return { approved: { config, paths: expected.paths }, blocking: [] };
   } catch {
     return denied();

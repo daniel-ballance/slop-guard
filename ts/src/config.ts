@@ -139,6 +139,7 @@ function buildPathAndRuleConfig(
   return {
     ...buildToolConfig(ts, defaults, tree),
     hasExplicitSourceRoots: ts["source_roots"] !== undefined,
+    hasExplicitTestRoots: ts["test_roots"] !== undefined,
     sourceRoots: asStrArray(ts["source_roots"], defaults.sourceRoots, "source_roots"),
     testRoots: asStrArray(ts["test_roots"], defaults.testRoots, "test_roots"),
     domainPaths: asStrArray(ts["domain_paths"], [], "domain_paths"),
