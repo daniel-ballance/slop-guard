@@ -27,10 +27,10 @@ it("matches the shared manifest digest for additions, modifications and deletion
 
 const row = (file: string) => ({ path: file, base: "-", head: "abc" });
 
-it("sorts by UTF-8 bytes and rejects manifest separators", () => {
+it("sorts by UTF-8 bytes and rejects ASCII controls", () => {
   expect(approvalFor([row("🌻"), row("Ｚ")]).paths).toEqual(["Ｚ", "🌻"]);
-  for (const file of ["a\nb", "a\tb"])
-    expect(() => approvalFor([row(file)])).toThrow("tabs or newlines");
+  for (const file of ["a\nb", "a\tb", "a\0b", "a\rb", "a\x1fb", "a\x7fb"])
+    expect(() => approvalFor([row(file)])).toThrow("ASCII control");
 });
 
 it("hashes working bytes, deleted blobs and link text relative to the checked directory", () => {

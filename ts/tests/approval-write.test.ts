@@ -1,0 +1,104 @@
+import fs from "node:fs";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { approve } from "../src/approve.ts";
+import { APPROVAL_FILE, readApproval } from "../src/approval-record.ts";
+import { evaluateCheck } from "../src/index.ts";
+import { capture, recordApproval, repo } from "./policy-repo.ts";
+
+const options = { baseRef: "HEAD", protectConfigs: true };
+
+it("refuses a directory at the record path and leaves its contents alone", () => {
+  const root = repo("[ts]");
+  const file = path.join(root, APPROVAL_FILE);
+  fs.mkdirSync(file);
+  fs.writeFileSync(path.join(file, "existing"), "intact");
+  fs.writeFileSync(path.join(root, "package.json"), "{}");
+  capture();
+  expect(approve(root, "HEAD", true, () => "approve")).toBe(2);
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining("regular file"));
+  expect(fs.readFileSync(path.join(file, "existing"), "utf8")).toBe("intact");
+  expect(evaluateCheck(root, undefined, options).violations.map((f) => f.path)).toEqual([
+    "package.json",
+    APPROVAL_FILE,
+  ]);
+});
+
+it.each([true, false])("cleans up a failed flush with prior approval %s", (existing) => {
+  const root = repo("[ts]");
+  const file = path.join(root, APPROVAL_FILE);
+  fs.writeFileSync(path.join(root, "package.json"), "{}");
+  if (existing) recordApproval(root);
+  const before = existing ? fs.readFileSync(file) : null;
+  fs.writeFileSync(path.join(root, "package.json"), "{ }");
+  const files = fs.readdirSync(root);
+  capture();
+  const flush = vi.spyOn(fs, "fsyncSync").mockImplementationOnce(() => {
+    throw new Error("flush failed");
+  });
+  expect(approve(root, "HEAD", true, () => "approve")).toBe(2);
+  expect(flush).toHaveBeenCalledOnce();
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining("flush failed"));
+  expect(fs.readdirSync(root)).toEqual(files);
+  expect(fs.existsSync(file) ? fs.readFileSync(file) : null).toEqual(before);
+});
+
+it("renames a flushed record in the checked root and preserves the previous one on failure", () => {
+  const root = repo("[ts]");
+  const file = path.join(root, APPROVAL_FILE);
+  fs.writeFileSync(path.join(root, "package.json"), "{}");
+  recordApproval(root);
+  const before = fs.readFileSync(file, "utf8");
+  fs.writeFileSync(path.join(root, "package.json"), "{ }");
+  const files = fs.readdirSync(root);
+  const flush = vi.spyOn(fs, "fsyncSync");
+  const rename = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
+    throw new Error("rename failed");
+  });
+  capture();
+  expect(approve(root, "HEAD", true, () => "approve")).toBe(2);
+  expect(flush).toHaveBeenCalledBefore(rename);
+  expect(rename).toHaveBeenCalledWith(expect.any(String), file);
+  expect(path.dirname(String(rename.mock.calls[0]?.[0]))).toBe(root);
+  expect(fs.readdirSync(root)).toEqual(files);
+  expect(fs.readFileSync(file, "utf8")).toBe(before);
+});
+
+it("reads UTF-8 bytes without newline translation and rejects unknown top-level keys", () => {
+  const root = repo("[ts]");
+  const file = path.join(root, APPROVAL_FILE);
+  fs.writeFileSync(path.join(root, "package.json"), "{}");
+  recordApproval(root);
+  const record = readApproval(root, "ts");
+  const text = fs.readFileSync(file, "utf8");
+  fs.writeFileSync(file, text.replaceAll("\n", "\r\n"));
+  expect(readApproval(root, "ts")).toEqual(record);
+  for (const input of [
+    text.replaceAll("\n", "\r"),
+    Buffer.concat([Buffer.from([35, 255, 10]), Buffer.from(text)]),
+    "extra=true\n" + text,
+    text + "[other]\n",
+  ]) {
+    fs.writeFileSync(file, input);
+    const result = evaluateCheck(root, undefined, options);
+    expect(result.policySource).toBe("base");
+    expect(result.violations).toContainEqual(
+      expect.objectContaining({
+        path: APPROVAL_FILE,
+        message: expect.stringContaining("cannot be read"),
+      }),
+    );
+  }
+});
+
+it("rejects a control character in a path only found when validating the full record", () => {
+  const root = repo('[ts]\nextra_protected_paths=["gates/"]');
+  fs.mkdirSync(path.join(root, "gates"));
+  fs.writeFileSync(path.join(root, "gates/ok"), "ok");
+  recordApproval(root);
+  fs.writeFileSync(path.join(root, "gates/bad\x7f"), "bad");
+  expect(capture()(["check", root, "--base", "HEAD"])).toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining("ASCII control"),
+  });
+});

@@ -25,9 +25,19 @@ function comparePaths(left: string, right: string) {
   return Buffer.compare(Buffer.from(left), Buffer.from(right));
 }
 
+function hasControl(file: string) {
+  for (const char of file) {
+    const code = char.charCodeAt(0);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
 export function validateApprovalPath(file: string) {
-  if (/[\t\n]/.test(file))
-    throw new Error("Protected paths cannot contain tabs or newlines: " + JSON.stringify(file));
+  if (hasControl(file)) {
+    const name = JSON.stringify(file).replaceAll("\x7f", "\\u007f");
+    throw new Error("Protected paths cannot contain ASCII control characters: " + name);
+  }
 }
 
 export function approvalFor(rows: readonly Row[]): Approval {
@@ -50,7 +60,11 @@ export function matchesApproval(record: Approval, expected: Approval): boolean {
 }
 
 function sortedPaths(value: unknown): value is string[] {
-  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) return false;
+  if (
+    !Array.isArray(value) ||
+    !value.every((item) => typeof item === "string" && !hasControl(item))
+  )
+    return false;
   return value.every((file, i) => !i || comparePaths(value[i - 1] ?? "", file) < 0);
 }
 
@@ -60,7 +74,12 @@ export function readApproval(root: string, engine: "python" | "ts"): Approval | 
   if (!stat) return null;
   if (!stat.isFile()) throw new Error(`${APPROVAL_FILE} must be a regular file.`);
   const text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(file));
-  const table = parseToml(text)[engine];
+  const parsed = parseToml(text);
+  for (const key of Object.keys(parsed)) {
+    if (key !== "python" && key !== "ts")
+      throw new Error("Unexpected top-level key in " + APPROVAL_FILE + ": " + JSON.stringify(key));
+  }
+  const table = parsed[engine];
   if (table === undefined) return null;
   if (
     !isRecord(table) ||
@@ -70,7 +89,7 @@ export function readApproval(root: string, engine: "python" | "ts"): Approval | 
     !sortedPaths(table["paths"])
   ) {
     throw new Error(
-      `Malformed [${engine}] table in ${APPROVAL_FILE}. Expected a SHA-256 digest and sorted paths.`,
+      `Malformed [${engine}] table in ${APPROVAL_FILE}. Expected a SHA-256 digest and strictly sorted paths without ASCII control characters.`,
     );
   }
   return { digest: table["digest"], paths: table["paths"] };
@@ -93,6 +112,5 @@ export function writeApproval(root: string, record: Approval) {
   sections.push(renderTable("ts", record));
   const file = path.join(root, APPROVAL_FILE);
   const text = sections.join("\n\n") + "\n";
-  if (fs.existsSync(file)) replaceFile(file, text);
-  else fs.writeFileSync(file, text, { flag: "wx" });
+  replaceFile(file, text);
 }

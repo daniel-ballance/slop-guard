@@ -1,13 +1,22 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
 export function replaceFile(file: string, text: string): void {
-  const tmp = fs.mkdtempSync(path.join(path.dirname(file), ".slop-guard-"));
-  const replacement = path.join(tmp, "replacement");
+  const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (existing && !existing.isFile()) throw new Error(file + " must be a regular file.");
+  const replacement = path.join(path.dirname(file), ".slop-guard-" + randomUUID());
+  const fd = fs.openSync(replacement, "wx", existing?.mode);
   try {
-    fs.writeFileSync(replacement, text, { flag: "wx", mode: fs.lstatSync(file).mode });
+    try {
+      fs.writeFileSync(fd, text);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(replacement, file);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+  } catch (error) {
+    fs.rmSync(replacement, { force: true });
+    throw error;
   }
 }

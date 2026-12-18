@@ -135,6 +135,12 @@ paths = [
 
 it.each([
   "[python]\npaths=[]",
+  python.replace("dir/b.json", "a.toml"),
+  python.replace("z.lock", "z\\u007f"),
+  python.replace("z.lock", "z\\t"),
+  python.replaceAll("\n", "\r"),
+  "other=true\n" + python,
+  python + "[other]\n",
   "[python]\ndigest=123",
   "[python",
   `[python]\ndigest="${digest}"\npaths=["z","a"]`,
@@ -195,6 +201,13 @@ it.each([
   "invalid TOML",
   "ts = false",
   "[ts]\npaths=[]",
+  python.replace("[python]", "[ts]").replace("dir/b.json", "a.toml"),
+  python.replace("[python]", "[ts]").replace("a.toml", "z.toml"),
+  python.replace("[python]", "[ts]").replace("z.lock", "z\\u0000"),
+  python.replace("[python]", "[ts]").replace("z.lock", "z\\u007f"),
+  python.replace("[python]", "[ts]").replaceAll("\n", "\r"),
+  "[unknown]\n",
+  "unexpected=1\n" + python.replace("[python]", "[ts]"),
   `[ts]\ndigest="${digest}"\npaths=[1]`,
   `[ts]\ndigest="${digest}"\npaths="a"`,
   `[ts]\ndigest="${digest}"\npaths=["a"]\nextra=true`,
@@ -341,18 +354,24 @@ it("refuses to read or overwrite a symlinked approval", () => {
   ]);
 });
 
-it.each(["a\tb", "a\nb"])("reports ambiguous protected path %j as an operational error", (file) => {
-  const root = repo('[ts]\nextra_protected_paths=["gates/"]');
-  fs.mkdirSync(path.join(root, "gates"));
-  write(root, "gates/" + file, "check");
-  const run = capture();
-  for (const args of [["approve"], ["check", "--protect-configs"]])
-    expect(run([...args, root, "--base", "HEAD"])).toMatchObject({
-      code: 2,
-      stderr: expect.stringContaining("tabs or newlines"),
-    });
-  expect(fs.existsSync(path.join(root, APPROVAL_FILE))).toBe(false);
-});
+it.each(["a\tb", "a\nb", "a\rb", "a\x01b", "a\x1fb", "a\x7fb"])(
+  "reports ambiguous protected path %j as an operational error",
+  (file) => {
+    const root = repo('[ts]\nextra_protected_paths=["gates/"]');
+    fs.mkdirSync(path.join(root, "gates"));
+    write(root, "gates/" + file, "check");
+    const run = capture();
+    for (const args of [["approve"], ["check", "--protect-configs"]]) {
+      const result = run([...args, root, "--base", "HEAD"]);
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain("ASCII control");
+      expect(result.stderr).toContain(
+        JSON.stringify("gates/" + file).replaceAll("\x7f", "\\u007f"),
+      );
+    }
+    expect(fs.existsSync(path.join(root, APPROVAL_FILE))).toBe(false);
+  },
+);
 
 it("matches a different base commit with the same blobs and rejects changed base content", () => {
   const root = repo("[ts]");
