@@ -229,7 +229,7 @@ def _scan_tests(root: Path, config: SlopGuardConfig, conftests: list[Path]) -> l
                 )
             )
             continue
-        findings.extend(check_test_file(rel, text, tree, config))
+        findings.extend(check_test_file(rel, text, tree, config, root=root))
     return findings
 
 
@@ -249,7 +249,8 @@ def scan_repository(root: Path, config: SlopGuardConfig | None = None) -> list[F
     resolved = load_config(root) if config is None else config
     disabled = set(resolved.disabled_rules)
 
-    findings, conftests = check_shadow_configs(root, resolved)
+    conftests: list[Path] = []
+    findings = check_shadow_configs(root, resolved, conftests=conftests)
     findings.extend(check_tracked_gitignored_files(root))
     root_findings, src_files = _collect_source_files(root, resolved)
     findings.extend(root_findings)

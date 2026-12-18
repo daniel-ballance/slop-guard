@@ -166,3 +166,39 @@ def test_fixture_reads(code):
 )
 def test_source_reads(code):
     assert "no-source-scraping-tests" in _rules(code)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "for n,p in enumerate(sorted(Path('src').glob('*.py'))): p.read_text()",
+        "p = Path('src/app.py')\nwith nullcontext(p) as source: open(source)",
+        "source=Path('src')\nopen(f'{source}/app.py')",
+        "open('src/' + 'app.py')",
+        "for p in glob.glob('src/*.py'): open(p)",
+        "with contextlib.nullcontext(Path('src/app.py')) as f: f.read_text()",
+        "read=Path.read_bytes\nread(self=Path('src/x'))",
+    ],
+)
+def test_composed_source_reads(code):
+    assert "no-source-scraping-tests" in _rules(code)
+
+
+def test_repeat_binding_for_different_path_segments():
+    code = "name='core'\nopen(Path('pkg') / name / name / 'app.py')"
+    config = SlopGuardConfig(source_roots=("pkg/core/core",))
+    findings = check_test_file("tests/test_p.py", code, ast.parse(code), config)
+    assert [v.rule for v in findings] == ["no-source-scraping-tests"]
+
+
+def test_absolute_path_must_resolve_inside_this_repository(tmp_path):
+    code = f"open('{tmp_path}/src/x.py')\nopen('{tmp_path}/other/src/x.py')"
+    findings = check_test_file("tests/test_p.py", code, ast.parse(code), CONFIG, root=tmp_path)
+    assert [(v.rule, v.line) for v in findings] == [("no-source-scraping-tests", 1)]
+
+
+def test_repeated_local_rebinding_uses_preceding_assignment():
+    chain = "p=Path('src')\n" + "p = p / 'sub'\n" * 15
+    assert _rules(chain + "p.read_text()") == {"no-source-scraping-tests"}
+    assert _rules(chain + "p=tmp_path / 'src'\np.read_text()") == set()
+    assert _rules("p=tmp_path / 'src'\np.read_text()\np=Path('src/app.py')") == set()

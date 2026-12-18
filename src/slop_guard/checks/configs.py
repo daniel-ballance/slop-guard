@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from slop_guard.git import (
     ignored_untracked_directory,
     list_tracked_gitignored_files,
 )
+from slop_guard.syntax import path_matches_prefix
 
 TOOL_CONFIG_FILENAMES = frozenset(
     {
@@ -70,15 +72,6 @@ def _is_embedded_git_dir(abs_dir: Path) -> bool:
         )
     except OSError:
         return False
-
-
-def _matches_prefix(rel_path: str, prefixes: tuple[str, ...]) -> bool:
-    norm = rel_path.strip().replace("\\", "/").strip("/")
-    for prefix in prefixes:
-        clean = prefix.strip().replace("\\", "/").strip("/")
-        if clean and (norm == clean or norm.startswith(f"{clean}/")):
-            return True
-    return False
 
 
 _PROTECTED_FILES = TOOL_CONFIG_FILENAMES | {"uv.lock", ".python-version", "conftest.py"}
@@ -156,11 +149,15 @@ def _walk_configs_in_dir(state: _TrustWalk, rel_dir: str) -> None:
             _check_entry(state, entry, child_rel)
 
 
-def check_shadow_configs(root: Path, config: SlopGuardConfig) -> tuple[list[Finding], list[Path]]:
+def check_shadow_configs(
+    root: Path, config: SlopGuardConfig, *, conftests: list[Path] | None = None
+) -> list[Finding]:
     """Check the trust boundary and collect all pytest hooks, even outside test roots."""
     state = _TrustWalk(root, set(config.allowed_tool_configs))
     _walk_configs_in_dir(state, "")
-    return state.findings, state.conftests
+    if conftests is not None:
+        conftests.extend(state.conftests)
+    return state.findings
 
 
 def check_tracked_gitignored_files(root: Path) -> list[Finding]:
@@ -185,13 +182,14 @@ def _is_protected(rel: str, config: SlopGuardConfig) -> bool:
     return (
         Path(rel).name in _PROTECTED_FILES
         or rel in config.allowed_tool_configs
-        or _matches_prefix(rel, config.protected_paths)
+        or path_matches_prefix(rel, config.protected_paths)
     )
 
 
-def _policy_table(text: str | None) -> object:
+def _policy_table(text: str | None) -> str:
     tool = tomllib.loads(text or "").get("tool")
-    return tool.get("slop-guard") if isinstance(tool, dict) else None
+    table = tool.get("slop-guard") if isinstance(tool, dict) else None
+    return json.dumps(table, sort_keys=True)
 
 
 def _policy_changes(root: Path, base_sha: str) -> set[str]:
@@ -209,7 +207,7 @@ def _policy_changes(root: Path, base_sha: str) -> set[str]:
                     changed.add(name)
             elif base != head:
                 changed.add(name)
-        except ValueError:
+        except (ValueError, TypeError):
             changed.add(name)
     return changed
 
@@ -223,11 +221,11 @@ def check_protected_config_changes(
 ) -> list[Finding]:
     """Guard policy itself, optionally also the wider rubric."""
     policy = _policy_changes(root, base_sha)
-    changed = policy.copy()
+    scoped, repo_wide = git_diff_changed_paths(root, base_sha)
+    changed = policy.union({"slop-guard.toml", "waivers.toml"}.intersection(scoped))
     if extended:
-        scoped, repo_wide = git_diff_changed_paths(root, base_sha)
         changed.update(p for p in scoped if _is_protected(p, config))
-        changed.update(p for p in repo_wide if _matches_prefix(p, config.protected_paths))
+        changed.update(p for p in repo_wide if path_matches_prefix(p, config.protected_paths))
     adoption = (
         "The base has no slop-guard policy. This looks like first adoption. "
         "An owner should review the policy file and re-run with --allow-config-changes."

@@ -27,6 +27,8 @@ _PATHS = frozenset(
 )
 _JOIN = _PATHS | {
     "os.path.join",
+    "glob.glob",
+    "glob.iglob",
     "posixpath.join",
     "str",
     "os.fspath",
@@ -98,6 +100,8 @@ class SourceReads:
         names = self.bindings.names(node.func)
         if names & {"os.path.dirname", "posixpath.dirname"} and node.args:
             return _parents(self._paths(node.args[0], seen))
+        if names & {"sorted", "list", "tuple", "set", "iter", "reversed"} and node.args:
+            return self._paths(node.args[0], seen)
         if names & _JOIN:
             return self._join({"."}, node.args, seen)
         if names & {"Path.cwd", "pathlib.Path.cwd", "os.getcwd"}:
@@ -127,7 +131,30 @@ class SourceReads:
             return self._bound_paths(node, seen)
         if isinstance(node, ast.Call):
             return self._call_paths(node, seen)
+        if isinstance(node, ast.JoinedStr) or (
+            isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
+        ):
+            return {posixpath.normpath(text) for text in self._strings(node, seen)}
         return self._expression_paths(node, seen)
+
+    def _strings(self, node: ast.expr, seen: frozenset[int]) -> set[str]:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return {node.value}
+        if isinstance(node, ast.FormattedValue):
+            return self._paths(node.value, seen)
+        if isinstance(node, ast.JoinedStr):
+            parts = node.values
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            parts = [node.left, node.right]
+        else:
+            return self._paths(node, seen)
+        result = {""}
+        for part in parts:
+            values = self._strings(part, seen)
+            if not values:
+                return {text for text in result if text.endswith("/")}
+            result = {text + value for text in result for value in values}
+        return result
 
     def _expression_paths(self, node: ast.expr, seen: frozenset[int]) -> set[str]:
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):

@@ -137,3 +137,50 @@ def test_config_flags_require_base(flag, capsys):
 def test_removed_flag(args, capsys):
     assert main(["check", *args]) == 2
     assert "policy is now read from --base" in capsys.readouterr().err
+
+
+def test_ignored_policy_and_file_mode_are_protected(repo: Path, capsys):
+    policy = repo / "slop-guard.toml"
+    (repo / ".gitignore").write_text("slop-guard.toml\n")
+    policy.write_text("[python]\n")
+    args = ["check", str(repo), "--base", "HEAD", "--json"]
+    assert main(args) == 1
+    assert (
+        json.loads(capsys.readouterr().out)["violations"][0]["rule"] == "protected-config-modified"
+    )
+    (repo / ".gitignore").unlink()
+    _commit(repo)
+    policy.chmod(0o755)
+    assert main(args) == 1
+    assert (
+        json.loads(capsys.readouterr().out)["violations"][0]["rule"] == "protected-config-modified"
+    )
+
+
+def test_invalid_head_cannot_replace_or_break_the_base_scan(repo, capsys):
+    policy = repo / "pyproject.toml"
+    policy.write_text("[tool.slop-guard]\nmax_file_loc=1\n")
+    _commit(repo)
+    for change in ("[tool.slop-guard]\nmax_file_loc=true", "not toml"):
+        policy.write_text(change)
+        args = ["check", str(repo), "--base", "HEAD", "--json"]
+        assert main(args) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["policy_source"] == "base"
+        assert result["grandfathered_count"] == 1
+        assert [v["path"] for v in result["violations"]] == [policy.name]
+        assert main([*args, "--allow-config-changes"]) == 2
+        capsys.readouterr()
+
+
+def test_approval_reports_only_protected_changes_in_order(repo: Path, capsys):
+    (repo / "src/app.py").write_text("a=2")
+    (repo / "uv.lock").touch()
+    (repo / "slop-guard.toml").write_text("[python]")
+    (repo / "conftest.py").touch()
+    args = ["check", str(repo), "--base", "HEAD", "--json", "--protect-configs"]
+    assert main([*args, "--allow-config-changes"]) == 0
+    out = capsys.readouterr()
+    paths = ["conftest.py", "slop-guard.toml", "uv.lock"]
+    assert json.loads(out.out)["config_changes_allowed"] == paths
+    assert all(path in out.err for path in paths)

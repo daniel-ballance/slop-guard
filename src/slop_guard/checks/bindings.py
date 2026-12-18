@@ -78,11 +78,20 @@ class Bindings:
         self.callees: set[ast.expr] = set()
         self._bindings: dict[tuple[str, str], list[ast.expr]] = {}
         self._redirects: dict[tuple[str, str], str] = {}
+        self._direct = {
+            stmt
+            for scope in ast.walk(tree)
+            if isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            for stmt in scope.body
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign))
+        }
+        self._writes: dict[ast.expr, ast.AST] = {}
         self._collect_declarations(tree)
         for node in ast.walk(tree):
             for target, value in assignments(node):
                 if isinstance(target, (ast.Name, ast.Attribute)) and value is not None:
                     self._bindings.setdefault(self._key(target), []).append(value)
+                    self._writes[value] = node
 
     def _collect_declarations(self, tree: ast.Module) -> None:
         for node in ast.walk(tree):
@@ -110,10 +119,35 @@ class Bindings:
         scope, name = self._key(node)
         while True:
             if (values := self._bindings.get((scope, name))) is not None:
+                if scope == self.symbols[id(node)]:
+                    return self._reaching_values(scope, node, values)
                 return values
             if not scope:
                 return []
             scope = scope.rpartition(".")[0]
+
+    def _reaching_values(
+        self, scope: str, node: ast.expr, values: list[ast.expr]
+    ) -> list[ast.expr]:
+        """Keep only the latest unconditional local assignment before this use."""
+        possible = []
+        latest = None
+        for value in values:
+            stmt = self._writes[value]
+            if stmt not in self._direct or self.symbols[id(stmt)] != scope:
+                possible.append(value)
+                continue
+            end = (value.end_lineno or value.lineno, value.end_col_offset or value.col_offset)
+            if end > (node.lineno, node.col_offset):
+                continue
+            if latest is None or (value.lineno, value.col_offset) > (
+                latest.lineno,
+                latest.col_offset,
+            ):
+                latest = value
+        if latest is not None:
+            possible.append(latest)
+        return possible
 
     def names(self, node: ast.expr, seen: frozenset[int] = frozenset()) -> set[str]:
         if id(node) in seen:

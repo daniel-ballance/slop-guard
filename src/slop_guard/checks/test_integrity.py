@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from pathlib import Path
 
 from slop_guard.checks.bindings import Bindings, assignment_name, assignments
 from slop_guard.checks.source_reads import SourceReads
@@ -172,6 +173,8 @@ def check_test_file(
     text: str,
     tree: ast.Module,
     config: SlopGuardConfig,
+    *,
+    root: Path | None = None,
 ) -> list[Finding]:
     """Enforce test LOC cap and anti-gaming checks on a single test file."""
     findings: list[Finding] = []
@@ -190,7 +193,10 @@ def check_test_file(
         return findings
 
     bindings = Bindings(tree)
-    reads = SourceReads(config.source_roots, bindings, rel)
+    roots = config.source_roots
+    if root is not None:
+        roots = (*roots, *((root / r).as_posix() for r in roots))
+    reads = SourceReads(roots, bindings, rel)
     for node in ast.walk(tree):
         sym = bindings.symbols.get(id(node), "")
         findings.extend(_check_cross_test_import(rel, node, sym))
