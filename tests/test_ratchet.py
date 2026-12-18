@@ -1,10 +1,26 @@
 """Git-based differential ratchet, rename tracking, waiver expiry, and base policy tests."""
 
+import io
 import subprocess
 from datetime import date
 from pathlib import Path
 
+from slop_guard.approval import ApproveStreams, run_approve
 from slop_guard.ratchet import evaluate_check
+
+
+def _approve(repo: Path, base_ref: str = "main") -> None:
+    rc = run_approve(
+        repo,
+        base_ref,
+        io=ApproveStreams(
+            is_tty=lambda: True,
+            prompt=lambda _: "approve",
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        ),
+    )
+    assert rc == 0
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -107,10 +123,11 @@ def test_base_ref_ignores_pr_attempt_to_weaken_pyproject_rules(tmp_path: Path):
         "X = 1  # agent sneaked this in\n", encoding="utf-8"
     )
 
-    assert evaluate_check(repo, base_ref="main", allow_config_changes=True).ok
     trusted_res = evaluate_check(repo, base_ref="main")
     assert not trusted_res.ok
     assert any(v.rule == "no-hash-comments" for v in trusted_res.violations)
+    _approve(repo)
+    assert evaluate_check(repo, base_ref="main").ok
 
 
 def test_waivers_allow_valid_non_expired_and_block_expired(tmp_path: Path):
@@ -121,18 +138,15 @@ def test_waivers_allow_valid_non_expired_and_block_expired(tmp_path: Path):
         'reason = "approved temporarily"\nexpires = "2027-01-15"\n',
         encoding="utf-8",
     )
-    valid_res = evaluate_check(
-        repo, base_ref="main", allow_config_changes=True, today=date(2026, 12, 15)
-    )
+    _approve(repo)
+    valid_res = evaluate_check(repo, base_ref="main", today=date(2026, 12, 15))
     assert valid_res.ok
     assert valid_res.waived_count == 1
 
-    last_day = evaluate_check(
-        repo, base_ref="main", allow_config_changes=True, today=date(2027, 1, 14)
-    )
+    last_day = evaluate_check(repo, base_ref="main", today=date(2027, 1, 14))
     assert last_day.ok
 
     for today in (date(2027, 1, 15), date(2027, 2, 1)):
-        expired_res = evaluate_check(repo, base_ref="main", allow_config_changes=True, today=today)
+        expired_res = evaluate_check(repo, base_ref="main", today=today)
         assert not expired_res.ok
         assert any(v.rule == "waiver-expired" and v.blocking for v in expired_res.violations)

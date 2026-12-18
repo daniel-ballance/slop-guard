@@ -46,7 +46,9 @@ jobs:
       - name: Checkout immutable base-commit scanner into isolated directory
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          # The scanner comes from the commit the change is compared with: the pull request base,
+          # or the previous tip on a push. A newly created branch has no previous tip.
+          ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || github.sha }}
           path: .trusted-guard
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
@@ -76,16 +78,16 @@ jobs:
         run: |
           set -euo pipefail
           BIN="${RUNNER_TEMP}/slop-guard-ts-base/dist/cli.js"
-          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_SHA}" ]; then
-            node "${BIN}" check ts --base "${BASE_SHA}" --protect-configs
-            node "${BIN}" check reference-ts --base "${BASE_SHA}" --protect-configs
-          elif [ "${EVENT_NAME}" = "push" ] && [ "${REF}" = "refs/heads/main" ] && [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
-            # Commits that reached main are owner-approved; disclose any protected diff in the log.
-            node "${BIN}" check ts --base "${BASE_SHA}" --allow-config-changes
-            node "${BIN}" check reference-ts --base "${BASE_SHA}" --allow-config-changes
-          elif [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
-            node "${BIN}" check ts --base "${BASE_SHA}" --protect-configs
-            node "${BIN}" check reference-ts --base "${BASE_SHA}" --protect-configs
+          MODE="--protect-configs"
+          if [ "${EVENT_NAME}" = "push" ] && [ "${REF}" = "refs/heads/main" ] && node "${BIN}" --version | grep -q ' 0\.2\.'; then
+            # Transition to 0.3.0 only: the scanner built from a 0.2 base cannot read approval
+            # records, so the push that lands 0.3.0 keeps the 0.2 owner-approval flag. Once the
+            # base is 0.3.0 this branch never runs again and can be deleted.
+            MODE="--allow-config-changes"
+          fi
+          if [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
+            node "${BIN}" check ts --base "${BASE_SHA}" "${MODE}"
+            node "${BIN}" check reference-ts --base "${BASE_SHA}" "${MODE}"
           else
             node "${BIN}" check ts
             node "${BIN}" check reference-ts

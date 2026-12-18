@@ -1,10 +1,12 @@
 """Regression suite for audit-hardened Python trust boundaries, ratchet, and JUnit XML."""
 
+import io
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from slop_guard.approval import ApproveStreams, run_approve
 from slop_guard.cli import main
 from slop_guard.config import load_config, parse_config_text
 from slop_guard.findings import Finding
@@ -103,20 +105,24 @@ def test_protected_config_diff_and_git_trust_errors(tmp_path: Path, capsys):
         for v in blocked.violations
     )
 
-    rc_allowed = main(
-        [
-            "check",
-            str(repo),
-            "--base",
+    assert (
+        run_approve(
+            repo,
             "main",
-            "--protect-configs",
-            "--allow-config-changes",
-        ]
+            io=ApproveStreams(
+                is_tty=lambda: True,
+                prompt=lambda _: "approve",
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            ),
+        )
+        == 0
     )
+    rc_allowed = main(["check", str(repo), "--base", "main", "--protect-configs"])
     assert rc_allowed == 0
     capsys.readouterr()
 
-    with pytest.raises(GitTrustError, match="require --base"):
+    with pytest.raises(GitTrustError, match="requires --base"):
         evaluate_check(repo, protect_configs=True)
 
     rc_bad_ref = main(["check", str(repo), "--base=--invalid-ref"])

@@ -1,10 +1,24 @@
-import { diskVisibility, diskExclusions } from "./files-visibility.ts";
+import {
+  APPROVAL_FILE,
+  approvalFor,
+  comparePaths,
+  matchesApproval,
+  readApproval,
+} from "./approval-record.ts";
+import { approvalObjects } from "./approval-blobs.ts";
+import { approvalRootFiles, diskVisibility, diskExclusions } from "./files-visibility.ts";
 import { checkProtectedConfigChanges } from "./checks/protected-changes.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { findAncestorPolicyRoot, loadConfig, type SlopGuardConfig } from "./config.ts";
+import {
+  findAncestorPolicyRoot,
+  loadConfig,
+  loadWorkingConfig,
+  type SlopGuardConfig,
+} from "./config.ts";
+import { dirExists } from "./workspaces.ts";
 import { findUnscannedCodeFiles } from "./unscanned.ts";
-import { createFinding } from "./findings.ts";
+import { createFinding, type Finding } from "./findings.ts";
 import {
   getGitPrefix,
   gitShowOptionalAtRepoRoot,
@@ -32,18 +46,10 @@ export function selectPolicy(
   local: SlopGuardConfig | undefined,
   options: CheckOptions,
 ) {
-  if (!fs.existsSync(path.join(root, "slop-guard.toml"))) {
-    const ancestor = findAncestorPolicyRoot(root);
-    if (ancestor)
-      throw new Error(
-        "No local policy. Run check from the enclosing policy or workspace root: " + ancestor,
-      );
-  }
+  checkLocalRoot(root);
   if (options.baseRef == null) {
-    if (options.protectConfigs || options.allowConfigChanges) {
-      throw new GitTrustError(
-        "--protect-configs and --allow-config-changes require --base <git-ref>.",
-      );
+    if (options.protectConfigs) {
+      throw new GitTrustError("--protect-configs requires --base <git-ref>.");
     }
     const policy: PolicySelection = {
       config: local ?? loadConfig(root),
@@ -56,6 +62,16 @@ export function selectPolicy(
     return { policy, blocking: [], visibility: undefined };
   }
   return selectBase(root, options.baseRef, options);
+}
+
+function checkLocalRoot(root: string) {
+  if (!fs.existsSync(path.join(root, "slop-guard.toml"))) {
+    const ancestor = findAncestorPolicyRoot(root);
+    if (ancestor)
+      throw new Error(
+        "No local policy. Run check from the enclosing policy or workspace root: " + ancestor,
+      );
+  }
 }
 
 function checkEnclosingPolicy(root: string, commit: string) {
@@ -73,35 +89,164 @@ function checkEnclosingPolicy(root: string, commit: string) {
   }
 }
 
-function selectBase(root: string, ref: string, options: CheckOptions) {
+function loadBase(root: string, ref: string) {
   const base = loadConfig(root, ref);
   const commit = base.policySha;
   if (!commit) throw new GitTrustError("Expected a verified --base commit.");
   checkEnclosingPolicy(root, commit);
-  const baseSha = resolveMergeBase(root, commit);
-  const head = options.allowConfigChanges ? loadConfig(root) : null;
-  const visibility = diskVisibility(root, commit, !!head);
-  const changes = checkProtectedConfigChanges(root, commit, base, {
-    protectConfigs: Boolean(options.protectConfigs || head),
-    visibility,
-    head,
+  return {
+    base,
+    commit,
+    baseSha: resolveMergeBase(root, commit),
+    visibility: diskVisibility(root, commit),
+    objects: approvalObjects(root, commit),
+  };
+}
+
+type Base = ReturnType<typeof loadBase>;
+
+function rootKinds(side: SlopGuardConfig, head: SlopGuardConfig) {
+  const kinds = new Map<string, "source" | "test" | "source+test">();
+  if (!side.hasTsPolicy && head.hasTsPolicy) return kinds;
+  if (!head.hasExplicitSourceRoots) {
+    for (const dir of side.sourceRoots) kinds.set(dir, "source");
+  }
+  if (!head.hasExplicitTestRoots) {
+    for (const dir of new Set(side.testRoots))
+      kinds.set(dir, kinds.has(dir) ? "source+test" : "test");
+  }
+  return kinds;
+}
+
+function rootRows(base: SlopGuardConfig, config: SlopGuardConfig) {
+  const before = rootKinds(base, config);
+  const after = rootKinds(config, config);
+  const rows = [];
+  for (const dir of new Set([...before.keys(), ...after.keys()])) {
+    const previous = before.get(dir) ?? "-";
+    const current = after.get(dir) ?? "-";
+    if (previous !== current) rows.push({ path: dir + "/", base: previous, head: current });
+  }
+  return rows;
+}
+
+function fullDiff(
+  root: string,
+  { base, commit, visibility, objects }: Base,
+  mode: "check" | "approve",
+) {
+  const files = approvalRootFiles(root, visibility, objects.submodules);
+  const head = loadWorkingConfig(root, {
+    submodules: objects.submodules,
+    inferenceFiles: files,
+    workspaceLogLevel: mode === "check" ? "error" : "warn",
   });
-  const allowed = new Set(head ? changes.map((change) => change.path) : []);
-  const approved = head !== null && allowed.size > 0;
-  const config = approved ? head : base;
+  const config = approvedConfig(root, base, head, files);
+  const { rows } = checkProtectedConfigChanges(root, commit, base, {
+    protectConfigs: true,
+    visibility,
+    objects,
+    head: config,
+  });
+  const changes = [...rows, ...rootRows(base, config)].toSorted((a, b) =>
+    comparePaths(a.path, b.path),
+  );
+  return { config, changes };
+}
+
+export function changesToApprove(root: string, ref: string) {
+  checkLocalRoot(root);
+  return fullDiff(root, loadBase(root, ref), "approve").changes;
+}
+
+function recordFinding(message: string) {
+  return createFinding({
+    rule: "protected-config-modified",
+    path: APPROVAL_FILE,
+    line: 1,
+    blocking: true,
+    message,
+  });
+}
+
+function approvedConfig(
+  root: string,
+  base: SlopGuardConfig,
+  head: SlopGuardConfig,
+  files: readonly string[],
+) {
+  if (head.hasExplicitSourceRoots || base.hasExplicitSourceRoots) return head;
+  const retained = base.sourceRoots.filter((dir) => dirExists(root, dir, files));
+  return { ...head, sourceRoots: [...new Set([...retained, ...head.sourceRoots])].toSorted() };
+}
+
+function verificationDiff(root: string, context: Base) {
+  const { LOG_STREAM, LOG_TOKENS, NODE_DEBUG } = process.env;
+  if (!LOG_STREAM && !LOG_TOKENS && !/\bsemver\b/i.test(NODE_DEBUG ?? ""))
+    return fullDiff(root, context, "check");
+  const { log, dir, error } = console;
+  try {
+    console.log = console.dir = console.error = () => {};
+    return fullDiff(root, context, "check");
+  } finally {
+    Object.assign(console, { log, dir, error });
+  }
+}
+
+function checkApproval(root: string, context: Base, changes: readonly Finding[]) {
+  const denied = (message?: string) => ({
+    approved: null,
+    blocking: message && changes.length ? [...changes, recordFinding(message)] : changes,
+  });
+  let record;
+  try {
+    record = readApproval(root, "ts");
+  } catch {
+    return denied(
+      "The approval record cannot be read. Check the TOML and the [ts] digest and paths.",
+    );
+  }
+  if (!record) return denied();
+  const mismatch =
+    "slop-guard.approval records approval of a different set of changes. It may be left over from an earlier change or predate a later edit. An owner must review the listed paths, run slop-guard-ts approve --base <ref> at a terminal to replace it, and commit slop-guard.approval.";
+  try {
+    const { config, changes: rows } = verificationDiff(root, context);
+    const expected = approvalFor(rows);
+    const required = changes.map((change) => change.path);
+    if (!matchesApproval(record, expected, required)) return denied(mismatch);
+    return { approved: { config, paths: expected.paths }, blocking: [] };
+  } catch {
+    return denied();
+  }
+}
+
+function selectBase(root: string, ref: string, options: CheckOptions) {
+  const context = loadBase(root, ref);
+  const { base, commit, baseSha } = context;
+  const { findings } = checkProtectedConfigChanges(root, commit, base, {
+    protectConfigs: Boolean(options.protectConfigs),
+    visibility: context.visibility,
+    objects: context.objects,
+    head: null,
+  });
+  const { approved, blocking } = checkApproval(root, context, findings);
+  const config = approved?.config ?? base;
+  const visibility = approved ? diskVisibility(root, commit, true) : context.visibility;
   const policy: PolicySelection = {
     config,
     baseSha,
     policySha: approved ? null : commit,
     policySource: approved ? "head" : "base",
-    configChangesAllowed: [...allowed].toSorted(),
+    configChangesAllowed: approved?.paths ?? [],
     basePolicyMissing: !base.hasTsPolicy,
   };
-  const blocking = approved ? [] : [...changes];
-  blocking.push(
-    ...uncoveredChanges(root, baseSha, config, diskExclusions(root, config, visibility)),
+  const uncovered = uncoveredChanges(
+    root,
+    baseSha,
+    config,
+    diskExclusions(root, config, visibility),
   );
-  return { policy, blocking, visibility };
+  return { policy, blocking: [...blocking, ...uncovered], visibility };
 }
 
 function uncoveredChanges(

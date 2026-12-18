@@ -227,7 +227,7 @@ it("rejects init targets below a symlinked parent", () => {
 it("uses the released action pin in generated and reference workflows", () => {
   const root = makeTempRepo({ "src/a.ts": "export {};" });
   applyInit(root, { includeGithub: true });
-  const expected = "daniel-ballance/slop-guard/ts@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43";
+  const expected = "daniel-ballance/slop-guard/ts@4a0660983b4987a537a64f4a4d12160fcb648abf";
   for (const file of [
     path.join(root, ".github/workflows/slop-guard-ts.yml"),
     path.resolve(import.meta.dirname, "../../reference-ts/.github/workflows/ci.yml"),
@@ -240,9 +240,7 @@ it("uses the released action pin in generated and reference workflows", () => {
     expect(workflow).toContain(
       "protect-configs: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}",
     );
-    expect(workflow).toContain(
-      "allow-config-changes: ${{ github.event_name == 'push' && !github.event.created && 'true' || 'false' }}",
-    );
+    expect(workflow).not.toContain("allow-config-changes:");
   }
 });
 

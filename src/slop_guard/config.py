@@ -61,6 +61,7 @@ class ParseContext:
     repo_root: Path | None = None
     tree_files: tuple[str, ...] | None = None
     policy_sha: str | None = None
+    layout_files: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +103,16 @@ class SlopGuardConfig:
     implicit_test_roots: tuple[str, ...] = ()
     inferred_sources: tuple[str, ...] = ()
     implicit_sources: bool = False
+    implicit_tests: bool = False
     plugin_files: frozenset[str] = frozenset()
+
+
+def _loads_toml(raw: str) -> dict[str, object]:
+    try:
+        return tomllib.loads(raw)
+    except RecursionError as exc:
+        msg = "TOML input exceeds maximum nesting depth"
+        raise ValueError(msg) from exc
 
 
 def _as_str_tuple(
@@ -138,7 +148,7 @@ def _waiver_text(value: object) -> str:
 
 
 def _parse_waivers(raw_toml: str) -> tuple[Waiver, ...]:
-    data = tomllib.loads(raw_toml)
+    data = _loads_toml(raw_toml)
     if set(data) - {"waiver"}:
         msg = "Expected only [[waiver]] tables in waivers.toml"
         raise ValueError(msg)
@@ -216,8 +226,8 @@ def _existing_tests(
 def _layout(
     ctx: ParseContext, parsed_pyproject: dict[str, object], exclude_paths: tuple[str, ...]
 ) -> tuple[Layout, tuple[str, ...]]:
-    files = ctx.tree_files
-    if ctx.repo_root is not None:
+    files = ctx.layout_files if ctx.layout_files is not None else ctx.tree_files
+    if ctx.layout_files is None and ctx.repo_root is not None:
         files = disk_files(ctx.repo_root, exclude_paths)
     members = workspace_member_dirs_from_tree(files or (), parsed_pyproject, exclude_paths)
     layout = discover_layout(files, members, exclude_paths)
@@ -249,9 +259,9 @@ def parse_config_text(
 ) -> SlopGuardConfig:
     """Parse `slop-guard.toml` `[python]` or `[tool.slop-guard]` and optional `waivers.toml`."""
     ctx = ParseContext() if context is None else context
-    parsed_pyproject = tomllib.loads(pyproject_text or "")
+    parsed_pyproject = _loads_toml(pyproject_text or "")
     policy_path, section = _extract_policy_section(
-        parsed_pyproject, tomllib.loads(slop_guard_toml_text or "")
+        parsed_pyproject, _loads_toml(slop_guard_toml_text or "")
     )
     _validate_section_keys(section)
     exclude_paths = _as_str_tuple(section.get("exclude_paths"), DEFAULT_EXCLUDE_PATHS)
@@ -262,6 +272,7 @@ def parse_config_text(
         test_roots=test_roots,
         inferred_sources=layout.sources,
         implicit_sources="source_roots" not in section,
+        implicit_tests="test_roots" not in section,
         existing_test_roots=_existing_tests(test_roots, ctx, exclude_paths),
         base_files=ctx.tree_files,
         implicit_test_roots=_conventional_tests(layout) if implicit else (),
@@ -300,38 +311,32 @@ def parse_config_text(
     )
 
 
+def _read_policy_file(root: Path, name: str) -> str | None:
+    path = root / name
+    if path.is_symlink():
+        msg = f"Refusing to read policy through symlink {name!r}"
+        raise ValueError(msg)
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
 def load_config(
-    root: Path, *, base_ref: str | None = None, base_files: tuple[str, ...] | None = None
+    root: Path,
+    *,
+    base_ref: str | None = None,
+    base_files: tuple[str, ...] | None = None,
+    layout_files: tuple[str, ...] | None = None,
 ) -> SlopGuardConfig:
     """Load policy from disk or from an immutable git ref without reading PR-head state."""
+    names = ("slop-guard.toml", "pyproject.toml", "waivers.toml")
     if base_ref is not None:
         policy_sha = rev_parse_commit(root, base_ref)
-        sg_text = git_show_optional_at_commit(root, policy_sha, "slop-guard.toml")
-        pyproject_text = git_show_optional_at_commit(root, policy_sha, "pyproject.toml")
-        waivers_text = git_show_optional_at_commit(root, policy_sha, "waivers.toml")
-        tree_files = list_git_tree_files(root, policy_sha)
-        return parse_config_text(
-            pyproject_text,
-            slop_guard_toml_text=sg_text,
-            waivers_text=waivers_text,
-            context=ParseContext(tree_files=tree_files, policy_sha=policy_sha),
+        sg_text, pyproject_text, waivers_text = (
+            git_show_optional_at_commit(root, policy_sha, name) for name in names
         )
-
-    for name in ("slop-guard.toml", "pyproject.toml", "waivers.toml"):
-        if (root / name).is_symlink():
-            msg = f"Refusing to read policy through symlink {name!r}"
-            raise ValueError(msg)
-    sg_path = root / "slop-guard.toml"
-    sg_text = sg_path.read_text(encoding="utf-8") if sg_path.is_file() else None
-    pyproject_path = root / "pyproject.toml"
-    pyproject_text = (
-        pyproject_path.read_text(encoding="utf-8") if pyproject_path.is_file() else None
-    )
-    waivers_path = root / "waivers.toml"
-    waivers_text = waivers_path.read_text(encoding="utf-8") if waivers_path.is_file() else None
+        ctx = ParseContext(tree_files=list_git_tree_files(root, policy_sha), policy_sha=policy_sha)
+    else:
+        sg_text, pyproject_text, waivers_text = (_read_policy_file(root, name) for name in names)
+        ctx = ParseContext(repo_root=root, tree_files=base_files, layout_files=layout_files)
     return parse_config_text(
-        pyproject_text,
-        slop_guard_toml_text=sg_text,
-        waivers_text=waivers_text,
-        context=ParseContext(repo_root=root, tree_files=base_files),
+        pyproject_text, slop_guard_toml_text=sg_text, waivers_text=waivers_text, context=ctx
     )

@@ -49,9 +49,9 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
   ],
   [
     "protected-config-modified",
-    "PR diff modifies a protected rubric, config, or workflow file without approval.",
+    "Protected changes lack a matching slop-guard.approval record.",
     "Agents must not weaken configs or thresholds in the same PR they are trying to pass.",
-    "Revert the change or obtain owner review of the entire diff. With --base, --allow-config-changes puts the approved head policy in effect for both scans.",
+    "Revert the change or have an owner review the listed paths, run slop-guard-ts approve --base <ref> at a terminal and commit slop-guard.approval. A matching record applies the head policy to both scans.",
     false,
   ],
   [

@@ -14,10 +14,6 @@ inputs:
     description: "Block modifications to protected rubric/config paths relative to base-ref."
     required: false
     default: "false"
-  allow-config-changes:
-    description: "Owner approval of the current diff. Activates head policy for both scans when protected files change."
-    required: false
-    default: "false"
   junit:
     description: "Optional path to JUnit XML report for zero-skip / test-count gating."
     required: false
@@ -74,7 +70,6 @@ runs:
         TARGET_PATH: ${{ inputs.path }}
         BASE_REF: ${{ inputs.base-ref }}
         PROTECT_CONFIGS: ${{ inputs.protect-configs }}
-        ALLOW_CONFIG_CHANGES: ${{ inputs.allow-config-changes }}
         JUNIT_PATH: ${{ inputs.junit }}
         MIN_TESTS: ${{ inputs.min-tests }}
         STRYKER_REPORT: ${{ inputs.stryker-report }}
@@ -89,9 +84,6 @@ runs:
         fi
         if [ "${PROTECT_CONFIGS}" = "true" ]; then
           ARGS+=(--protect-configs)
-        fi
-        if [ "${ALLOW_CONFIG_CHANGES}" = "true" ]; then
-          ARGS+=(--allow-config-changes)
         fi
         if [ -n "${JUNIT_PATH}" ]; then
           ARGS+=(--junit "${JUNIT_PATH}" --min-tests "${MIN_TESTS}")

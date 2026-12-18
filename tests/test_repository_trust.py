@@ -1,11 +1,13 @@
 """Trust checks stay effective across paths, layouts and Git metadata."""
 
+import io
 import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from slop_guard.approval import ApproveStreams, run_approve
 from slop_guard.cli import main
 from slop_guard.config import load_config, parse_config_text
 from slop_guard.git import export_git_tree
@@ -27,6 +29,20 @@ def _write(repo: Path, rel: str, text: str = "") -> Path:
 def _commit(repo: Path):
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "test: snapshot")
+
+
+def _approve(repo: Path, base_ref: str = "HEAD") -> None:
+    rc = run_approve(
+        repo,
+        base_ref,
+        io=ApproveStreams(
+            is_tty=lambda: True,
+            prompt=lambda _: "approve",
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        ),
+    )
+    assert rc == 0
 
 
 @pytest.fixture
@@ -212,13 +228,14 @@ def test_initializer_approves_only_present_configs_and_pins_release(repo):
         "waivers.toml",
     }
     owners = (repo / ".github/CODEOWNERS").read_text()
-    for name in ("_shims/", "scripts/check.py"):
+    for name in ("_shims/", "scripts/check.py", "/slop-guard.approval @maintainers"):
         assert name in owners
     workflow = (repo / ".github/workflows/slop-guard.yml").read_text()
-    assert "daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43" in workflow
+    assert "daniel-ballance/slop-guard@4a0660983b4987a537a64f4a4d12160fcb648abf" in workflow
     assert "policy-ref" not in workflow
-    approval = "${{ github.event_name == 'push' && !github.event.created && 'true' || 'false' }}"
-    assert f'allow-config-changes: "{approval}"' in workflow
+    assert "allow-config-changes" not in workflow
+    assert "!github.event.created && github.event.before" in workflow
+    assert "protect-configs:" in workflow
 
 
 def test_initializer_rejects_old_interpreter(repo):
@@ -263,11 +280,13 @@ def test_ignore_rules_require_approval(repo, capsys):
     _write(repo, ".gitignore", "new/\n")
     for name in ("old", "new"):
         _write(repo, f"{name}/ruff.toml")
-    args = ["check", str(repo), "--base", "HEAD", "--json"]
-    for flags, expected in [([], "new"), (["--allow-config-changes"], "old")]:
-        assert main([*args, *flags]) == 1
-        data = json.loads(capsys.readouterr().out)
-        assert [v["path"] for v in data["violations"]] == [f"{expected}/ruff.toml"]
+    assert main(["check", str(repo), "--base", "HEAD", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert [v["path"] for v in data["violations"]] == ["new/ruff.toml"]
+    _approve(repo)
+    assert main(["check", str(repo), "--base", "HEAD", "--protect-configs", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert [v["path"] for v in data["violations"]] == ["old/ruff.toml"]
 
 
 def test_git_ignored_directories_use_literal_names(repo):
@@ -416,14 +435,15 @@ def test_personal_excludes_never_trusted(repo, monkeypatch, source, base, capsys
 @pytest.mark.parametrize(
     "folder", [".venv", ".pytest_cache", ".ruff_cache", ".mypy_cache", "htmlcov", "nested/custom"]
 )
-@pytest.mark.parametrize("flag", ["--protect-configs", "--allow-config-changes"])
-def test_self_ignoring_tool_cache(repo, folder, flag, capsys):
+def test_self_ignoring_tool_cache(repo, folder, capsys):
     _write(repo, f"{folder}/.gitignore", "# cache\n*\n")
     _write(repo, f"{folder}/ruff.toml")
-    assert main(["check", str(repo), "--base", "HEAD", flag, "--json"]) == 0
+    assert main(["check", str(repo), "--base", "HEAD", "--protect-configs", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["policy_source"] == "base"
     assert data["config_changes_allowed"] == []
+    _approve(repo)
+    assert not (repo / "slop-guard.approval").exists()
 
 
 def test_cache_with_tracked_descendant_is_walked(repo, capsys):
@@ -499,10 +519,11 @@ def test_approved_inference_preserves_and_discloses(repo, capsys):
         "pkg_a/__init__.py",
         "from typing import Any\n# bypass!\ndef f(x: Any) -> Any: return x",
     )
-    assert main(["check", str(repo), "--base", "HEAD", "--allow-config-changes", "--json"]) == 1
+    _approve(repo)
+    assert main(["check", str(repo), "--base", "HEAD", "--protect-configs", "--json"]) == 1
     out = capsys.readouterr()
     data = json.loads(out.out)
-    assert data["config_changes_allowed"] == ["uv.lock"]
+    assert data["config_changes_allowed"] == ["src/", "uv.lock"]
     assert data["inferred_roots_added"] == ["src"]
     assert "src" in out.err
     assert {v["path"] for v in data["violations"]} == {"pkg_a/__init__.py"}

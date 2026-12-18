@@ -11,10 +11,10 @@ Choose a `--python` interpreter at least as new as the syntax used by the reposi
 
 ## Procedure
 
-1. **Inspect before editing** (isolated execution from a pinned 0.2.0 commit):
+1. **Inspect before editing** (isolated execution from a pinned commit):
 
    ```bash
-   SPEC="git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43"
+   SPEC="git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1"
    uvx --python 3.12 --from "$SPEC" slop-guard doctor .
    uvx --python 3.12 --from "$SPEC" slop-guard init . --dry-run --github
    ```
@@ -37,18 +37,26 @@ Choose a `--python` interpreter at least as new as the syntax used by the reposi
    uvx --python 3.12 --from "$SPEC" slop-guard check . --base origin/main --protect-configs
    ```
 
-   * With `--base`, policy, waivers, manifests, and inferred roots are read from the base commit, so adding policy or workflow files blocks with `protected-config-modified` and a first-adoption guidance message.
+   * With `--base`, policy, waivers, manifests, and inferred roots are read from the base commit, so adding a new policy file when the base lacks one blocks with `protected-config-modified` and a first-adoption guidance message, while adding workflow files under `--protect-configs` blocks with `protected-config-modified` and ordinary protected-path guidance.
    * Resolve any other blocking findings not addressed by the generated policy (`no-shadow-tool-config`, `syntax-error`, `shim-retirement-due`, `no-test-collection-tampering`); entries written by `init` (such as `allowed_pytest_hooks` or `allowed_tool_configs`) take effect only once approved in step 4. Run `uvx --python 3.12 --from "$SPEC" slop-guard explain <rule>` for remediation guidance.
 
 4. **Request owner approval for the protected diff:**
 
-   **Never pass `--allow-config-changes` on your own authority.** Show the owner the full list of changed protected paths from step 3 (plus any `allowed_pytest_hooks` and `allowed_tool_configs` entries) and ask the owner to review and run (or explicitly approve running):
+   **Never run `slop-guard approve` yourself and never create or edit `slop-guard.approval`.** Show the owner the full list of blocked protected paths from step 3 (plus any `allowed_pytest_hooks` and `allowed_tool_configs` entries) and ask the owner to review them, run:
 
    ```bash
-   uvx --python 3.12 --from "$SPEC" slop-guard check . --base origin/main --protect-configs --allow-config-changes
+   uvx --python 3.12 --from "$SPEC" slop-guard approve . --base origin/main
    ```
 
-   Approval prints every differing protected path to stderr (and any newly inferred source roots) and evaluates both base and head under the new policy so legacy debt is grandfathered while new violations fail.
+   at an interactive terminal, and commit `slop-guard.approval`.
+
+   `slop-guard.approval` is a visible, content-bound seatbelt that ties owner review to the exact protected changes (it is not a lock against deliberate forgery). Once the owner has written and committed `slop-guard.approval`, re-run the same check from step 3:
+
+   ```bash
+   uvx --python 3.12 --from "$SPEC" slop-guard check . --base origin/main --protect-configs
+   ```
+
+   `check` reads `slop-guard.approval`, prints every approved protected row to stderr (and any newly inferred source roots when both policies infer sources), and evaluates both base and head under the new policy so legacy debt is grandfathered while new violations fail. Any change that alters a protected entry (including mode changes) or changes an inferred root or its kinds (`source`/`test`)—such as adding an unprotected file that creates a new inferred root or adds a kind to an existing root—causes the record to stop matching until the approved content is restored or the owner re-runs `approve` (other blocking checks still apply).
 
 5. **Add JUnit and mutation gates:**
 

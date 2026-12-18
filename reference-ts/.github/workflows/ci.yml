@@ -25,12 +25,11 @@ jobs:
         with:
           node-version: "26"
       - name: Run isolated slop-guard-ts against immutable base policy
-        uses: daniel-ballance/slop-guard/ts@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43
+        uses: daniel-ballance/slop-guard/ts@4a0660983b4987a537a64f4a4d12160fcb648abf
         with:
           path: .
           base-ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || '' }}
           protect-configs: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
-          allow-config-changes: ${{ github.event_name == 'push' && !github.event.created && 'true' || 'false' }}
 
   project-execution:
     name: Build, typecheck, lint, tests, and live proof

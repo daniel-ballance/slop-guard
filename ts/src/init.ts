@@ -2,6 +2,7 @@
  * Idempotent repository initializer (`slop-guard-ts init --dry-run --github --react`).
  */
 
+import { replaceFile } from "./replace-file.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -131,12 +132,11 @@ jobs:
         with:
           node-version: "${nodeVersion}"
       - name: Run isolated slop-guard-ts against immutable base policy
-        uses: daniel-ballance/slop-guard/ts@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43
+        uses: daniel-ballance/slop-guard/ts@4a0660983b4987a537a64f4a4d12160fcb648abf
         with:
           path: .
           base-ref: \${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || '' }}
           protect-configs: \${{ github.event_name == 'pull_request' && 'true' || 'false' }}
-          allow-config-changes: \${{ github.event_name == 'push' && !github.event.created && 'true' || 'false' }}
 `;
 }
 
@@ -150,17 +150,6 @@ function checkDestination(root: string, relative: string): void {
     if (stat && current === path.join(root, relative) && !stat.isFile()) {
       throw new Error(`Expected a regular file at '${current}'.`);
     }
-  }
-}
-
-function replacePolicy(file: string, text: string): void {
-  const tmp = fs.mkdtempSync(path.join(path.dirname(file), ".slop-guard-"));
-  const replacement = path.join(tmp, "policy");
-  try {
-    fs.writeFileSync(replacement, text, { flag: "wx", mode: fs.lstatSync(file).mode });
-    fs.renameSync(replacement, file);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
@@ -186,7 +175,7 @@ function planConfigAction(
   }
   if (!dryRun) {
     const separator = existing.endsWith("\n\n") ? "" : existing.endsWith("\n") ? "\n" : "\n\n";
-    replacePolicy(
+    replaceFile(
       configPath,
       `${existing}${separator}${renderSlopGuardToml(root, members, reactEnabled)}`,
     );

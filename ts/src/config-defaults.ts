@@ -20,6 +20,8 @@ export interface LayerRule {
 export type AuthoritativeLockfile = "pnpm-lock.yaml" | "package-lock.json";
 
 export interface SlopGuardConfig {
+  readonly hasExplicitSourceRoots: boolean;
+  readonly hasExplicitTestRoots: boolean;
   readonly sourceRoots: readonly string[];
   readonly testRoots: readonly string[];
   readonly domainPaths: readonly string[];
@@ -40,6 +42,7 @@ export interface SlopGuardConfig {
   readonly layerRules: readonly LayerRule[];
   readonly allowedMagicComments: readonly string[];
   readonly protectedPaths: readonly string[];
+  readonly protectRepoApproval?: boolean;
   readonly disabledRules: readonly string[];
   readonly authoritativeLockfile: AuthoritativeLockfile | null;
   readonly react: boolean;

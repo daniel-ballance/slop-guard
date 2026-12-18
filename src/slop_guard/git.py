@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import IO
 
 _BATCH_FIELDS = 3
+_DIFF_FLAGS: tuple[str, ...] = ("--no-relative", "--ignore-submodules=none", "-O/dev/null")
 HARDENED_GIT_FLAGS: tuple[str, ...] = (
     "-c",
     "core.fsmonitor=false",
@@ -50,9 +51,10 @@ def _run_git_text(root: Path, args: list[str]) -> subprocess.CompletedProcess[st
     )
 
 
-def _run_git_bytes(
+def run_git_bytes(
     root: Path, args: list[str], data: bytes | None = None
 ) -> subprocess.CompletedProcess[bytes]:
+    """Run git with hardened flags and return raw byte output."""
     return subprocess.run(
         ["git", *HARDENED_GIT_FLAGS, *args],
         cwd=root,
@@ -100,8 +102,8 @@ def resolve_merge_base(root: Path, base_ref: str) -> str:
 
 
 def _resolve_git_prefix(root: Path) -> str:
-    proc = _run_git_text(root, ["rev-parse", "--show-prefix"])
-    return proc.stdout.rstrip("\n") if proc.returncode == 0 else ""
+    proc = run_git_bytes(root, ["rev-parse", "--show-prefix"])
+    return os.fsdecode(proc.stdout.rstrip(b"\n")) if proc.returncode == 0 else ""
 
 
 def _strip_git_prefix(git_path: str, prefix: str) -> str | None:
@@ -121,7 +123,7 @@ def git_show_optional_at_commit(root: Path, commit_sha: str, rel_path: str) -> s
     if not mode.stdout.startswith("100"):
         msg = f"Policy {rel_path!r} at {commit_sha} must be a regular file"
         raise GitTrustError(msg)
-    proc = _run_git_bytes(root, ["cat-file", "blob", spec])
+    proc = run_git_bytes(root, ["cat-file", "blob", spec])
     if proc.returncode != 0:
         error = proc.stderr.decode(errors="replace").strip()
         msg = f"Failed to read {rel_path!r} at {commit_sha}: {error}"
@@ -131,17 +133,18 @@ def git_show_optional_at_commit(root: Path, commit_sha: str, rel_path: str) -> s
 
 def list_git_tree_files(root: Path, commit_sha: str) -> tuple[str, ...]:
     """List tracked files in commit_sha relative to root using NUL delimiters."""
-    proc = _run_git_text(root, ["ls-tree", "-r", "--name-only", "-z", commit_sha, "--", "."])
+    proc = run_git_bytes(root, ["ls-tree", "-r", "--name-only", "-z", commit_sha, "--", "."])
     if proc.returncode != 0:
-        msg = f"Failed to list git tree files at {commit_sha}: {proc.stderr.strip()}"
+        error = proc.stderr.decode(errors="replace").strip()
+        msg = f"Failed to list git tree files at {commit_sha}: {error}"
         raise GitTrustError(msg)
-    return tuple(item for item in proc.stdout.split("\0") if item)
+    return tuple(os.fsdecode(item) for item in proc.stdout.split(b"\0") if item)
 
 
 def index_files(root: Path, *, ignored: bool = False) -> set[str]:
     """Limit even worktree-only matches to repository .gitignore files."""
     flags = ["--ignored", "--exclude-per-directory=.gitignore"] if ignored else []
-    proc = _run_git_bytes(root, ["ls-files", "--cached", "-z", *flags])
+    proc = run_git_bytes(root, ["ls-files", "--cached", "-z", *flags])
     if proc.returncode:
         raise GitTrustError(proc.stderr.decode(errors="replace"))
     return {os.fsdecode(p) for p in proc.stdout.split(b"\0") if p}
@@ -162,11 +165,12 @@ def _record_rename(
 def git_diff_renames(root: Path, base_sha: str) -> dict[str, str]:
     """Map renamed base paths to head paths relative to root using NUL-delimited git diff -M."""
     prefix = _resolve_git_prefix(root)
-    proc = _run_git_text(root, ["diff", "--name-status", "-M", "-z", base_sha])
+    proc = run_git_bytes(root, ["diff", *_DIFF_FLAGS, "--name-status", "-M", "-z", base_sha])
     if proc.returncode != 0:
-        msg = f"Failed to compute git rename map from {base_sha}: {proc.stderr.strip()}"
+        error = proc.stderr.decode(errors="replace").strip()
+        msg = f"Failed to compute git rename map from {base_sha}: {error}"
         raise GitTrustError(msg)
-    tokens = proc.stdout.split("\0")
+    tokens = [os.fsdecode(tok) for tok in proc.stdout.split(b"\0")]
     renames: dict[str, str] = {}
     idx = 0
     while idx < len(tokens):
@@ -186,11 +190,13 @@ def git_diff_renames(root: Path, base_sha: str) -> dict[str, str]:
 def git_diff_changed_paths(root: Path, base_sha: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return (scoped, repo_wide) tracked changes using --no-renames."""
     prefix = _resolve_git_prefix(root)
-    proc = _run_git_text(root, ["diff", "--no-renames", "--name-only", "-z", base_sha])
+    args = ["diff", *_DIFF_FLAGS, "--no-renames", "--name-only", "-z", base_sha]
+    proc = run_git_bytes(root, args)
     if proc.returncode != 0:
-        msg = f"Failed to list changed paths from {base_sha}: {proc.stderr.strip()}"
+        error = proc.stderr.decode(errors="replace").strip()
+        msg = f"Failed to list changed paths from {base_sha}: {error}"
         raise GitTrustError(msg)
-    repo_wide = {p for p in proc.stdout.split("\0") if p}
+    repo_wide = {os.fsdecode(p) for p in proc.stdout.split(b"\0") if p}
     scoped = {p for path in repo_wide if (p := _strip_git_prefix(path, prefix)) is not None}
     return tuple(sorted(scoped)), tuple(sorted(repo_wide))
 
@@ -199,22 +205,22 @@ def untracked_protected_paths(root: Path, paths: set[str]) -> set[str]:
     """Include explicitly protected paths even inside ignored untracked directories."""
     if not paths:
         return set()
-    proc = _run_git_text(
+    proc = run_git_bytes(
         root, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", *sorted(paths)]
     )
     if proc.returncode:
-        raise GitTrustError(proc.stderr.strip())
-    return {p for p in proc.stdout.split("\0") if p}
+        raise GitTrustError(proc.stderr.decode(errors="replace").strip())
+    return {os.fsdecode(p) for p in proc.stdout.split(b"\0") if p}
 
 
 def git_top_level(root: Path) -> Path | None:
     """Return the physical repository root for a working directory."""
-    top = _run_git_text(root, ["rev-parse", "--show-toplevel"])
-    return Path(top.stdout.rstrip("\n")).resolve() if top.returncode == 0 else None
+    top = run_git_bytes(root, ["rev-parse", "--show-toplevel"])
+    return Path(os.fsdecode(top.stdout.rstrip(b"\n"))).resolve() if top.returncode == 0 else None
 
 
 def _regular_blobs(root: Path, commit: str) -> list[tuple[bytes, Path]]:
-    tree = _run_git_bytes(root, ["ls-tree", "-rz", commit, "--", "."])
+    tree = run_git_bytes(root, ["ls-tree", "-rz", commit, "--", "."])
     if tree.returncode:
         raise GitTrustError(tree.stderr.decode(errors="replace"))
     blobs = []
@@ -239,7 +245,7 @@ def export_git_tree(root: Path, commit_sha: str, dest: Path, *, ignores_only: bo
     if ignores_only:
         blobs = [(key, path) for key, path in blobs if path.name == ".gitignore"]
     request = b"".join(key + b"\n" for key, _ in blobs)
-    proc = _run_git_bytes(root, ["cat-file", "--batch"], request)
+    proc = run_git_bytes(root, ["cat-file", "--batch"], request)
     if proc.returncode:
         raise GitTrustError(proc.stderr.decode(errors="replace"))
     stream = io.BytesIO(proc.stdout)
@@ -287,7 +293,9 @@ def _match_ignore(writer: IO[bytes], reader: IO[bytes], path: str) -> str:
 
 
 @contextmanager
-def ignore_matches(top: Path, policy_sha: str | None) -> Generator[Callable[[str], bool]]:
+def ignore_matches(
+    top: Path, policy_sha: str | None, *, quiet: bool = False
+) -> Generator[Callable[[str], bool]]:
     """Use one check-ignore process for all directories and index entries."""
     with tempfile.TemporaryDirectory(prefix="slop-guard-ignores-") as tmp:
         worktree = top if policy_sha is None else Path(tmp)
@@ -310,6 +318,7 @@ def ignore_matches(top: Path, policy_sha: str | None) -> Generator[Callable[[str
             env={**_git_env(), "GIT_FLUSH": "1"},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL if quiet else None,
         ) as proc:
             writer, reader = proc.stdin, proc.stdout
             if writer is None or reader is None:

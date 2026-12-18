@@ -2,7 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { DEPENDENCY_SEGMENTS } from "./config-defaults.ts";
 import { isUnderAny, type SlopGuardConfig } from "./config.ts";
-import { getGitPrefix, GitTrustError, isGitRepo, listGitTreeFiles, runGit } from "./git.ts";
+import {
+  getGitPrefix,
+  gitDiffNames,
+  GitTrustError,
+  isGitRepo,
+  listGitTreeFiles,
+  runGit,
+} from "./git.ts";
 
 const caches = new Set(["node_modules", "venv", ".venv", ".hg", ".stryker-tmp", "coverage"]);
 
@@ -88,9 +95,7 @@ export function diskVisibility(root: string, base: string | null, approved = fal
   const baseFiles = new Set(base ? listGitTreeFiles(repo, base) : []);
   const files = new Set([...baseFiles, ...names(repo, ["ls-files", "--cached", "-z"])]);
   const tracked = directories(files);
-  const changed = new Set(
-    base ? names(repo, ["diff", "--no-renames", "--name-only", "-z", base]) : [],
-  );
+  const changed = new Set(base ? gitDiffNames(repo, base) : []);
   const ignoreFiles = [...tracked]
     .filter((dir) => !prefix || dir.startsWith(prefix + "/"))
     .map((dir) => dir + "/.gitignore")
@@ -130,4 +135,26 @@ export function diskExclusions(
       ? visibility.scoped(rel)
       : parts.some((segment) => DEPENDENCY_SEGMENTS.has(segment));
   };
+}
+
+export function approvalRootFiles(
+  root: string,
+  visibility: Visibility | null,
+  submodules: ReadonlySet<string>,
+) {
+  const candidates = new Set(
+    names(root, ["ls-files", "--cached", "--others", "--exclude-per-directory=.gitignore", "-z"]),
+  );
+  const parents = directories(candidates);
+  const pending = [""];
+  const files = [...submodules];
+  for (const dir of pending) {
+    for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+      const file = path.posix.join(dir, entry.name);
+      if (submodules.has(file) || visibility?.scoped(file)) continue;
+      if (entry.isDirectory() && parents.has(file)) pending.push(file);
+      if ((entry.isFile() || entry.isSymbolicLink()) && candidates.has(file)) files.push(file);
+    }
+  }
+  return files;
 }

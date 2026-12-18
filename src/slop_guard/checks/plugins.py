@@ -46,7 +46,7 @@ def configured_plugins(root: Path) -> Iterator[str]:
             continue
         try:
             args = iter(_options(path))
-        except (ValueError, TypeError, AttributeError, configparser.Error):
+        except (ValueError, TypeError, AttributeError, RecursionError, configparser.Error):
             continue
         for arg in args:
             if arg.startswith("-p"):

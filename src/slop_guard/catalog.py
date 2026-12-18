@@ -77,7 +77,10 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         rule="protected-config-modified",
         summary="Protected rubric, lockfile, or workflow path was modified.",
         why="Prevent agents from weakening guardrails, workflows, or tool configs in PRs.",
-        fix="Revert edits or use --allow-config-changes after owner review of head policy.",
+        fix=(
+            "Revert edits, or have an owner review the listed paths, run "
+            "`slop-guard approve --base <ref>` at a terminal, and commit `slop-guard.approval`."
+        ),
         grandfatherable=False,
     ),
     "engine-version-mismatch": RuleDoc(

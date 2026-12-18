@@ -1,3 +1,4 @@
+import { APPROVAL_FILE } from "../approval-record.ts";
 import path from "node:path";
 import { isRecord } from "../syntax.ts";
 
@@ -47,6 +48,7 @@ export function protectExtends(
         ? [parent]
         : [parent, parent + ".json", parent + "/tsconfig.json"];
       for (const candidate of candidates) {
+        if (candidate === APPROVAL_FILE) continue;
         protectedPaths.add(candidate);
         queue.push(candidate);
       }

@@ -5,7 +5,7 @@ description: Progressively adopt slop-guard-ts in a greenfield or brownfield Typ
 
 # Adopting `slop-guard-ts`
 
-Follow this staged workflow so the first PR stays green with zero legacy code rewrites. Never add `slop-guard-ts` to the target repository's `package.json` or lockfile; build it from a separate pinned checkout of `daniel-ballance/slop-guard` at `7c7963d6b0a7476f79369c5b6d3826ffcd48ec43`:
+Follow this staged workflow so the first PR stays green with zero legacy code rewrites. Never add `slop-guard-ts` to the target repository's `package.json` or lockfile; build it from a separate pinned checkout of `daniel-ballance/slop-guard` at `8772c6d4ec6c654a7471944244cf9d927808fcd1`:
 
 ```bash
 (cd "$SLOP_GUARD_DIR/ts" && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
@@ -39,13 +39,13 @@ With `--base`, policy, waivers, manifests, workspace membership, and inferred ro
 
 ## 4. Request Owner Approval for the Protected Diff
 
-**Never pass `--allow-config-changes` on your own authority.** Show the owner the full list of changed protected paths from step 3 (plus any generated `source_roots`, `extra_allowed_tool_configs`, and `extra_protected_paths`) and ask the owner to review and run (or explicitly approve running):
+**Agents never run `approve` and never create or edit `slop-guard.approval`.** Show the owner every blocked path from step 3 and any generated `source_roots`, `extra_allowed_tool_configs` and `extra_protected_paths`. Ask the owner to review the listed changes, run the following command at a terminal and commit `slop-guard.approval` with the changes.
 
 ```bash
-node "$SLOP_GUARD_TS" check . --base origin/main --protect-configs --allow-config-changes
+node "$SLOP_GUARD_TS" approve . --base origin/main
 ```
 
-Approval prints every differing protected path to stderr and applies the head `slop-guard.toml` to both base and head scans so existing debt is grandfathered while new violations fail.
+Repeat the check from step 3. A matching record discloses every approved path on stderr and applies the head policy to both scans so existing debt can be grandfathered while new violations fail. If the protected diff has changed since review, show the owner the new list and ask them to repeat approval.
 
 ## 5. Wire JUnit, Stryker Mutation, and Two-Job CI Gates
 
@@ -57,6 +57,6 @@ node "$SLOP_GUARD_TS" check . --base origin/main --protect-configs \
   --stryker-report "$REPORTS/mutation.json" --stryker-min-score 0.80
 ```
 
-* **Job 1 (Trusted Static):** Run `daniel-ballance/slop-guard/ts@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43` with `pnpm/action-setup`, `base-ref` set to the PR base SHA, and `protect-configs: "true"`. Never load `uses: ./ts` from a PR checkout.
+* **Job 1 (Trusted Static):** Run `daniel-ballance/slop-guard/ts@4a0660983b4987a537a64f4a4d12160fcb648abf` with `pnpm/action-setup`, `base-ref` set to the PR base SHA, and `protect-configs: "true"`. Never load `uses: ./ts` from a PR checkout.
 * **Job 2 (Project Execution):** Run `pnpm install --frozen-lockfile`, `tsc`, `oxlint --type-aware --deny-warnings`, `oxfmt --check`, `knip`, and tests emitting JUnit XML; layer in `domain_paths`, `layer_rules`, live verification, and Tier 3 Stryker mutation testing in follow-up PRs.
-* Protect `slop-guard.toml`, `waivers.toml`, manifests, lockfiles, configs, `scripts/check.*`, `src/_shims/**`, and `.github/**` via `.github/CODEOWNERS`.
+* Protect `slop-guard.approval`, `slop-guard.toml`, `waivers.toml`, manifests, lockfiles, configs, `scripts/check.*`, `src/_shims/**`, and `.github/**` via `.github/CODEOWNERS`.
