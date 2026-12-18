@@ -48,7 +48,7 @@ function matchesEntry(tree: PolicyTree, key: string, value: string, rel: string)
 /**
  * Read files below the physical root without following links in any descendant component.
  */
-export function diskReader(root: string) {
+export function diskReader(root: string, submodules?: ReadonlySet<string>) {
   const base = fs.realpathSync(root);
   return (file: string) => {
     const full = path.resolve(base, file);
@@ -59,7 +59,8 @@ export function diskReader(root: string) {
       const stat = fs.lstatSync(current, { throwIfNoEntry: false });
       if (!stat || stat.isSymbolicLink()) return null;
       if (current === full) return stat.isFile() ? fs.readFileSync(full, "utf8") : null;
-      if (!stat.isDirectory()) return null;
+      if (!stat.isDirectory() || submodules?.has(normalizeRelPath(path.relative(base, current))))
+        return null;
     }
     return null;
   };

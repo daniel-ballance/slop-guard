@@ -9,7 +9,7 @@ import { capture, recordApproval, repo } from "./policy-repo.ts";
 
 const options = { baseRef: "HEAD", protectConfigs: true };
 const policy = "slop-guard.toml";
-const digest = "sha256:eec7adecaac2643cf47f50f69d31a89a645ab7b45fdf00c979bef57583e61602";
+const digest = "sha256:f7caa699a16ea44ea34bb7006c89248db3e0ac266a06c495b1bcd1a17cbe43b7";
 const header =
   "# Written by `slop-guard approve`. An owner records approval here; do not edit by hand.";
 const python = `[python]

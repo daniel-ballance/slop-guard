@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import semver from "semver";
 import { isUnderAny, type SlopGuardConfig } from "../config.ts";
 import { gitDiffRenames, gitShowOptionalAtCommit } from "../git.ts";
@@ -48,17 +46,6 @@ function weakened(before: Trigger, after: Trigger | null): boolean {
   return cmp > 0 || (cmp === 0 && before.inclusive && !after.inclusive);
 }
 
-function readHead(root: string, file: string): ParsedSource | null {
-  let current = root;
-  for (const part of file.split("/")) {
-    current = path.join(current, part);
-    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (!stat || stat.isSymbolicLink()) return null;
-  }
-  if (!fs.statSync(current).isFile()) return null;
-  return parseSource(file, fs.readFileSync(current, "utf8"));
-}
-
 /**
  * A deletion can hide a move even when both the tag and body have changed.
  */
@@ -67,8 +54,9 @@ export function weakenedShimPaths(
   baseSha: string,
   config: SlopGuardConfig,
   changed: readonly string[],
-  files: ReadonlySet<string>,
+  inputs: { files: ReadonlySet<string>; read: (file: string) => string | null },
 ): ReadonlySet<string> {
+  const { files, read } = inputs;
   const paths = new Set<string>();
   if (!config.shimPaths.length) return paths;
   const renames = gitDiffRenames(root, baseSha);
@@ -79,19 +67,19 @@ export function weakenedShimPaths(
     const text = gitShowOptionalAtCommit(root, baseSha, old);
     return text && trigger(parseSource(old, text));
   }
-  const deleted = changed.some((file) => shim(file) && files.has(file) && !readHead(root, file));
+  const deleted = changed.some((file) => shim(file) && files.has(file) && read(file) === null);
 
   for (const file of changed) {
     const old = renames.get(file) ?? file;
     if (!shim(old) && !shim(file)) continue;
-    const head = readHead(root, file);
-    if (!head) continue;
+    const text = read(file);
+    if (text === null) continue;
     if (deleted && shim(file)) {
       paths.add(file);
       continue;
     }
     const before = prior(old);
-    if (before && weakened(before, trigger(head))) paths.add(file);
+    if (before && weakened(before, trigger(parseSource(file, text)))) paths.add(file);
   }
 
   return paths;

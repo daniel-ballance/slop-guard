@@ -9,16 +9,16 @@ import { capture, recordApproval, repo } from "./policy-repo.ts";
 
 it("matches the shared manifest digest for additions, modifications and deletions", () => {
   const record = approvalFor([
-    { path: "z.lock", base: "257cc5642cb1a054f08cc83f2d943e56fd3ebe99", head: "-" },
-    { path: "a.toml", base: "-", head: "3b18e512dba79e4c8300dd08aeb37f8e728b8dad" },
+    { path: "z.lock", base: "120000:257cc5642cb1a054f08cc83f2d943e56fd3ebe99", head: "-" },
+    { path: "a.toml", base: "-", head: "100644:3b18e512dba79e4c8300dd08aeb37f8e728b8dad" },
     {
       path: "dir/b.json",
-      base: "95d09f2b10159347eece71399a7e2e907ea3df4f",
-      head: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      base: "100644:95d09f2b10159347eece71399a7e2e907ea3df4f",
+      head: "100755:e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
     },
   ]);
   expect(record).toEqual({
-    digest: "sha256:eec7adecaac2643cf47f50f69d31a89a645ab7b45fdf00c979bef57583e61602",
+    digest: "sha256:f7caa699a16ea44ea34bb7006c89248db3e0ac266a06c495b1bcd1a17cbe43b7",
     paths: ["a.toml", "dir/b.json", "z.lock"],
   });
   expect(matchesApproval(record, { ...record, paths: ["b", "dir/b.json", "z.lock"] })).toBe(false);
@@ -46,14 +46,20 @@ it("hashes working bytes, deleted blobs and link text relative to the checked di
   expect(rows).toEqual([
     {
       path: "a.ts",
-      base: git(root, "rev-parse", "HEAD:src/a.ts"),
-      head: git(root, "hash-object", "--", "src/a.ts"),
+      base: "100644:" + git(root, "rev-parse", "HEAD:src/a.ts"),
+      head: "100644:" + git(root, "hash-object", "--", "src/a.ts"),
     },
-    { path: "link", base: "-", head: git(root, "hash-object", "--", "src/link-text") },
-    { path: "../slop-guard.toml", base: git(root, "rev-parse", "HEAD:slop-guard.toml"), head: "-" },
+    { path: "link", base: "-", head: "120000:" + git(root, "hash-object", "--", "src/link-text") },
+    {
+      path: "../slop-guard.toml",
+      base: "100644:" + git(root, "rev-parse", "HEAD:slop-guard.toml"),
+      head: "-",
+    },
   ]);
   fs.chmodSync(path.join(src, "a.ts"), 0o755);
-  expect(approvalObjects(src, "HEAD").rows(["a.ts"])).toEqual(rows.slice(0, 1));
+  expect(approvalObjects(src, "HEAD").rows(["a.ts"])).toEqual([
+    { ...rows[0], head: "100755:" + git(root, "hash-object", "--", "src/a.ts") },
+  ]);
 });
 
 const options = { baseRef: "HEAD", protectConfigs: true };
@@ -99,7 +105,7 @@ it("binds submodule additions, updates and deletions to the commit in the index"
   const first = git(root, "rev-parse", "HEAD");
   revision(first);
   expect(approvalObjects(root, "HEAD").rows([file])).toEqual([
-    { path: file, base: "-", head: first },
+    { path: file, base: "-", head: "160000:" + first },
   ]);
   const second = commitIndex(root);
   fs.mkdirSync(path.join(root, file), { recursive: true });
@@ -111,7 +117,7 @@ it("binds submodule additions, updates and deletions to the commit in the index"
   });
   revision(second);
   expect(approvalObjects(root, "HEAD").rows([file])).toEqual([
-    { path: file, base: first, head: second },
+    { path: file, base: "160000:" + first, head: "160000:" + second },
   ]);
   recordApproval(root);
   expect(evaluateCheck(root, undefined, options)).toMatchObject({
@@ -126,7 +132,7 @@ it("binds submodule additions, updates and deletions to the commit in the index"
   fs.rmSync(path.join(root, file), { recursive: true });
   git(root, "update-index", "--force-remove", file);
   expect(approvalObjects(root, second).rows([file])).toEqual([
-    { path: file, base: first, head: "-" },
+    { path: file, base: "160000:" + first, head: "-" },
   ]);
 });
 
@@ -141,7 +147,7 @@ it("hashes raw link bytes without normalizing or following linked directories", 
   fs.symlinkSync(target, link);
   fs.writeFileSync(path.join(root, "target"), target);
   expect(approvalObjects(root, "HEAD").rows([file, "gates/link/nested/child"])).toEqual([
-    { path: file, base: "-", head: git(root, "hash-object", "--", "target") },
+    { path: file, base: "-", head: "120000:" + git(root, "hash-object", "--", "target") },
     { path: "gates/link/nested/child", base: "-", head: "-" },
   ]);
   recordApproval(root);
@@ -154,7 +160,7 @@ it("hashes raw link bytes without normalizing or following linked directories", 
   fs.symlinkSync(bytes, link);
   fs.writeFileSync(path.join(root, "target"), bytes);
   expect(approvalObjects(root, "HEAD").rows([file])[0]?.head).toBe(
-    git(root, "hash-object", "--", "target"),
+    "120000:" + git(root, "hash-object", "--", "target"),
   );
 });
 
@@ -186,7 +192,7 @@ it("keeps repository and member names distinct through a linked checked root", (
   expect(evaluateCheck(member, undefined, options).policySource).toBe("base");
 });
 
-it("omits mode-only changes and unchanged symbolic links from both diffs", () => {
+it("binds mode-only changes but omits unchanged symbolic links from both diffs", () => {
   const root = repo('[ts]\nextra_protected_paths=["gates/"]');
   const tool = path.join(root, "gates/check");
   fs.mkdirSync(path.dirname(tool));
@@ -194,8 +200,193 @@ it("omits mode-only changes and unchanged symbolic links from both diffs", () =>
   fs.symlinkSync("./check", path.join(root, "gates/link"));
   git(root, "add", ".");
   commitIndex(root);
-  fs.chmodSync(tool, 0o755);
+  fs.chmodSync(tool, 0o655);
   expect(evaluateCheck(root, undefined, options)).toMatchObject({ ok: true, policySource: "base" });
+  const run = capture();
+  expect(run(["approve", root, "--base", "HEAD"])).toMatchObject({
+    code: 0,
+    stdout: "No protected changes to approve.",
+  });
+  git(root, "update-index", "--assume-unchanged", "gates/check");
+  fs.chmodSync(tool, 0o755);
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([
+    "gates/check",
+  ]);
+  recordApproval(root);
+  expect(console.log).toHaveBeenCalledWith("modified  gates/check");
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    configChangesAllowed: ["gates/check"],
+  });
+  fs.chmodSync(tool, 0o644);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({ ok: true, policySource: "base" });
+  fs.writeFileSync(tool, "update\n");
+  recordApproval(root);
+  fs.chmodSync(tool, 0o755);
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([
+    "gates/check",
+    "slop-guard.approval",
+  ]);
+});
+
+it("uses index modes for regular files with core.fileMode disabled", () => {
+  const root = repo("[ts]");
+  git(root, "config", "core.fileMode", "false");
+  const file = "slop-guard.toml";
+  fs.chmodSync(path.join(root, file), 0o755);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({ ok: true, policySource: "base" });
+  expect(approvalObjects(root, "HEAD").rows([file])[0]?.head).toMatch(/^100644:/);
+  git(root, "update-index", "--chmod=+x", file);
+  fs.chmodSync(path.join(root, file), 0o644);
+  expect(approvalObjects(root, "HEAD").rows([file])[0]?.head).toMatch(/^100755:/);
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([file]);
+  fs.writeFileSync(path.join(root, ".editorconfig"), "", { mode: 0o755 });
+  expect(approvalObjects(root, "HEAD").rows([".editorconfig"])[0]?.head).toMatch(/^100644:/);
+});
+
+it.each(["true", "false"])("binds a same-blob file to link swap with core.fileMode=%s", (mode) => {
+  const root = repo('[ts]\nextra_protected_paths=["gates/"]');
+  const file = "gates/check.sh";
+  const tool = path.join(root, file);
+  fs.mkdirSync(path.dirname(tool));
+  fs.writeFileSync(tool, "./other.sh");
+  fs.writeFileSync(path.join(root, "gates/other.sh"), "echo 1");
+  git(root, "add", ".");
+  commitIndex(root);
+  git(root, "config", "core.fileMode", mode);
+  fs.unlinkSync(tool);
+  fs.symlinkSync("./other.sh", tool);
+  const id = git(root, "rev-parse", "HEAD:" + file);
+  expect(approvalObjects(root, "HEAD").rows([file])).toEqual([
+    { path: file, base: "100644:" + id, head: "120000:" + id },
+  ]);
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([file]);
+  recordApproval(root);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({ ok: true, policySource: "head" });
+  git(root, "add", file);
+  commitIndex(root);
+  fs.unlinkSync(tool);
+  fs.writeFileSync(tool, "./other.sh");
+  expect(approvalObjects(root, "HEAD").rows([file])).toEqual([
+    { path: file, base: "120000:" + id, head: "100644:" + id },
+  ]);
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([
+    file,
+    "slop-guard.approval",
+  ]);
+});
+
+it("binds a directory replaced by a submodule independently of its checkout", () => {
+  const root = repo('[ts]\nextra_protected_paths=["gates/"]');
+  const dir = "gates/sub";
+  const file = dir + "/a.sh";
+  fs.mkdirSync(path.join(root, dir), { recursive: true });
+  fs.writeFileSync(path.join(root, file), "echo v1\n");
+  git(root, "add", ".");
+  const id = commitIndex(root);
+  git(root, "rm", "-rfq", dir);
+  git(root, "update-index", "--add", "--cacheinfo", "160000," + id + "," + dir);
+  fs.mkdirSync(path.join(root, dir), { recursive: true });
+  const rows = [
+    { path: dir, base: "-", head: "160000:" + id },
+    { path: file, base: "100644:" + git(root, "rev-parse", "HEAD:" + file), head: "-" },
+  ];
+  recordApproval(root);
+  for (const text of [null, "echo v1\n", "echo v2\n"]) {
+    if (text) fs.writeFileSync(path.join(root, file), text);
+    expect(approvalObjects(root, "HEAD").rows([dir, file])).toEqual(rows);
+    expect(evaluateCheck(root, undefined, options)).toMatchObject({
+      ok: true,
+      policySource: "head",
+      configChangesAllowed: [dir, file],
+    });
+    recordApproval(root);
+    expect(readApproval(root, "ts")).toEqual(approvalFor(rows));
+  }
+});
+
+it.each(["removed", "staged", "gitlink", "symlink"])(
+  "uses working bytes when a file replaces a submodule (%s)",
+  (state) => {
+    const root = repo('[ts]\nextra_protected_paths=["gates/"]');
+    const file = "gates/mod";
+    const target = path.join(root, file);
+    const id = git(root, "rev-parse", "HEAD");
+    git(root, "update-index", "--add", "--cacheinfo", "160000," + id + "," + file);
+    commitIndex(root);
+    if (state !== "gitlink") git(root, "update-index", "--force-remove", file);
+    fs.mkdirSync(path.dirname(target));
+    const replace = (bytes: string) => {
+      fs.rmSync(target, { force: true });
+      if (state === "symlink") fs.symlinkSync(bytes, target);
+      else fs.writeFileSync(target, bytes);
+    };
+    replace("first");
+    if (state === "staged") git(root, "add", file);
+    recordApproval(root);
+    expect(evaluateCheck(root, undefined, options)).toMatchObject({
+      ok: true,
+      policySource: "head",
+      configChangesAllowed: [file],
+    });
+    replace("second");
+    expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([
+      file,
+      "slop-guard.approval",
+    ]);
+  },
+);
+
+it("only reports unresolved index entries needed by the selected diff", () => {
+  const root = repo('[ts]\nextra_protected_paths=["gates/"]');
+  const id = git(root, "rev-parse", "HEAD");
+  const conflict = (file: string) =>
+    execFileSync("git", ["update-index", "--index-info"], {
+      cwd: root,
+      input: "160000 " + id + " 2\t" + file + "\n",
+    });
+  conflict("vendor/mod");
+  const run = capture();
+  const args = ["check", root, "--base", "HEAD"];
+  expect(run(args).code).toBe(0);
+  expect(run([...args, "--protect-configs"]).code).toBe(0);
+  conflict("gates/mod");
+  expect(run(args).code).toBe(0);
+  for (const command of [["check", "--protect-configs"], ["approve"]]) {
+    expect(run([...command, root, "--base", "HEAD"])).toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining("gates/mod"),
+    });
+  }
+});
+
+it("never follows compiler inheritance inside an indexed submodule", () => {
+  const root = repo("[ts]");
+  const id = git(root, "rev-parse", "HEAD");
+  git(root, "update-index", "--add", "--cacheinfo", "160000," + id + ",vendor/mod");
+  fs.mkdirSync(path.join(root, "vendor/mod"), { recursive: true });
+  fs.writeFileSync(path.join(root, "tsconfig.json"), '{"extends":"./vendor/mod/config.json"}');
+  fs.writeFileSync(path.join(root, "vendor/mod/config.json"), "{ broken");
+  recordApproval(root);
+  expect(readApproval(root, "ts")?.paths).toEqual(["tsconfig.json", "vendor/mod"]);
+});
+
+it("does not treat a file inside a submodule as a surviving shim", () => {
+  const root = repo('[ts]\nshim_paths=["src/shims"]');
+  const dir = "src/shims";
+  const file = dir + "/a.ts";
+  fs.mkdirSync(path.join(root, dir));
+  fs.writeFileSync(
+    path.join(root, file),
+    "/** SHIM(dep): old\n * Remove when: review-by: 2027-01-01\n */\nexport {};",
+  );
+  git(root, "add", ".");
+  const id = commitIndex(root);
+  git(root, "rm", "-rfq", dir);
+  git(root, "update-index", "--add", "--cacheinfo", "160000," + id + "," + dir);
+  fs.mkdirSync(path.join(root, dir));
+  fs.writeFileSync(path.join(root, file), "export {};");
   expect(capture()(["approve", root, "--base", "HEAD"])).toMatchObject({
     code: 0,
     stdout: "No protected changes to approve.",

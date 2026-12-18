@@ -72,7 +72,7 @@ function protectedDiff(
     approved,
     objects: { files },
   } = options;
-  const disk = diskReader(root);
+  const disk = diskReader(root, options.objects.submodules);
   const protectedPaths = protectExtends(files, paths, read);
   if (approved) {
     const head = protectedDiskFiles(root, paths, options);
@@ -84,11 +84,7 @@ function protectedDiff(
     if ((protectedPaths.has(file) || isUnderAny(file, paths)) && !current.has(file))
       changes.add(file);
   }
-  for (const file of current) {
-    if (changes.has(file)) continue;
-    const text = disk(file);
-    if (text === null || text !== read(file)) changes.add(file);
-  }
+  for (const file of current) changes.add(file);
   return { allPaths, protectedPaths };
 }
 function protectedInputs(
@@ -131,7 +127,10 @@ export function checkProtectedConfigChanges(
   for (const file of protectedDiskFiles(root, config.shimPaths, options)) {
     if (!tracked.has(file)) shimChanges.add(file);
   }
-  const weakened = weakenedShimPaths(root, baseSha, config, [...shimChanges], tracked);
+  const weakened = weakenedShimPaths(root, baseSha, config, [...shimChanges], {
+    files: tracked,
+    read: diskReader(root, objects.submodules),
+  });
   for (const file of weakened) candidates.add(file);
   const protectedPath = (file: string) =>
     protectedPaths.has(file) ||
