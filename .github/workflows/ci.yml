@@ -72,19 +72,18 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          POLICY_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
         run: |
           set -euo pipefail
           BIN="${RUNNER_TEMP}/slop-guard-ts-base/dist/cli.js"
           if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_SHA}" ]; then
-            node "${BIN}" check ts --base "${BASE_SHA}" --policy-ref "${POLICY_SHA}" --protect-configs
-            node "${BIN}" check reference-ts --base "${BASE_SHA}" --policy-ref "${POLICY_SHA}" --protect-configs
+            node "${BIN}" check ts --base "${BASE_SHA}" --protect-configs
+            node "${BIN}" check reference-ts --base "${BASE_SHA}" --protect-configs
           elif [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
-            node "${BIN}" check ts --base "${BASE_SHA}" --policy-ref "${POLICY_SHA}"
-            node "${BIN}" check reference-ts --base "${BASE_SHA}" --policy-ref "${POLICY_SHA}"
+            node "${BIN}" check ts --base "${BASE_SHA}"
+            node "${BIN}" check reference-ts --base "${BASE_SHA}"
           else
-            node "${BIN}" check ts --policy-ref "${POLICY_SHA}"
-            node "${BIN}" check reference-ts --policy-ref "${POLICY_SHA}"
+            node "${BIN}" check ts
+            node "${BIN}" check reference-ts
           fi
 
   ts-project-execution:

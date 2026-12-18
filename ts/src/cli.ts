@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import semver from "semver";
 import { renderCheckOutput, renderDoctorText } from "./cli-format.ts";
-import { loadConfig, type SlopGuardConfig } from "./config.ts";
+import type { SlopGuardConfig } from "./config.ts";
 import { runDoctor } from "./doctor.ts";
 import { discoverFilesOnDisk } from "./files.ts";
 import { createFinding, RULE_CATALOG, type Finding } from "./findings.ts";
@@ -18,7 +18,7 @@ import { GitTrustError } from "./git.ts";
 import { applyInit } from "./init.ts";
 import { evaluateCheck } from "./ratchet.ts";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 function checkRequiredVersion(required: string | null): Finding | null {
   if (required === null) {
@@ -89,6 +89,11 @@ function runOptionalGates(
   return { gatePayload, findings };
 }
 
+function singleArgument(args: readonly string[]): string | undefined {
+  if (args.length > 1) throw new Error("Expected at most one positional argument.");
+  return args[0];
+}
+
 function resolveTargetDir(rawPath: string | undefined): string {
   const targetRoot = path.resolve(rawPath ?? ".");
   if (!fs.existsSync(targetRoot)) {
@@ -106,7 +111,6 @@ function runCheckCommand(argv: readonly string[]): number {
     allowPositionals: true,
     options: {
       base: { type: "string" },
-      "policy-ref": { type: "string" },
       junit: { type: "string" },
       "min-tests": { type: "string", default: "1" },
       "stryker-report": { type: "string" },
@@ -117,14 +121,14 @@ function runCheckCommand(argv: readonly string[]): number {
     },
   });
 
-  const targetRoot = resolveTargetDir(positionals[0]);
-  const config = loadConfig(targetRoot, values["policy-ref"]);
-  const versionErr = checkRequiredVersion(config.requiredVersion);
-  const result = evaluateCheck(targetRoot, config, {
+  const targetRoot = resolveTargetDir(singleArgument(positionals));
+  const result = evaluateCheck(targetRoot, undefined, {
     baseRef: values.base ?? null,
     protectConfigs: values["protect-configs"],
     allowConfigChanges: values["allow-config-changes"],
   });
+  const { config } = result;
+  const versionErr = checkRequiredVersion(config.requiredVersion);
   const gates = runOptionalGates(targetRoot, config, {
     junit: values.junit,
     minTestsRaw: values["min-tests"],
@@ -153,7 +157,7 @@ function runInitCommand(argv: readonly string[]): number {
       json: { type: "boolean", default: false },
     },
   });
-  const actions = applyInit(resolveTargetDir(positionals[0]), {
+  const actions = applyInit(resolveTargetDir(singleArgument(positionals)), {
     dryRun: values["dry-run"],
     includeGithub: values.github,
     nodeVersion: values["node-version"],
@@ -189,7 +193,7 @@ function runExplainCommand(argv: readonly string[]): number {
     allowPositionals: true,
     options: { json: { type: "boolean", default: false } },
   });
-  const rule = positionals[0];
+  const rule = singleArgument(positionals);
   if (rule === undefined) {
     const sorted = Object.entries(RULE_CATALOG).toSorted(([a], [b]) => a.localeCompare(b));
     if (values.json) {
@@ -205,7 +209,7 @@ function runExplainCommand(argv: readonly string[]): number {
     }
     return 0;
   }
-  const doc = RULE_CATALOG[rule];
+  const doc = Object.hasOwn(RULE_CATALOG, rule) ? RULE_CATALOG[rule] : undefined;
   if (doc === undefined) {
     console.error(`Unknown rule: '${rule}'. Run \`slop-guard-ts explain\` to list rules.`);
     return 2;
@@ -227,7 +231,7 @@ function runDoctorCommand(argv: readonly string[]): number {
     allowPositionals: true,
     options: { json: { type: "boolean", default: false } },
   });
-  const report = runDoctor(resolveTargetDir(positionals[0]));
+  const report = runDoctor(resolveTargetDir(singleArgument(positionals)));
   if (values.json) {
     console.log(JSON.stringify(report, null, 2));
     return 0;
@@ -235,6 +239,14 @@ function runDoctorCommand(argv: readonly string[]): number {
   renderDoctorText(report, VERSION);
   return 0;
 }
+
+const USAGE: Readonly<Record<string, string>> = {
+  check:
+    "[path] [--base <ref> [--protect-configs] [--allow-config-changes]] [--junit <xml> --min-tests <n>] [--stryker-report <json> --stryker-min-score <score>]",
+  doctor: "[path]",
+  init: "[path] [--dry-run] [--github] [--react] [--node-version <version>]",
+  explain: "[rule]",
+};
 
 const SUBCOMMANDS: Readonly<Record<string, (argv: readonly string[]) => number>> = {
   check: runCheckCommand,
@@ -256,12 +268,23 @@ export function main(argv: readonly string[] = process.argv.slice(2)): number {
     console.log("Usage: slop-guard-ts <check|init|explain|doctor> [options]");
     return first === undefined ? 2 : 0;
   }
-  const handler = SUBCOMMANDS[first];
+  return dispatch(first, argv);
+}
+
+function dispatch(first: string, argv: readonly string[]): number {
+  const handler = Object.hasOwn(SUBCOMMANDS, first) ? SUBCOMMANDS[first] : undefined;
   if (handler === undefined) {
     console.error(`Unknown command: '${first}'. Expected check, init, explain, or doctor.`);
     return 2;
   }
   try {
+    if (argv.some((arg) => arg === "--policy-ref" || arg.startsWith("--policy-ref="))) {
+      throw new Error("--policy-ref was removed. The policy is now read from --base.");
+    }
+    if (argv.includes("-h") || argv.includes("--help")) {
+      console.log(`Usage: slop-guard-ts ${first} ${USAGE[first]} [--json]`);
+      return 0;
+    }
     return handler(argv.slice(1));
   } catch (error: unknown) {
     const prefix = error instanceof GitTrustError ? "git trust error" : "error";

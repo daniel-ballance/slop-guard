@@ -1,5 +1,5 @@
 /**
- * Configuration and waiver loading for slop-guard-ts (including strict --policy-ref reads).
+ * Configuration and waiver loading for slop-guard-ts (including immutable base reads).
  */
 
 import fs from "node:fs";
@@ -73,13 +73,13 @@ function readOptionalFile(filePath: string): string | null {
     : null;
 }
 
-function extractTsSection(configText: string | null): Record<string, unknown> {
+function extractTsSection(configText: string | null): Record<string, unknown> | null {
   if (configText === null) {
-    return {};
+    return null;
   }
   const parsed = parseToml(configText);
   if (!isRecord(parsed) || !("ts" in parsed)) {
-    return {};
+    return null;
   }
   const tsVal = parsed["ts"];
   if (!isRecord(tsVal)) {
@@ -201,7 +201,8 @@ export function parseConfigText(
     readonly policyTreePaths?: readonly string[] | null;
   } = {},
 ): SlopGuardConfig {
-  const tsSection = extractTsSection(configText);
+  const table = extractTsSection(configText);
+  const tsSection = table ?? {};
   const repoRoot = options.repoRoot ?? null;
   const treePaths = options.policyTreePaths ?? null;
   const members =
@@ -235,17 +236,17 @@ export function parseConfigText(
     ...buildNumericAndFlagConfig(tsSection),
     requiredVersion: resolveRequiredVersion(tsSection),
     policySha,
-    policyFilePresentAtRef: policySha === null || configText !== null,
+    hasTsPolicy: table !== null,
     waivers: parseWaivers(options.waiversText),
   };
 }
 
 /**
- * Load policy from working tree or strictly from a verified `--policy-ref` git commit SHA.
+ * Load policy from working tree or strictly from a verified `--base` git commit SHA.
  */
-export function loadConfig(root: string, policyRef?: string | null): SlopGuardConfig {
-  if (policyRef !== undefined && policyRef !== null) {
-    const commitSha = revParseCommit(root, policyRef);
+export function loadConfig(root: string, baseRef?: string | null): SlopGuardConfig {
+  if (baseRef !== undefined && baseRef !== null) {
+    const commitSha = revParseCommit(root, baseRef);
     const treePaths = listGitTreeFiles(root, commitSha);
     return parseConfigText(gitShowOptionalAtCommit(root, commitSha, "slop-guard.toml"), {
       waiversText: gitShowOptionalAtCommit(root, commitSha, "waivers.toml"),

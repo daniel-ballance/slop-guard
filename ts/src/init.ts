@@ -131,7 +131,6 @@ jobs:
         with:
           path: .
           base-ref: \${{ github.event.pull_request.base.sha || github.event.before }}
-          policy-ref: \${{ github.event.pull_request.base.sha || github.sha }}
           protect-configs: "true"
 `;
 }

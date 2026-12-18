@@ -7,7 +7,7 @@ import path from "node:path";
 import { GLOBAL_EXCLUDED_SEGMENTS } from "../config-defaults.ts";
 import { isUnderAny, normalizeRelPath, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
-import { gitDiffChangedPaths, listTrackedGitignoredFiles } from "../git.ts";
+import { gitDiffChangedPaths, listGitTreeFiles, listTrackedGitignoredFiles } from "../git.ts";
 
 const SHADOW_CONFIG_PATTERNS: readonly RegExp[] = [
   /^tsconfig.*\.json$/i,
@@ -249,33 +249,38 @@ export function checkProtectedConfigChanges(
   root: string,
   baseSha: string,
   config: SlopGuardConfig,
+  protectConfigs: boolean,
 ): readonly Finding[] {
-  const findings: Finding[] = [];
-  const seen = new Set<string>();
   const changed = gitDiffChangedPaths(root, baseSha);
-
-  const checkCandidate = (rawPath: string): void => {
-    const relPath = normalizeRelPath(rawPath);
-    if (seen.has(relPath) || !isUnderAny(relPath, config.protectedPaths)) {
-      return;
+  const policies = ["slop-guard.toml", "waivers.toml"];
+  const candidates = new Set(changed.scoped);
+  for (const file of policies) {
+    if (
+      fs.lstatSync(path.join(root, file), { throwIfNoEntry: false }) &&
+      !listGitTreeFiles(root, baseSha).includes(file)
+    ) {
+      candidates.add(file);
     }
-    seen.add(relPath);
-    findings.push(
+  }
+  if (protectConfigs) {
+    for (const file of changed.repoWide) candidates.add(file);
+  }
+  return [...candidates]
+    .filter(
+      (file) =>
+        policies.includes(file) || (protectConfigs && isUnderAny(file, config.protectedPaths)),
+    )
+    .toSorted()
+    .map((file) =>
       createFinding({
         rule: "protected-config-modified",
-        path: relPath,
+        path: file,
         line: 1,
         blocking: true,
-        message: `Protected rubric/config path '${relPath}' modified without --allow-config-changes.`,
+        message:
+          file === "slop-guard.toml" && !config.hasTsPolicy && fs.existsSync(path.join(root, file))
+            ? "The base has no slop-guard policy for TypeScript. This looks like first adoption. An owner should review slop-guard.toml and re-run with --allow-config-changes."
+            : `Protected rubric/config path '${file}' modified without --allow-config-changes.`,
       }),
     );
-  };
-
-  for (const item of changed.scoped) {
-    checkCandidate(item);
-  }
-  for (const item of changed.repoWide) {
-    checkCandidate(item);
-  }
-  return findings;
 }

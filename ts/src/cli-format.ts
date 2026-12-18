@@ -15,6 +15,12 @@ export function renderCheckOutput(
   gatePayload: Record<string, unknown>,
   asJson: boolean,
 ): void {
+  if (result.basePolicyMissing) console.error("The base has no slop-guard policy for TypeScript.");
+  if (result.configChangesAllowed.length > 0) {
+    console.error(
+      `Approved protected changes: ${JSON.stringify(result.configChangesAllowed)}. The head policy is in effect for both scans.`,
+    );
+  }
   if (asJson) {
     const payload = {
       ...checkResultToPayload(result),
@@ -31,15 +37,6 @@ export function renderCheckOutput(
       console.log(formatFinding(item));
     }
     console.log(`\nslop-guard-ts failed with ${String(allViolations.length)} violation(s).`);
-    if (result.bootstrapPolicyWarning) {
-      const refLabel = result.policySha?.slice(0, 8) ?? "base";
-      console.log(
-        `note: \`slop-guard.toml\` does not exist at --policy-ref (${refLabel}); working-tree policy was intentionally not loaded (fail-closed).`,
-      );
-      console.log(
-        "note: For a human-reviewed first-adoption commit, verify locally with `--base <ref> --protect-configs --allow-config-changes` (omitting `--policy-ref` until `slop-guard.toml` is merged to the base branch).",
-      );
-    }
     return;
   }
   const suffix =

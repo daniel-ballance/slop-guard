@@ -365,32 +365,13 @@ describe("monorepo workspace discovery, co-located tests, dual lockfiles, and ba
     expect(applyInit(root)).toHaveLength(0);
 
     out.length = 0;
-    const bootstrapExit = main([
-      "check",
-      root,
-      "--base",
-      baseSha,
-      "--policy-ref",
-      baseSha,
-      "--protect-configs",
-    ]);
+    const bootstrapExit = main(["check", root, "--base", baseSha, "--protect-configs"]);
     expect(bootstrapExit).toBe(1);
-    expect(out.join("\n")).toContain("does not exist at --policy-ref");
+    expect(out.join("\n")).toContain("looks like first adoption");
     expect(out.join("\n")).toContain("--allow-config-changes");
 
     out.length = 0;
-    expect(
-      main([
-        "check",
-        root,
-        "--base",
-        baseSha,
-        "--policy-ref",
-        baseSha,
-        "--protect-configs",
-        "--json",
-      ]),
-    ).toBe(1);
+    expect(main(["check", root, "--base", baseSha, "--protect-configs", "--json"])).toBe(1);
     const jsonOut: unknown = JSON.parse(out.join("\n"));
     expect(jsonOut).toMatchObject({ ok: false });
 

@@ -52,7 +52,7 @@ export interface SlopGuardConfig {
   readonly minCloneLineLength: number;
   readonly requiredVersion: string | null;
   readonly policySha: string | null;
-  readonly policyFilePresentAtRef: boolean;
+  readonly hasTsPolicy: boolean;
   readonly waivers: readonly Waiver[];
 }
 

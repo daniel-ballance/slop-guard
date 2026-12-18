@@ -122,7 +122,7 @@ repo/
    * **File LOC cap:** ≤ 350 LOC in `src/` (`max_file_loc`), ≤ 600 LOC in `tests/` (`max_test_file_loc`).
    * **Function / Component LOC cap:** ≤ 60 LOC (`max_function_loc`, with distinct structural identities for anonymous callbacks and repeated method names in the differential ratchet).
    * **Max nesting depth:** ≤ 4 nested control-flow blocks (`max_nesting_depth`; flat `else if` unpenalized).
-   * **Max public methods per class:** ≤ 12 (`max_class_methods`).
+   * **Max public methods per class:** ≤ 12 (`max_public_methods`).
    * **Oxlint shape rules:** `complexity` (≤ 10), `max-params` (≤ 5).
 3. **Junk-drawer bans + clone detection + type coverage:**
    * Ban `utils.ts`, `util.ts`, `helpers.ts`, `helper.ts`, `common.ts`, `misc.ts`, `*_utils.ts`, `*_helpers.ts`, and `utils/` / `helpers/` directories.
@@ -169,8 +169,8 @@ repo/
   * `conflicting-lockfiles`: reject competing lockfiles (`pnpm-lock.yaml` + `package-lock.json`, or any unsupported lockfile alongside a supported one) unless base policy declares `[ts].authoritative_lockfile = "pnpm-lock.yaml"` (or `"package-lock.json"`); fails closed if the declared authoritative lockfile is missing or an unrecognized third lockfile exists, while both lockfiles remain protected paths.
   * `tracked-gitignored-file`: run `git ls-files -i --exclude-standard` and block any tracked-but-gitignored file (which `oxlint` skips while `tsc` includes).
   * `empty-role-path`: block when a configured role path (`domain_paths`, `ui_paths`, `hooks_paths`, `bootstrap_paths`, `sanitizer_paths`) matches zero files (prevents vacuous greens like default `src/interfaces/ui` on Electron's `src/renderer`).
-  * `protected-config-modified` (when `--protect-configs` is active without explicit human-set `--allow-config-changes`): block PR diffs modifying protected rubric/config/workflow/gate paths (defaults include root configs, both lockfiles, `.npmrc`, `.pnpmfile.cjs`, `scripts/check.ts`, `scripts/check.sh`, `.github`, declared workspace members' `package.json`/`tsconfig.json`/`package-lock.json`, all `extra_allowed_tool_configs`, and `[ts].extra_protected_paths`).
-  * Workspace test discovery & visibility: auto-discovers root and per-workspace `tests/`, `test/`, and `__tests__/` directories (from the immutable base tree when `--policy-ref` is active) and classifies co-located `*.test.*`/`*.spec.*` files as tests; `doctor` reports both unsupported UI extensions (`.svelte`, `.vue`, `.astro`, with optional `fail_on_unsupported_extensions = true`) and first-party JS/TS files outside `source_roots`/`test_roots` (`unscannedCodeFiles`).
+  * `protected-config-modified` always blocks unapproved policy and waiver changes with `--base`. Add `--protect-configs` for wider rubric/config/workflow/gate paths (defaults include root configs, both lockfiles, `.npmrc`, `.pnpmfile.cjs`, `scripts/check.ts`, `scripts/check.sh`, `.github`, declared workspace members' `package.json`/`tsconfig.json`/`package-lock.json`, all `extra_allowed_tool_configs`, and `[ts].extra_protected_paths`).
+  * Workspace test discovery & visibility: auto-discovers root and per-workspace `tests/`, `test/`, and `__tests__/` directories (from the base or the approved head in differential checks) and classifies co-located `*.test.*`/`*.spec.*` files as tests; `doctor` reports both unsupported UI extensions (`.svelte`, `.vue`, `.astro`, with optional `fail_on_unsupported_extensions = true`) and first-party JS/TS files outside `source_roots`/`test_roots` (`unscannedCodeFiles`).
 * **The sole sanctioned outlet (`src/_shims/`):**
   * Exact canonical `shim_paths` prefix; barrel `index.ts` restricted to pure local `export` re-exports only (no external package re-export laundering); capped by `max_shim_files`.
   * Every shim module requires a leading JSDoc with `SHIM(<pkg>): <concrete reason>` and `Remove when: <pkg> >= <semver>` (where `<pkg>` matches `SHIM(<pkg>)`) OR `Remove when: review-by: YYYY-MM-DD`.
@@ -248,7 +248,7 @@ Enabled **only** when a project opts into React (`react = true`):
 
 | Protected Surface | Enforcement Mechanism | Human Approval Trigger |
 | :--- | :--- | :--- |
-| `slop-guard.toml`, `waivers.toml`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `package-lock.json`, `.npmrc`, workspace `package.json`/`tsconfig*.json`, `.oxlintrc.json`, `.oxfmtrc.json`, `vitest.config.*`, `stryker.config.*`, `knip.json`, `scripts/check.*`, `.github/**` | `.github/CODEOWNERS` + branch protection + isolated static check `--policy-ref <base-sha>` + `--protect-configs` | Explicit owner review + `--allow-config-changes` (or workflow input) for intentional rubric updates |
+| `slop-guard.toml`, `waivers.toml`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `package-lock.json`, `.npmrc`, workspace `package.json`/`tsconfig*.json`, `.oxlintrc.json`, `.oxfmtrc.json`, `vitest.config.*`, `stryker.config.*`, `knip.json`, `scripts/check.*`, `.github/**` | `.github/CODEOWNERS` + branch protection + isolated static check `--base <base-sha>` + `--protect-configs` | Explicit owner review + `--allow-config-changes` (or workflow input) for intentional rubric updates |
 | `src/_shims/**`, `migrations/**`, `verification/feature_map.yaml` | `.github/CODEOWNERS` + lockfile semver retirement & migration verification | Human review of workaround justification, expiry, or schema change |
 | Acceptance & regression | Live verification driver executes compiled artifacts against `feature_map.yaml`; differential `--base` ratchet blocks new debt while permitting brownfield shrinkage | Every PR must ship verifiable proof artifacts without mutating the rubric |
 
@@ -258,17 +258,26 @@ Enabled **only** when a project opts into React (`react = true`):
 
 Do **not** install `slop-guard-ts` inside the guarded repository's `package.json` or `pnpm-lock.yaml`. Ship it as a compiled ESM Node `>=22` package under `ts/` using only audited minimal dependencies (`oxc-parser`, `semver`, `smol-toml`, `yaml`, `fast-xml-parser`).
 
+### Consumer installation
+
+Build a pinned commit in a separate checkout. In its `ts/` directory run `pnpm install --frozen-lockfile --ignore-scripts` and `pnpm run build`, then `node dist/cli.js check /path/to/repository`. The full contributor gate (`pnpm run check`) requires pnpm.
+
+For local evaluation only, a disposable checkout can use `npm install --ignore-scripts --package-lock=false --no-audit --no-fund` followed by `npm run build`. This skips the frozen dependency graph. Use the pinned pnpm route for CI.
+
 ### Single Policy File (`slop-guard.toml`) & Python Parity
 
 * **One canonical file:** `slop-guard.toml` at repo root using a `[ts]` table (polyglot repos can coexist cleanly with `[python]`—`slop-guard-ts init` preserves existing tables and appends `[ts]` idempotently—without touching `package.json` on every dependency bump), plus `waivers.toml` (`[[waiver]]` with `rule`, `path`, `reason`, `expires`).
-* **Fail-closed first-adoption bootstrap flow:** When `--policy-ref <base>` points at a commit that has no `slop-guard.toml` yet, `slop-guard-ts` intentionally refuses to load the working tree's `slop-guard.toml` and prints bootstrap guidance. Land the initial `slop-guard.toml` in a human-reviewed adoption PR verified with `slop-guard-ts check . --base <base> --protect-configs --allow-config-changes` (omitting `--policy-ref` only on that config-only adoption PR); once merged, every subsequent PR enforces `--base <base> --policy-ref <base> --protect-configs`.
+* Without `--base`, check the entire working tree under its local policy. Both config flags require `--base`.
+* With `--base B`, load policy, waivers, manifests, workspace membership and inferred roots from commit B. Compare code debt against the merge base. Adding, editing or removing either policy file always requires owner approval, including first adoption. A missing base `[ts]` table uses defaults and is reported even on success.
+* `--protect-configs` extends the check to the wider protected set. `--allow-config-changes` approves **all protected changes in the current diff** and applies the head policy to both trees, so previously existing debt can be grandfathered. It has no effect when no protected paths changed. The invoking workflow must bind approval to an owner review of the **current head SHA** and invalidate it after every push.
+* Approval prints the affected paths and policy source to stderr. JSON includes `policy_source` (`worktree`, `base`, or `head`), `policy_sha` (commit B or null for local and approved head policy), `base_policy_missing`, and `config_changes_allowed` (approved paths, otherwise empty).
 * **Verbatim CLI & JSON contract parity with Python `slop-guard`:**
   * Commands: `init`, `check`, `explain`, `doctor`.
-  * Flags: `--json`, `--base`, `--policy-ref`, `--junit`, `--min-tests`, `--stryker-report`, `--stryker-min-score`, `--protect-configs`, `--allow-config-changes`, `--dry-run`, `--github`, `--react`.
+  * Flags: `--json`, `--base`, `--junit`, `--min-tests`, `--stryker-report`, `--stryker-min-score`, `--protect-configs`, `--allow-config-changes`, `--dry-run`, `--github`, `--react`.
   * Exit codes: `0` pass, `1` violations, `2` CLI/config/git error.
   * Identical JSON finding shape (`rule`, `path`, `line`, `symbol`, `fingerprint`, `metric_value`, `blocking`, `message`) and shared rule IDs (`syntax-error`, `no-shadow-tool-config`, `max-file-loc`, `max-function-loc`, `max-nesting-depth`, `max-class-methods`, `no-junk-drawer-module`, `no-duplicate-blocks`, `domain-purity`, `shim-*`, `waiver-expired`, etc.).
 * **Strict Git trust (no silent fallbacks):**
-  * Resolve `--policy-ref` once via `git rev-parse --verify --end-of-options <ref>^{commit}` — **fail with exit 2** if the ref does not exist (never treat a bad ref as empty config!).
+  * Resolve `--base` once via `git rev-parse --verify --end-of-options <ref>^{commit}` — **fail with exit 2** if the ref does not exist (never treat a bad ref as empty config!).
   * Require explicit `git merge-base` resolution for `--base` — **fail with exit 2** on shallow/unrelated history rather than silently falling back.
   * Use NUL-delimited Git paths (`-z`), canonical repo-relative POSIX paths, and reject escaping symlinks.
 * **Trusted GitHub Action (`ts/action.yml`):**
@@ -284,5 +293,5 @@ Do **not** install `slop-guard-ts` inside the guarded repository's `package.json
 | Tier | Trigger | Checks |
 | :--- | :--- | :--- |
 | **1. Fast Inner Loop** | Every edit / pre-commit | `oxlint --type-aware --deny-warnings`, `oxfmt --check`, `tsc` (server/ui/tests), `slop-guard-ts check .`, `vitest run tests/unit` |
-| **2. PR Merge Gate** | Every PR | **Job 1 (Trusted Static, `ts/action.yml`):** `slop-guard-ts check --base <sha> --policy-ref <sha> --protect-configs`. **Job 2 (Project Execution):** `pnpm install --frozen-lockfile`, `tsc` + `--listFilesOnly` coverage, `oxlint --type-aware --deny-warnings`, `oxfmt --check`, `knip`, optional `dependency-cruiser` (gated on `modulesCruised > 0` + canary), strict React Compiler verification build (`panicThreshold: "all_errors"`), `rumdl`, `vitest run --coverage --reporter=junit`, `slop-guard-ts check --junit`, live verification (`scripts/verify-live.ts` — HTTP/CAS/restart/OTLP/Playwright+CDP+axe/bundle-budget/tmux), `pnpm audit --audit-level=high`, `hadolint` |
+| **2. PR Merge Gate** | Every PR | **Job 1 (Trusted Static, `ts/action.yml`):** `slop-guard-ts check --base <sha> --protect-configs`. **Job 2 (Project Execution):** `pnpm install --frozen-lockfile`, `tsc` + `--listFilesOnly` coverage, `oxlint --type-aware --deny-warnings`, `oxfmt --check`, `knip`, optional `dependency-cruiser` (gated on `modulesCruised > 0` + canary), strict React Compiler verification build (`panicThreshold: "all_errors"`), `rumdl`, `vitest run --coverage --reporter=junit`, `slop-guard-ts check --junit`, live verification (`scripts/verify-live.ts` — HTTP/CAS/restart/OTLP/Playwright+CDP+axe/bundle-budget/tmux), `pnpm audit --audit-level=high`, `hadolint` |
 | **3. Heavy / Nightly Gate** | Nightly / critical paths | Tier 2 + ratcheted **Stryker 10** domain mutation gate (`slop-guard-ts check --stryker-report`) + optional V8 CPU profile + opt-in TLA+ `--formal` gate |

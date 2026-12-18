@@ -2,9 +2,7 @@
  * Git-base differential ratchet, rename tracking, 1-to-1 per-entity metric ceilings, and waiver expiry.
  */
 
-import fs from "node:fs";
-import path from "node:path";
-import { checkProtectedConfigChanges } from "./checks/configs.ts";
+import { selectPolicy, type PolicySelection } from "./config-selection.ts";
 import { isUnderAny, type SlopGuardConfig, type Waiver } from "./config.ts";
 import {
   createFinding,
@@ -13,7 +11,7 @@ import {
   type Finding,
   type FindingRecord,
 } from "./findings.ts";
-import { gitDiffRenames, GitTrustError, resolveMergeBase } from "./git.ts";
+import { gitDiffRenames } from "./git.ts";
 import { scanGitCommit, scanWorkingTree } from "./scan.ts";
 
 export interface CheckOptions {
@@ -23,16 +21,13 @@ export interface CheckOptions {
   readonly allowConfigChanges?: boolean;
 }
 
-export interface CheckResult {
+export interface CheckResult extends PolicySelection {
   readonly ok: boolean;
   readonly violations: readonly Finding[];
   readonly grandfatheredCount: number;
   readonly resolvedCount: number;
   readonly waivedCount: number;
-  readonly baseSha: string | null;
-  readonly policySha: string | null;
   readonly unsupportedFiles: readonly string[];
-  readonly bootstrapPolicyWarning: boolean;
 }
 
 export interface CheckPayload {
@@ -40,6 +35,9 @@ export interface CheckPayload {
   readonly violation_count: number;
   readonly violations: readonly FindingRecord[];
   readonly base_sha: string | null;
+  readonly policy_source: PolicySelection["policySource"];
+  readonly base_policy_missing: boolean;
+  readonly config_changes_allowed: readonly string[];
   readonly policy_sha: string | null;
   readonly grandfathered_count: number;
   readonly resolved_count: number;
@@ -207,44 +205,24 @@ function diffFindingsAgainstBase(
   };
 }
 
-function normalizeBaseRef(options: CheckOptions): string | null {
-  const trimmed = options.baseRef?.trim() ?? "";
-  if (trimmed.length === 0) {
-    if (options.protectConfigs === true) {
-      throw new GitTrustError("--protect-configs requires --base <git-ref> to evaluate diff.");
-    }
-    return null;
-  }
-  return trimmed;
-}
-
 /**
  * Evaluate working tree against policy, waivers, optional protected-config diff, and `--base` ratchet.
  */
 export function evaluateCheck(
   root: string,
-  config: SlopGuardConfig,
+  localConfig?: SlopGuardConfig,
   options: CheckOptions = {},
 ): CheckResult {
   const todayIso = options.todayIso ?? new Date().toISOString().slice(0, 10);
-  const baseRef = normalizeBaseRef(options);
+  const { policy, blocking: extraBlocking } = selectPolicy(root, localConfig, options);
+  const { config, baseSha } = policy;
   const headScan = scanWorkingTree(root, config, todayIso);
-  const baseSha = baseRef !== null ? resolveMergeBase(root, baseRef) : null;
-  const extraBlocking =
-    baseSha !== null && options.protectConfigs === true && options.allowConfigChanges !== true
-      ? checkProtectedConfigChanges(root, baseSha, config)
-      : [];
 
   const { kept: afterWaivers, waivedCount } = applyWaivers(
     [...extraBlocking, ...headScan.findings],
     config.waivers,
     todayIso,
   );
-
-  const bootstrapPolicyWarning =
-    config.policySha !== null &&
-    !config.policyFilePresentAtRef &&
-    fs.existsSync(path.join(root, "slop-guard.toml"));
 
   if (baseSha === null) {
     return {
@@ -253,10 +231,8 @@ export function evaluateCheck(
       grandfatheredCount: 0,
       resolvedCount: 0,
       waivedCount,
-      baseSha: null,
-      policySha: config.policySha,
+      ...policy,
       unsupportedFiles: headScan.unsupportedFiles,
-      bootstrapPolicyWarning,
     };
   }
 
@@ -272,10 +248,8 @@ export function evaluateCheck(
     grandfatheredCount: diff.grandfatheredCount,
     resolvedCount: diff.resolvedCount,
     waivedCount,
-    baseSha,
-    policySha: config.policySha,
+    ...policy,
     unsupportedFiles: headScan.unsupportedFiles,
-    bootstrapPolicyWarning,
   };
 }
 
@@ -289,6 +263,9 @@ export function checkResultToPayload(result: CheckResult): CheckPayload {
     violations: result.violations.map((item) => findingToDict(item)),
     base_sha: result.baseSha,
     policy_sha: result.policySha,
+    policy_source: result.policySource,
+    config_changes_allowed: result.configChangesAllowed,
+    base_policy_missing: result.basePolicyMissing,
     grandfathered_count: result.grandfatheredCount,
     resolved_count: result.resolvedCount,
     waived_count: result.waivedCount,

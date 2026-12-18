@@ -74,7 +74,7 @@ describe("git-base differential ratchet, strict git trust, and waivers", () => {
     expect(shadowResult.violations.some((v) => v.rule === "no-shadow-tool-config")).toBe(true);
   });
 
-  it("fails strictly on invalid --policy-ref and unrelated/missing merge-base", () => {
+  it("fails strictly on invalid --base and unrelated/missing merge-base", () => {
     const repo = initGitRepo({
       "slop-guard.toml": "[ts]\nmax_file_loc = 10\n",
       "src/app.ts": "export const a = 1;\n",

@@ -176,7 +176,7 @@ describe("audit P0/P1 trust boundary, discovery, and config hardening", () => {
     expect(() => evaluateCheck(root, cfg, { protectConfigs: true })).toThrow(GitTrustError);
   });
 
-  it("catches renamed protected configs, repo-wide .github edits from subdirs, and immutable workspace discovery under --policy-ref", () => {
+  it("catches renamed protected configs, repo-wide .github edits from subdirs, and immutable workspace discovery under --base", () => {
     const root = makeTempDir("sg-ts-protect-");
     initGitRepo(root);
     writeFiles(root, {

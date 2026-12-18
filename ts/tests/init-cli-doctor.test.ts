@@ -151,7 +151,7 @@ describe("CLI parity, workspaces, init idempotency, explain, and doctor uncovere
     });
 
     expect(main(["check", repo, "--policy-ref", "bad-ref"])).toBe(2);
-    expect(errOut.join("\n")).toContain("git trust error");
+    expect(errOut.join("\n")).toContain("policy is now read from --base");
 
     const badConfigRepo = makeTempRepo({
       "slop-guard.toml": "[ts]\nmax_file_loc = 0\n",
