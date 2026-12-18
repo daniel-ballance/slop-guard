@@ -208,7 +208,7 @@ function checkApproval(root: string, context: Base, changes: readonly Finding[])
   }
   if (!record) return denied();
   const mismatch =
-    "The record covers different changes. An owner must re-run slop-guard-ts approve --base <ref> at a terminal and commit slop-guard.approval.";
+    "slop-guard.approval records approval of a different set of changes. It may be left over from an earlier change or predate a later edit. An owner must review the listed paths, run slop-guard-ts approve --base <ref> at a terminal to replace it, and commit slop-guard.approval.";
   try {
     const { config, changes: rows } = verificationDiff(root, context);
     const expected = approvalFor(rows);

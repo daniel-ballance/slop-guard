@@ -6,6 +6,9 @@ import path from "node:path";
 import { afterEach, vi } from "vitest";
 import { main } from "../src/index.ts";
 
+export const mismatchMessage =
+  "slop-guard.approval records approval of a different set of changes. It may be left over from an earlier change or predate a later edit. An owner must review the listed paths, run slop-guard-ts approve --base <ref> at a terminal to replace it, and commit slop-guard.approval.";
+
 const dirs: string[] = [];
 export function repo(policy?: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "base-policy-"));

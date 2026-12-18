@@ -6,7 +6,7 @@ import { approvalObjects } from "../src/approval-blobs.ts";
 import { approvalFor, matchesApproval, readApproval } from "../src/approval-record.ts";
 import { gitDiffChangedPaths, gitDiffNames, gitDiffRenames } from "../src/git.ts";
 import { evaluateCheck } from "../src/index.ts";
-import { capture, recordApproval, repo } from "./policy-repo.ts";
+import { capture, mismatchMessage, recordApproval, repo } from "./policy-repo.ts";
 
 it("matches the shared manifest digest for additions, modifications and deletions", () => {
   const record = approvalFor([
@@ -543,7 +543,7 @@ it("binds the working file despite unmerged stages when file mode comes from dis
   fs.writeFileSync(target, "another change");
   expect(run(args)).toMatchObject({
     code: 1,
-    stdout: expect.stringContaining("covers different changes"),
+    stdout: expect.stringContaining(mismatchMessage),
   });
 });
 

@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { approve } from "../src/approve.ts";
 import { APPROVAL_FILE, readApproval } from "../src/approval-record.ts";
 import { evaluateCheck, loadConfig, runDoctor } from "../src/index.ts";
-import { capture, commit, recordApproval, repo } from "./policy-repo.ts";
+import { capture, commit, mismatchMessage, recordApproval, repo } from "./policy-repo.ts";
 
 const options = { baseRef: "HEAD", protectConfigs: true };
 const policy = "slop-guard.toml";
@@ -258,7 +258,7 @@ it("binds the full protected diff, including changes beyond the ordinary check",
           path: APPROVAL_FILE,
           rule: "protected-config-modified",
           blocking: true,
-          message: expect.stringMatching(/covers different changes.*re-run slop-guard-ts approve/),
+          message: mismatchMessage,
         },
       ],
     });
@@ -520,4 +520,18 @@ it("exempts only the checked root record when its name is protected above and be
     expect(evaluateCheck(member, undefined, options).policySource).toBe("base");
     write(member, file, "ordinary file");
   }
+});
+
+it("explains a committed record left over from an earlier change", () => {
+  const root = repo("[ts]");
+  write(root, "package.json", "{}");
+  recordApproval(root);
+  commit(root);
+  write(root, ".editorconfig", "root = true");
+  const result = capture()(["check", root, "--base", "HEAD", "--protect-configs"]);
+  expect(result.code).toBe(1);
+  expect(result.stdout).toContain(".editorconfig:1: [protected-config-modified]");
+  expect(result.stdout).toContain(
+    "slop-guard.approval:1: [protected-config-modified] " + mismatchMessage,
+  );
 });
