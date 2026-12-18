@@ -22,8 +22,10 @@ it("matches the shared manifest digest for additions, modifications and deletion
     digest: "sha256:f7caa699a16ea44ea34bb7006c89248db3e0ac266a06c495b1bcd1a17cbe43b7",
     paths: ["a.toml", "dir/b.json", "z.lock"],
   });
-  expect(matchesApproval(record, { ...record, paths: ["b", "dir/b.json", "z.lock"] })).toBe(false);
-  expect(matchesApproval(record, { ...record, paths: ["a.toml"] })).toBe(false);
+  expect(matchesApproval(record, { ...record, paths: ["b", "dir/b.json", "z.lock"] }, [])).toBe(
+    false,
+  );
+  expect(matchesApproval(record, { ...record, paths: ["a.toml"] }, [])).toBe(false);
 });
 
 const row = (file: string) => ({ path: file, base: "-", head: "abc" });

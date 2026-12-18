@@ -1,11 +1,12 @@
+import * as records from "../src/approval-record.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { approve } from "../src/approve.ts";
-import { APPROVAL_FILE, readApproval } from "../src/approval-record.ts";
 import { evaluateCheck } from "../src/index.ts";
 import { capture, recordApproval, repo } from "./policy-repo.ts";
 
+const { APPROVAL_FILE, readApproval } = records;
 const options = { baseRef: "HEAD", protectConfigs: true };
 
 it("refuses a directory at the record path and leaves its contents alone", () => {
@@ -126,4 +127,31 @@ it.each([0o077, 0o000])("sets record permissions independently of umask %i", (ma
   } finally {
     process.umask(previous);
   }
+});
+
+it("rejects a matching full diff that lost a protected change after the first scan", () => {
+  const root = repo("[ts]");
+  fs.writeFileSync(path.join(root, ".editorconfig"), "root = true");
+  recordApproval(root);
+  const policy = path.join(root, "slop-guard.toml");
+  fs.writeFileSync(policy, "[ts]\nmax_file_loc=500");
+  vi.spyOn(records, "readApproval").mockImplementationOnce((dir, engine) => {
+    fs.writeFileSync(policy, "[ts]");
+    return readApproval(dir, engine);
+  });
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: false,
+    policySource: "base",
+    configChangesAllowed: [],
+    violations: [
+      { path: ".editorconfig" },
+      { path: "slop-guard.toml" },
+      { path: APPROVAL_FILE, message: expect.stringContaining("covers different changes") },
+    ],
+  });
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    configChangesAllowed: [".editorconfig"],
+  });
 });

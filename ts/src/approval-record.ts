@@ -51,8 +51,15 @@ export function approvalFor(rows: readonly Row[]): Approval {
   return { digest: "sha256:" + hash.digest("hex"), paths };
 }
 
-export function matchesApproval(record: Approval, expected: Approval): boolean {
+export function matchesApproval(
+  record: Approval,
+  expected: Approval,
+  required: readonly string[],
+): boolean {
+  const paths = new Set(expected.paths);
   return (
+    paths.size > 0 &&
+    required.every((file) => paths.has(file)) &&
     record.digest === expected.digest &&
     record.paths.length === expected.paths.length &&
     record.paths.every((file, index) => file === expected.paths[index])
