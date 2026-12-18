@@ -12,6 +12,7 @@ import {
   loadConfig,
   type SlopGuardConfig,
 } from "./config.ts";
+import { diskExclusions } from "./files-visibility.ts";
 import { discoverFilesOnDisk } from "./files.ts";
 import { isGitRepo } from "./git.ts";
 import { loadLockfileFromDisk } from "./scan.ts";
@@ -84,14 +85,15 @@ function readOptional(filePath: string): string | null {
  */
 export function runDoctor(root: string): DoctorReport {
   const config = loadConfig(root);
-  const discovered = discoverFilesOnDisk(root, config);
+  const excluded = diskExclusions(root, config);
+  const discovered = discoverFilesOnDisk(root, config, excluded);
   const pkgJsonText = readOptional(path.join(root, "package.json"));
   const wsMembers = detectWorkspaceMembers(
     root,
     readOptional(path.join(root, "pnpm-workspace.yaml")),
     pkgJsonText,
   );
-  const unscannedCodeFiles = findUnscannedCodeFiles(root, config);
+  const unscannedCodeFiles = findUnscannedCodeFiles(root, config, excluded);
   const ancestorPolicyRoot = fs.existsSync(path.join(root, "slop-guard.toml"))
     ? null
     : findAncestorPolicyRoot(root);

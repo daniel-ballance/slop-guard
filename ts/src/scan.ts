@@ -21,6 +21,7 @@ import {
   parseLockfileSnapshot,
   type LockfileSnapshot,
 } from "./checks/index.ts";
+import { diskExclusions, diskVisibility } from "./files-visibility.ts";
 import { diskReader } from "./config-paths.ts";
 import { commitReader } from "./git-snapshot.ts";
 import {
@@ -258,24 +259,26 @@ export function scanWorkingTree(
   config: SlopGuardConfig,
   todayIso: string = new Date().toISOString().slice(0, 10),
   _baseSha?: string | null,
+  visibility = diskVisibility(root, config.policySha),
 ): ScanReport {
+  const excluded = diskExclusions(root, config, visibility);
   const readText = diskReader(root);
   const policy = config.policySha;
   return runChecksOnDiscovered({
     policyRead: policy ? commitReader(root, policy, config, false) : readText,
     root,
     inventory: [
-      ...findUnscannedCodeFiles(root, config),
+      ...findUnscannedCodeFiles(root, config, excluded),
       ...config.allowedToolConfigs.filter(
         (file) => /\.(?:[cm]?[jt]sx?|svelte)$/i.test(file) && readText(file) !== null,
       ),
     ],
-    discovered: discoverFilesOnDisk(root, config),
+    discovered: discoverFilesOnDisk(root, config, excluded),
     readText,
     config,
     lockfile: loadLockfileFromDisk(root, config.authoritativeLockfile),
     initialFindings: [
-      ...checkShadowToolConfigsOnDisk(root, config),
+      ...checkShadowToolConfigsOnDisk(root, config, excluded),
       ...checkTrackedGitignoredFiles(root),
     ],
     todayIso,

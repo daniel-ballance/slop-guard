@@ -146,8 +146,13 @@ function handleConfigEntry(ctx: ConfigWalkContext, relDir: string, entry: fs.Dir
 function checkExcludedGit(ctx: ConfigWalkContext, dir: string) {
   const queue = [dir];
   for (const rel of queue) {
-    const entries = fs.readdirSync(path.join(ctx.root, rel), { withFileTypes: true });
-    if (entries.some((e) => e.name === ".git")) {
+    if (path.posix.basename(rel) === "node_modules") continue;
+    const abs = path.join(ctx.root, rel);
+    const entries = fs.readdirSync(abs, { withFileTypes: true });
+    if (
+      entries.some((e) => e.name === ".git") ||
+      (entries.some((e) => e.name === "HEAD") && isEmbeddedGitDir(abs))
+    ) {
       walkConfigsInDir(ctx, rel);
       continue;
     }
@@ -189,13 +194,14 @@ function walkConfigsInDir(ctx: ConfigWalkContext, relDir: string): void {
 export function checkShadowToolConfigsOnDisk(
   root: string,
   config: SlopGuardConfig,
+  excluded = diskExclusions(root, config),
 ): readonly Finding[] {
   const findings: Finding[] = [];
   walkConfigsInDir(
     {
       root,
       config,
-      excluded: diskExclusions(root, config),
+      excluded,
       allowedSet: new Set(config.allowedToolConfigs.map((item) => normalizeRelPath(item))),
       findings,
     },

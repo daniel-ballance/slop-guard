@@ -214,9 +214,9 @@ export function evaluateCheck(
   options: CheckOptions = {},
 ): CheckResult {
   const todayIso = options.todayIso ?? new Date().toISOString().slice(0, 10);
-  const { policy, blocking: extraBlocking } = selectPolicy(root, localConfig, options);
+  const { policy, blocking: extraBlocking, visibility } = selectPolicy(root, localConfig, options);
   const { config, baseSha } = policy;
-  const headScan = scanWorkingTree(root, config, todayIso);
+  const headScan = scanWorkingTree(root, config, todayIso, baseSha, visibility);
 
   const { kept: afterWaivers, waivedCount } = applyWaivers(
     [...extraBlocking, ...headScan.findings],

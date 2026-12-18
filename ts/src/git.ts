@@ -2,6 +2,7 @@
  * Hardened NUL-delimited Git helpers blocking embedded bare-repo/fsmonitor execution.
  */
 
+import { devNull } from "node:os";
 import { execFileSync } from "node:child_process";
 
 /**
@@ -29,19 +30,34 @@ const HARDENED_GIT_FLAGS: readonly string[] = [
   "core.hooksPath=/dev/null",
   "-c",
   "core.sshCommand=false",
+  "-c",
+  "core.excludesFile=" + devNull,
 ];
 
-export function runGit(root: string, args: readonly string[]): ExecResult {
+export function runGit(root: string, args: readonly string[], input?: string): ExecResult {
   try {
     const stdout = execFileSync("git", [...HARDENED_GIT_FLAGS, ...args], {
       cwd: root,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" },
-      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: devNull,
+        GIT_OPTIONAL_LOCKS: "0",
+      },
+      input,
+      stdio: ["pipe", "pipe", "pipe"],
     });
     return { ok: true, stdout, stderr: "" };
   } catch (error: unknown) {
+    if (
+      args[0] === "check-ignore" &&
+      error instanceof Error &&
+      "status" in error &&
+      error.status === 1
+    )
+      return { ok: true, stdout: "", stderr: "" };
     const errObj =
       typeof error === "object" && error !== null
         ? (error as { stderr?: unknown; message?: unknown })
@@ -102,7 +118,12 @@ export function readBlobBatch(root: string, ids: readonly string[]): Buffer {
       cwd: root,
       input: ids.join("\n") + "\n",
       maxBuffer: 65 * 1024 * 1024,
-      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" },
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: devNull,
+        GIT_OPTIONAL_LOCKS: "0",
+      },
       stdio: ["pipe", "pipe", "pipe"],
     });
   } catch {
@@ -192,26 +213,9 @@ export function listTrackedGitignoredFiles(root: string): readonly string[] {
   if (!isGitRepo(root)) {
     return [];
   }
-  const res = runGit(root, ["ls-files", "-c", "-i", "--exclude-standard", "-z"]);
+  const res = runGit(root, ["ls-files", "-c", "-i", "--exclude-per-directory=.gitignore", "-z"]);
   if (!res.ok) throw new GitTrustError(`Failed to list tracked ignored files: ${res.stderr}`);
   return res.stdout.split("\0").filter((item) => item.length > 0);
-}
-
-/**
- * Git collapses ignored directories only when no tracked file needs to be visited below them.
- */
-export function ignoredUntrackedPaths(root: string): ReadonlySet<string> | null {
-  if (!isGitRepo(root)) return null;
-  const res = runGit(root, [
-    "ls-files",
-    "--others",
-    "--ignored",
-    "--exclude-standard",
-    "--directory",
-    "-z",
-  ]);
-  if (!res.ok) throw new GitTrustError(`Failed to list ignored paths: ${res.stderr}`);
-  return new Set(res.stdout.split("\0").map((item) => item.replace(/\/$/, "")));
 }
 
 function recordRenameEntry(
@@ -273,7 +277,7 @@ export function gitDiffChangedPaths(
     "ls-files",
     "--full-name",
     "--others",
-    "--exclude-standard",
+    "--exclude-per-directory=.gitignore",
     "-z",
     "--",
     ":/",
@@ -304,7 +308,7 @@ export function ignoredRootConfigs(root: string, paths: readonly string[]) {
     "ls-files",
     "--others",
     "--ignored",
-    "--exclude-standard",
+    "--exclude-per-directory=.gitignore",
     "--full-name",
     "-z",
     "--",

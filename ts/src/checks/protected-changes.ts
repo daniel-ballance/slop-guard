@@ -6,11 +6,16 @@ import { ignoredRootConfigs, gitDiffChangedPaths, listGitTreeFiles } from "../gi
 import { diskReader } from "../config-paths.ts";
 import { commitReader } from "../git-snapshot.ts";
 import { protectExtends } from "./config-extends.ts";
+import type { Visibility } from "../files-visibility.ts";
 import { weakenedShimPaths } from "./shim-metadata.ts";
 
-function protectedDiskFiles(root: string, paths: readonly string[], exact: Iterable<string> = []) {
+function protectedDiskFiles(
+  root: string,
+  paths: readonly string[],
+  visibility: Visibility | null,
+  exact: Iterable<string> = [],
+) {
   const files = new Set<string>();
-  const seen = new Set<string>();
   const queue: string[] = [];
   for (const file of [...paths, ...exact]) {
     let prefix = "";
@@ -25,8 +30,17 @@ function protectedDiskFiles(root: string, paths: readonly string[], exact: Itera
       if (prefix === file && paths.includes(file)) queue.push(prefix);
     }
   }
+  return walkProtected(root, queue, files, visibility);
+}
+function walkProtected(
+  root: string,
+  queue: string[],
+  files: Set<string>,
+  visibility: Visibility | null,
+) {
+  const seen = new Set<string>();
   for (const dir of queue) {
-    if (seen.has(dir)) continue;
+    if (seen.has(dir) || visibility?.scoped(dir)) continue;
     seen.add(dir);
     for (const item of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
       const file = dir + "/" + item.name;
@@ -41,16 +55,21 @@ function protectedDiff(
   root: string,
   read: (file: string) => string | null,
   changes: Set<string>,
-  options: { files: readonly string[]; paths: string[]; approved: boolean },
+  options: {
+    visibility: Visibility | null;
+    files: readonly string[];
+    paths: string[];
+    approved: boolean;
+  },
 ) {
   const { files, paths, approved } = options;
   const disk = diskReader(root);
   const protectedPaths = protectExtends(files, paths, read);
   if (approved) {
-    const head = protectedDiskFiles(root, paths);
+    const head = protectedDiskFiles(root, paths, options.visibility);
     for (const file of protectExtends([...head], paths, disk)) protectedPaths.add(file);
   }
-  const current = protectedDiskFiles(root, paths, protectedPaths);
+  const current = protectedDiskFiles(root, paths, options.visibility, protectedPaths);
   const allPaths = [...protectedPaths];
   for (const file of files) {
     if ((protectedPaths.has(file) || isUnderAny(file, paths)) && !current.has(file))
@@ -61,7 +80,20 @@ function protectedDiff(
     const text = disk(file);
     if (text === null || text !== read(file)) changes.add(file);
   }
-  return { allPaths, paths, protectedPaths };
+  return { allPaths, protectedPaths };
+}
+function protectedInputs(
+  config: SlopGuardConfig,
+  head: SlopGuardConfig | null,
+  visibility: Visibility | null,
+) {
+  return [
+    ...new Set([
+      ...config.protectedPaths,
+      ...(head?.protectedPaths ?? []),
+      ...(visibility?.ignoreFiles ?? []),
+    ]),
+  ];
 }
 
 /**
@@ -71,35 +103,35 @@ export function checkProtectedConfigChanges(
   root: string,
   baseSha: string,
   config: SlopGuardConfig,
-  protectConfigs: boolean,
-  head?: SlopGuardConfig | null,
+  options: { protectConfigs: boolean; visibility: Visibility | null; head: SlopGuardConfig | null },
 ): readonly Finding[] {
+  const { protectConfigs, visibility, head } = options;
   const changed = gitDiffChangedPaths(root, baseSha);
   const policies = ["slop-guard.toml", "waivers.toml"];
   const files = listGitTreeFiles(root, baseSha);
-  const candidates = new Set(changed.scoped);
-  const { allPaths, paths, protectedPaths } = protectedDiff(
+  const candidates = new Set(changed.scoped.filter((file) => !visibility?.scoped(file)));
+  const paths = protectConfigs ? protectedInputs(config, head, visibility) : policies;
+  const { allPaths, protectedPaths } = protectedDiff(
     root,
     commitReader(root, baseSha, config, false),
     candidates,
     {
       files,
-      paths: protectConfigs
-        ? [...new Set([...config.protectedPaths, ...(head?.protectedPaths ?? [])])]
-        : policies,
+      visibility,
+      paths,
       approved: !!head,
     },
   );
   const tracked = new Set(files);
   const shimChanges = new Set(changed.scoped);
-  for (const file of protectedDiskFiles(root, config.shimPaths)) {
+  for (const file of protectedDiskFiles(root, config.shimPaths, visibility)) {
     if (!tracked.has(file)) shimChanges.add(file);
   }
   const weakened = weakenedShimPaths(root, baseSha, config, [...shimChanges], tracked);
   for (const file of weakened) candidates.add(file);
   if (protectConfigs) {
-    for (const file of changed.repoWide) candidates.add(file);
-    for (const file of ignoredRootConfigs(root, allPaths)) candidates.add(file);
+    for (const file of [...changed.repoWide, ...ignoredRootConfigs(root, allPaths)])
+      if (!visibility?.skipped(file)) candidates.add(file);
   }
   return [...candidates]
     .filter(

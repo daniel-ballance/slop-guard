@@ -54,13 +54,17 @@ function processUnscannedEntry(
 /**
  * Walk `root` and return sorted non-excluded JS/TS files outside `source_roots` and `test_roots`.
  */
-export function findUnscannedCodeFiles(root: string, config: SlopGuardConfig): readonly string[] {
+export function findUnscannedCodeFiles(
+  root: string,
+  config: SlopGuardConfig,
+  excluded = diskExclusions(root, config),
+): readonly string[] {
   if (!fs.existsSync(root) || !fs.lstatSync(root).isDirectory()) {
     return [];
   }
   const found: string[] = [];
   const queue: string[] = [""];
-  const ctx = { config, excluded: diskExclusions(root, config) };
+  const ctx = { config, excluded };
 
   while (queue.length > 0) {
     const relDir = queue.pop();

@@ -1,3 +1,4 @@
+import { diskVisibility, diskExclusions } from "./files-visibility.ts";
 import { checkProtectedConfigChanges } from "./checks/protected-changes.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -52,7 +53,7 @@ export function selectPolicy(
       configChangesAllowed: [],
       basePolicyMissing: false,
     };
-    return { policy, blocking: [] };
+    return { policy, blocking: [], visibility: undefined };
   }
   return selectBase(root, options.baseRef, options);
 }
@@ -79,13 +80,12 @@ function selectBase(root: string, ref: string, options: CheckOptions) {
   checkEnclosingPolicy(root, commit);
   const baseSha = resolveMergeBase(root, commit);
   const head = options.allowConfigChanges ? loadConfig(root) : null;
-  const changes = checkProtectedConfigChanges(
-    root,
-    commit,
-    base,
-    Boolean(options.protectConfigs || head),
+  const visibility = diskVisibility(root, commit, !!head);
+  const changes = checkProtectedConfigChanges(root, commit, base, {
+    protectConfigs: Boolean(options.protectConfigs || head),
+    visibility,
     head,
-  );
+  });
   const allowed = new Set(head ? changes.map((change) => change.path) : []);
   const approved = head !== null && allowed.size > 0;
   const config = approved ? head : base;
@@ -98,15 +98,22 @@ function selectBase(root: string, ref: string, options: CheckOptions) {
     basePolicyMissing: !base.hasTsPolicy,
   };
   const blocking = approved ? [] : [...changes];
-  blocking.push(...uncoveredChanges(root, baseSha, config));
-  return { policy, blocking };
+  blocking.push(
+    ...uncoveredChanges(root, baseSha, config, diskExclusions(root, config, visibility)),
+  );
+  return { policy, blocking, visibility };
 }
 
-function uncoveredChanges(root: string, baseSha: string, config: SlopGuardConfig) {
+function uncoveredChanges(
+  root: string,
+  baseSha: string,
+  config: SlopGuardConfig,
+  excluded: (file: string) => boolean,
+) {
   const blocking = [];
   const changed = new Set(gitDiffChangedPaths(root, baseSha).scoped);
   const tracked = new Set(listGitTreeFiles(root, baseSha));
-  for (const file of findUnscannedCodeFiles(root, config)) {
+  for (const file of findUnscannedCodeFiles(root, config, excluded)) {
     if (!changed.has(file) && tracked.has(file)) continue;
     blocking.push(
       createFinding({

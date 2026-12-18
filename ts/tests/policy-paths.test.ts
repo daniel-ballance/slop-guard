@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { evaluateCheck, loadConfig, runDoctor, scanWorkingTree } from "../src/index.ts";
 
 const dirs: string[] = [];
@@ -176,7 +176,7 @@ it("keeps tracked ignored files visible outside explicit exclusions, including l
 });
 
 it.each(["venv", ".venv", "node_modules", "dist"])(
-  "prunes only ignored untracked %s inputs",
+  "keeps tracked %s inputs visible after pruning ignored directories",
   (name) => {
     const root = repo({ ".gitignore": name + "/\n" });
     const dir = "src/" + name;
@@ -186,6 +186,7 @@ it.each(["venv", ".venv", "node_modules", "dist"])(
     });
     expect(scanWorkingTree(root, loadConfig(root)).findings).toEqual([]);
     fs.writeFileSync(path.join(root, ".gitignore"), "");
+    if (name !== "dist") git(root, "add", "-f", dir + "/lib/file.ts");
     expect(scanWorkingTree(root, loadConfig(root)).findings.map((f) => f.rule)).toEqual(
       expect.arrayContaining(["no-shadow-tool-config", "no-any-outside-shims"]),
     );
@@ -412,4 +413,97 @@ it("protects extensionless extends candidates without sweeping directory content
   expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual([]);
   put(root, { "cfgdir.json": "{}" });
   expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual(["cfgdir.json"]);
+});
+
+it.each(["", "tool-cache/\n"])(
+  "keeps protected tool caches out of policy selection with ignore %s",
+  (rules) => {
+    const root = repo({
+      "slop-guard.toml": '[ts]\nextra_protected_paths=["scripts/"]',
+      ".gitignore": rules,
+      "scripts/check.sh": "exit 0",
+    });
+    put(root, {
+      "scripts/tool-cache/.gitignore": "*\n",
+      "scripts/tool-cache/README.md": "cache",
+      "scripts/node_modules/.cache/.gitignore": "*",
+      "scripts/node_modules/package.json": "{}",
+    });
+    for (const allowConfigChanges of [false, true]) {
+      const result = evaluateCheck(root, undefined, {
+        baseRef: "HEAD",
+        protectConfigs: true,
+        allowConfigChanges,
+      });
+      expect(result.violations).toEqual([]);
+      expect(result.configChangesAllowed).toEqual([]);
+      expect(result.policySource).toBe("base");
+    }
+  },
+);
+it("protects ignore files in tracked directories and refuses untrusted shadow exclusions", () => {
+  const root = repo();
+  put(root, {
+    "src/.gitignore": "dist/\n",
+    "src/dist/tsconfig.json": "{}",
+    "src/dist/evil.ts": "export const x:any=1;",
+  });
+  const options = { baseRef: "HEAD", protectConfigs: true };
+  expect(
+    evaluateCheck(root, undefined, options)
+      .violations.map((f) => f.rule)
+      .toSorted(),
+  ).toEqual(["no-any-outside-shims", "no-shadow-tool-config", "protected-config-modified"]);
+  expect(
+    evaluateCheck(root, undefined, { ...options, allowConfigChanges: true }).configChangesAllowed,
+  ).toEqual(["src/.gitignore"]);
+});
+it("does not let an edited trusted ignore file hide new code", () => {
+  const root = repo({ ".gitignore": "old/\n" });
+  put(root, { ".gitignore": "dist/\n", "dist/evil.ts": "export const x:any=1;" });
+  expect(
+    evaluateCheck(root, undefined, { baseRef: "HEAD" }).violations.map((f) => f.rule),
+  ).toContain("missing-src-tree");
+});
+it.each(["info", "global"])(
+  "isolates %s exclusions for tracked files, shadows, new code and protected paths",
+  (kind) => {
+    const root = repo({
+      "slop-guard.toml": '[ts]\nextra_protected_paths=["scripts/"]',
+      "scripts/ok.sh": "",
+    });
+    const rules = "dist/\nsrc/a.ts\nscripts/evil.sh\n";
+    if (kind === "info") put(root, { ".git/info/exclude": rules });
+    else {
+      put(root, {
+        personal: rules,
+        "global-config": `[core]\n excludesFile = ${path.join(root, "personal")}\n`,
+      });
+      vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "global-config"));
+    }
+    try {
+      const options = { baseRef: "HEAD", protectConfigs: true };
+      expect(evaluateCheck(root, undefined, options).violations).toEqual([]);
+      put(root, {
+        "dist/tsconfig.json": "{}",
+        "dist/evil.ts": "export const x:any=1;",
+        "scripts/evil.sh": "",
+      });
+      expect(
+        evaluateCheck(root, undefined, options)
+          .violations.map((f) => f.rule)
+          .toSorted(),
+      ).toEqual(["missing-src-tree", "no-shadow-tool-config", "protected-config-modified"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+it("finds bare repositories under ignored output without descending into node_modules", () => {
+  const root = repo({ ".gitignore": "dist/\nnode_modules/\n" });
+  git(root, "init", "--bare", "-q", "dist/bare");
+  git(root, "init", "-q", "node_modules/example");
+  expect(scanWorkingTree(root, loadConfig(root)).findings.map((f) => f.path)).toEqual([
+    "dist/bare",
+  ]);
 });

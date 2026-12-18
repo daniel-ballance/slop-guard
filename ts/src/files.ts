@@ -129,6 +129,7 @@ function collectDiskRoots(
   realRoot: string,
   config: SlopGuardConfig,
   findings: Finding[],
+  excluded: (file: string) => boolean,
 ): { readonly rawSourceFiles: readonly string[]; readonly rawTestFiles: readonly string[] } {
   const rawSourceFiles: string[] = [];
   const rawTestFiles: string[] = [];
@@ -151,7 +152,7 @@ function collectDiskRoots(
   const srcCtx: WalkContext = {
     realRoot,
     root,
-    excluded: diskExclusions(root, config),
+    excluded,
     collected: rawSourceFiles,
     symlinkFindings: findings,
   };
@@ -170,13 +171,7 @@ function collectDiskRoots(
     }
     walkRootDir(srcCtx, srcRoot);
   }
-  const testCtx: WalkContext = {
-    realRoot,
-    root,
-    excluded: srcCtx.excluded,
-    collected: rawTestFiles,
-    symlinkFindings: findings,
-  };
+  const testCtx: WalkContext = { ...srcCtx, collected: rawTestFiles };
   for (const testRoot of config.testRoots) {
     if (fs.existsSync(path.join(root, testRoot))) {
       walkRootDir(testCtx, testRoot);
@@ -188,10 +183,20 @@ function collectDiskRoots(
 /**
  * Discover all source, allowed JS, untyped JS, test, and unsupported files under configured roots on disk.
  */
-export function discoverFilesOnDisk(root: string, config: SlopGuardConfig): DiscoveredFiles {
+export function discoverFilesOnDisk(
+  root: string,
+  config: SlopGuardConfig,
+  excluded = diskExclusions(root, config),
+): DiscoveredFiles {
   const realRoot = fs.realpathSync(root);
   const findings: Finding[] = [];
-  const { rawSourceFiles, rawTestFiles } = collectDiskRoots(root, realRoot, config, findings);
+  const { rawSourceFiles, rawTestFiles } = collectDiskRoots(
+    root,
+    realRoot,
+    config,
+    findings,
+    excluded,
+  );
   const testSet = new Set(rawTestFiles);
   const readDisk = (relPath: string): string | null => {
     const abs = path.join(root, relPath);
