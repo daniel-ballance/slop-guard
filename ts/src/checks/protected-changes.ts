@@ -139,9 +139,11 @@ export function checkProtectedConfigChanges(
   const selected = new Set(
     [...candidates].filter((file) => weakened.has(file) || protectedPath(file)),
   );
-  if (protectConfigs) {
+  function addRepositoryPaths() {
     for (const file of objects.submodules) if (protectedPath(file)) selected.add(file);
     const prefix = getGitPrefix(root);
+    if (prefix && (config.protectRepoApproval || head?.protectRepoApproval))
+      selected.add(path.posix.relative("/" + prefix, "/" + APPROVAL_FILE));
     for (const file of [
       ...changed.repoWide,
       ...objects.repoModules,
@@ -151,6 +153,7 @@ export function checkProtectedConfigChanges(
         selected.add(path.posix.relative("/" + prefix, "/" + file));
     }
   }
+  if (protectConfigs) addRepositoryPaths();
   selected.delete(APPROVAL_FILE);
   const rows = objects
     .rows([...selected].toSorted(comparePaths))

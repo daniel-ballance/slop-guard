@@ -155,3 +155,78 @@ it("rejects a matching full diff that lost a protected change after the first sc
     configChangesAllowed: [".editorconfig"],
   });
 });
+
+it("treats a record beyond the TOML nesting limit as malformed", () => {
+  const root = repo("[ts]");
+  fs.writeFileSync(path.join(root, "slop-guard.toml"), "[ts]\n");
+  recordApproval(root);
+  const file = path.join(root, APPROVAL_FILE);
+  const nested = "[python]\npaths=" + "[".repeat(10000) + "]".repeat(10000);
+  const text = fs.readFileSync(file, "utf8") + nested;
+  fs.writeFileSync(file, text);
+  const run = capture();
+  expect(run(["check", root, "--base", "HEAD", "--json"])).toMatchObject({
+    code: 1,
+    json: {
+      policy_source: "base",
+      violations: [
+        { path: "slop-guard.toml" },
+        { path: APPROVAL_FILE, message: expect.stringContaining("cannot be read") },
+      ],
+    },
+  });
+  expect(approve(root, "HEAD", true, () => "approve")).toBe(2);
+  expect(fs.readFileSync(file, "utf8")).toBe(text);
+});
+
+it.each([
+  [
+    "excessive nesting",
+    "slop-guard.toml",
+    "[ts]\nsource_roots=" + "[".repeat(10000) + "]".repeat(10000),
+  ],
+  ["a NUL in a source root", "slop-guard.toml", '[ts]\nsource_roots=["src\\u0000"]'],
+  [
+    "a NUL in a generated path",
+    "slop-guard.toml",
+    '[[ts.generated_copies]]\nsource="src/a.ts"\ntargets=["src/\\u0000.ts"]',
+  ],
+  ["a NUL in a workspace pattern", "package.json", '{"workspaces":["packages/\\u0000"]}'],
+])("treats %s in the head configuration as a failed full diff", (_reason, file, content) => {
+  const root = repo("[ts]");
+  const target = path.join(root, file);
+  fs.writeFileSync(target, file === "package.json" ? "{}" : "[ts]\n");
+  recordApproval(root);
+  fs.writeFileSync(target, content);
+  const run = capture();
+  const args = ["check", root, "--base", "HEAD", "--protect-configs", "--json"];
+  const withRecord = run(args);
+  expect(withRecord).toMatchObject({
+    code: 1,
+    json: { policy_source: "base", violations: [{ path: file }] },
+  });
+  expect(run(["approve", root, "--base", "HEAD"])).toMatchObject({ code: 2, stdout: "" });
+  fs.unlinkSync(path.join(root, APPROVAL_FILE));
+  expect(run(args)).toEqual(withRecord);
+});
+
+it("rejects a control character protected only by the head policy even with ordinary findings", () => {
+  const root = repo("[ts]");
+  fs.writeFileSync(path.join(root, "slop-guard.toml"), '[ts]\nextra_protected_paths=["gates/"]');
+  recordApproval(root);
+  fs.mkdirSync(path.join(root, "gates"));
+  fs.writeFileSync(path.join(root, "gates/bad\x01"), "run");
+  const run = capture();
+  const args = ["check", root, "--base", "HEAD", "--protect-configs", "--json"];
+  const result = run(args);
+  expect(result).toMatchObject({
+    code: 1,
+    json: { policy_source: "base", violations: [{ path: "slop-guard.toml" }] },
+  });
+  expect(run(["approve", root, "--base", "HEAD"])).toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining("gates/bad\\u0001"),
+  });
+  fs.unlinkSync(path.join(root, APPROVAL_FILE));
+  expect(run(args)).toEqual(result);
+});

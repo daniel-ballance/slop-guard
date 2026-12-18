@@ -207,18 +207,19 @@ function buildToolConfig(
     tree,
   );
   const extraProtected = asStrArray(ts["extra_protected_paths"], [], "extra_protected_paths", tree);
+  const protectedPaths = new Set([
+    ...defaults.protectedPaths,
+    ...baseProtected,
+    ...baseAllowed,
+    ...extraAllowed,
+    ...extraProtected,
+  ]);
+  const protectRepoApproval = protectedPaths.delete(APPROVAL_FILE);
   return {
     explicitToolConfigs: [...(ts["allowed_tool_configs"] ? baseAllowed : []), ...extraAllowed],
     allowedToolConfigs: [...new Set([...baseAllowed, ...extraAllowed])],
-    protectedPaths: [
-      ...new Set([
-        ...defaults.protectedPaths,
-        ...baseProtected,
-        ...baseAllowed,
-        ...extraAllowed,
-        ...extraProtected,
-      ]),
-    ].filter((file) => file !== APPROVAL_FILE),
+    protectedPaths: [...protectedPaths],
+    protectRepoApproval,
   };
 }
 

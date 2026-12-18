@@ -181,14 +181,8 @@ function checkApproval(root: string, context: Base, changes: readonly Finding[])
   try {
     const { config, changes: rows } = fullDiff(root, context);
     const expected = approvalFor(rows);
-    if (
-      !matchesApproval(
-        record,
-        expected,
-        changes.map((change) => change.path),
-      )
-    )
-      return denied(mismatch);
+    const required = changes.map((change) => change.path);
+    if (!matchesApproval(record, expected, required)) return denied(mismatch);
     return { approved: { config, paths: expected.paths }, blocking: [] };
   } catch {
     return denied();

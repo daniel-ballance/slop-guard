@@ -496,3 +496,28 @@ it.each([
     file === "tsconfig.json" ? [0, 1] : [1, 1],
   );
 });
+
+it("exempts only the checked root record when its name is protected above and below it", () => {
+  const root = repo();
+  const member = path.join(root, "app");
+  fs.mkdirSync(path.join(member, "src"), { recursive: true });
+  write(member, "src/a.ts", "export {};");
+  write(member, policy, '[ts]\nextra_protected_paths=["slop-guard.approval","gates/"]');
+  commit(root);
+  fs.mkdirSync(path.join(member, "gates"));
+  const paths = ["../slop-guard.approval", "gates/slop-guard.approval"];
+  for (const file of paths) write(member, file, "ordinary file");
+  expect(evaluateCheck(member, undefined, options).violations.map((v) => v.path)).toEqual(paths);
+  recordApproval(member);
+  expect(readApproval(member, "ts")?.paths).toEqual(paths);
+  expect(evaluateCheck(member, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    configChangesAllowed: paths,
+  });
+  for (const file of paths) {
+    write(member, file, "changed");
+    expect(evaluateCheck(member, undefined, options).policySource).toBe("base");
+    write(member, file, "ordinary file");
+  }
+});

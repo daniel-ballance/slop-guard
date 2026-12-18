@@ -19,6 +19,7 @@ function workspaceSegments(pattern: string): string[] {
   const parts = normalizeRelPath(pattern).split("/");
   if (
     parts[0]?.startsWith("!") ||
+    pattern.includes("\0") ||
     path.win32.isAbsolute(pattern) ||
     parts.some(
       (part) =>

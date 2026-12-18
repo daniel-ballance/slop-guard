@@ -42,6 +42,7 @@ export interface SlopGuardConfig {
   readonly layerRules: readonly LayerRule[];
   readonly allowedMagicComments: readonly string[];
   readonly protectedPaths: readonly string[];
+  readonly protectRepoApproval?: boolean;
   readonly disabledRules: readonly string[];
   readonly authoritativeLockfile: AuthoritativeLockfile | null;
   readonly react: boolean;

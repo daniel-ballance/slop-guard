@@ -167,34 +167,37 @@ it("hashes raw link bytes without normalizing or following linked directories", 
   );
 });
 
-it("keeps repository and member names distinct through a linked checked root", () => {
-  const root = repo();
-  const member = path.join(root, "packages/lib");
-  fs.mkdirSync(path.join(member, "src"), { recursive: true });
-  fs.writeFileSync(path.join(member, "src/a.ts"), "export {};");
-  git(root, "add", ".");
-  commitIndex(root);
-  fs.writeFileSync(path.join(member, "slop-guard.toml"), "[ts]");
-  fs.writeFileSync(path.join(member, "package.json"), "{}");
-  fs.writeFileSync(path.join(root, "package.json"), '{"name":"root"}');
-  const alias = path.join(repo(), "alias");
-  fs.symlinkSync(member, alias);
-  const paths = ["../../package.json", "package.json", "slop-guard.toml"];
-  expect(evaluateCheck(alias, undefined, options).violations.map((f) => f.path)).toEqual(paths);
-  recordApproval(alias);
-  const approved = [...paths, "src/"];
-  expect(readApproval(member, "ts")?.paths).toEqual(approved);
-  expect(evaluateCheck(alias, undefined, options)).toMatchObject({
-    ok: true,
-    policySource: "head",
-    configChangesAllowed: approved,
-  });
-  fs.writeFileSync(path.join(member, "package.json"), "{ }");
-  expect(evaluateCheck(alias, undefined, options).policySource).toBe("base");
-  fs.writeFileSync(path.join(member, "package.json"), "{}");
-  fs.writeFileSync(path.join(root, "package.json"), "{ }");
-  expect(evaluateCheck(member, undefined, options).policySource).toBe("base");
-});
+it.each(["inside", "outside"])(
+  "keeps paths distinct through a linked checked root %s the repository",
+  (location) => {
+    const root = repo();
+    const member = path.join(root, "packages/lib");
+    fs.mkdirSync(path.join(member, "src"), { recursive: true });
+    fs.writeFileSync(path.join(member, "src/a.ts"), "export {};");
+    git(root, "add", ".");
+    commitIndex(root);
+    fs.writeFileSync(path.join(member, "slop-guard.toml"), "[ts]");
+    fs.writeFileSync(path.join(member, "package.json"), "{}");
+    fs.writeFileSync(path.join(root, "package.json"), '{"name":"root"}');
+    const alias = path.join(location === "inside" ? root : repo(), "alias");
+    fs.symlinkSync(member, alias);
+    const paths = ["../../package.json", "package.json", "slop-guard.toml"];
+    expect(evaluateCheck(alias, undefined, options).violations.map((f) => f.path)).toEqual(paths);
+    recordApproval(alias);
+    const approved = [...paths, "src/"];
+    expect(readApproval(member, "ts")?.paths).toEqual(approved);
+    expect(evaluateCheck(alias, undefined, options)).toMatchObject({
+      ok: true,
+      policySource: "head",
+      configChangesAllowed: approved,
+    });
+    fs.writeFileSync(path.join(member, "package.json"), "{ }");
+    expect(evaluateCheck(alias, undefined, options).policySource).toBe("base");
+    fs.writeFileSync(path.join(member, "package.json"), "{}");
+    fs.writeFileSync(path.join(root, "package.json"), "{ }");
+    expect(evaluateCheck(member, undefined, options).policySource).toBe("base");
+  },
+);
 
 it("binds mode-only changes but omits unchanged symbolic links from both diffs", () => {
   const root = repo('[ts]\nextra_protected_paths=["gates/"]');
@@ -470,3 +473,28 @@ it("keeps rename detection independent of repository diff limits and ordering", 
   expect(gitDiffRenames(root, base)).toEqual(renames);
   expect(evaluateCheck(root, undefined, options).ok).toBe(true);
 });
+
+it.each(["120000", "160000"])(
+  "ignores index mode %s for a regular file with core.fileMode disabled",
+  (mode) => {
+    const root = repo('[ts]\nextra_protected_paths=["gates/"]');
+    const file = "gates/entry";
+    const id = git(root, "rev-parse", mode === "160000" ? "HEAD" : "HEAD:src/a.ts");
+    git(root, "update-index", "--add", "--cacheinfo", mode + "," + id + "," + file);
+    commitIndex(root);
+    git(root, "config", "core.fileMode", "false");
+    fs.mkdirSync(path.join(root, "gates"));
+    fs.writeFileSync(path.join(root, file), "run", { mode: 0o755 });
+    const head = "100644:" + git(root, "hash-object", "--", file);
+    recordApproval(root);
+    expect(readApproval(root, "ts")).toEqual(
+      approvalFor([{ path: file, base: mode + ":" + id, head }]),
+    );
+    fs.chmodSync(path.join(root, file), 0o644);
+    expect(evaluateCheck(root, undefined, options)).toMatchObject({
+      ok: true,
+      policySource: "head",
+      configChangesAllowed: [file],
+    });
+  },
+);
