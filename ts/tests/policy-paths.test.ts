@@ -287,7 +287,18 @@ it("protects newly discovered workspace configs even without a change to a base 
   recordApproval(root);
   expect(readApproval(root, "ts")?.paths).toEqual(["packages/new/package.json"]);
   const options = { baseRef: "HEAD", protectConfigs: true };
-  expect(evaluateCheck(root, undefined, options).policySource).toBe("base");
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    configChangesAllowed: ["packages/new/package.json"],
+  });
+  put(root, { "packages/new/package.json": "{ }" });
+  const stale = evaluateCheck(root, undefined, options);
+  expect(stale.policySource).toBe("base");
+  expect(stale.violations.map((finding) => finding.path)).toEqual([
+    "packages/new/src/b.ts",
+    "packages/new/package.json",
+  ]);
   put(root, { "slop-guard.toml": "[ts]" });
   recordApproval(root);
   const result = evaluateCheck(root, undefined, options);

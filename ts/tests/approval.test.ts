@@ -386,3 +386,65 @@ it("binds approval to what was displayed before prompting", () => {
   write(root, policy, "[ts]");
   expect(evaluateCheck(root, undefined, options).policySource).toBe("head");
 });
+
+it("binds untracked protected directories hidden by a changed ignore rule", () => {
+  const root = repo("[ts]");
+  const workflow = ".github/workflows/x.yml";
+  fs.mkdirSync(path.join(root, ".github/workflows"), { recursive: true });
+  write(root, ".gitignore", ".github/\n");
+  write(root, workflow, "name: v1\n");
+  const paths = [workflow, ".gitignore"];
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual(paths);
+  recordApproval(root);
+  expect(readApproval(root, "ts")?.paths).toEqual(paths);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    configChangesAllowed: paths,
+  });
+  write(root, workflow, "name: v2\n");
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([
+    ...paths,
+    APPROVAL_FILE,
+  ]);
+});
+
+it("drops deleted inferred source roots after approved workspace removal", () => {
+  const root = repo("[ts]");
+  fs.rmSync(path.join(root, "src"), { recursive: true });
+  write(root, "package.json", '{"workspaces":["packages/*"]}');
+  for (const member of ["packages/a", "packages/b"]) {
+    fs.mkdirSync(path.join(root, member, "src"), { recursive: true });
+    write(root, member + "/package.json", "{}");
+    write(root, member + "/src/x.ts", "export {};");
+  }
+  commit(root);
+  fs.rmSync(path.join(root, "packages/b"), { recursive: true });
+  recordApproval(root);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    config: { sourceRoots: ["packages/a/src"] },
+    configChangesAllowed: ["packages/b/package.json"],
+  });
+});
+
+it("treats an unreadable head policy as a mismatch only when approval is needed", () => {
+  const root = repo("[ts]");
+  write(root, policy, "[ts]\n");
+  recordApproval(root);
+  write(root, policy, "[ts");
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    policySource: "base",
+    violations: [
+      { path: policy },
+      { path: APPROVAL_FILE, message: expect.stringContaining("covers different changes") },
+    ],
+  });
+  write(root, policy, "[ts]");
+  write(root, "package.json", '{"workspaces":["!unsupported"]}');
+  expect(evaluateCheck(root, undefined, { baseRef: "HEAD" })).toMatchObject({
+    ok: true,
+    policySource: "base",
+    configChangesAllowed: [],
+  });
+});

@@ -304,3 +304,23 @@ it("protects surviving shim changes after deletion even with a changed tag and b
       .violations,
   ).toContainEqual(expect.objectContaining({ path: moved, rule: "protected-config-modified" }));
 });
+
+it("includes a moved shim under a newly ignored directory in the full protected diff", () => {
+  const root = repo('shim_paths=["src/_shims"]');
+  const old = "src/_shims/old.ts";
+  put(root, old, shim("review-by: 2020-01-01"));
+  const baseRef = commit(root);
+  fs.unlinkSync(path.join(root, old));
+  const moved = "src/_shims/sub/new.ts";
+  put(root, ".gitignore", "src/_shims/sub/\n");
+  put(root, moved, shim("review-by: 2027-02-01"));
+  const options = { baseRef, todayIso: "2026-12-17" };
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toContain(moved);
+  recordApproval(root, baseRef);
+  expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual([
+    ".gitignore",
+    moved,
+  ]);
+  put(root, moved, shim("review-by: 2027-03-01"));
+  expect(evaluateCheck(root, undefined, options).policySource).toBe("base");
+});

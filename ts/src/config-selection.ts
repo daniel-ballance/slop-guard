@@ -82,30 +82,32 @@ function loadBase(root: string, ref: string) {
   const commit = base.policySha;
   if (!commit) throw new GitTrustError("Expected a verified --base commit.");
   checkEnclosingPolicy(root, commit);
-  return { base, commit, baseSha: resolveMergeBase(root, commit) };
+  return {
+    base,
+    commit,
+    baseSha: resolveMergeBase(root, commit),
+    visibility: diskVisibility(root, commit),
+  };
 }
 
 type Base = ReturnType<typeof loadBase>;
 
-function fullDiff(root: string, { base, commit }: Base) {
-  const head = loadConfig(root);
-  const visibility = diskVisibility(root, commit, true);
+function fullDiff(root: string, { base, commit, visibility }: Base, head: SlopGuardConfig) {
   const changes = checkProtectedConfigChanges(root, commit, base, {
     protectConfigs: true,
     visibility,
     head,
   });
-  const rows = approvalRows(
+  return approvalRows(
     root,
     commit,
     changes.map((change) => change.path),
   );
-  return { rows, head, visibility };
 }
 
 export function changesToApprove(root: string, ref: string) {
   checkLocalRoot(root);
-  return fullDiff(root, loadBase(root, ref)).rows;
+  return fullDiff(root, loadBase(root, ref), loadConfig(root));
 }
 
 function recordFinding(message: string) {
@@ -118,12 +120,17 @@ function recordFinding(message: string) {
   });
 }
 
+function approvedConfig(root: string, base: SlopGuardConfig, head: SlopGuardConfig) {
+  if (head.hasExplicitSourceRoots || base.hasExplicitSourceRoots) return head;
+  const retained = base.sourceRoots.filter((dir) => fs.existsSync(path.join(root, dir)));
+  return { ...head, sourceRoots: [...new Set([...retained, ...head.sourceRoots])].toSorted() };
+}
+
 function checkApproval(root: string, context: Base, changes: readonly Finding[]) {
   const denied = (message?: string) => ({
     approved: null,
-    blocking: message ? [...changes, recordFinding(message)] : changes,
+    blocking: message && changes.length ? [...changes, recordFinding(message)] : changes,
   });
-  if (!changes.length) return denied();
   let record;
   try {
     record = readApproval(root, "ts");
@@ -133,36 +140,31 @@ function checkApproval(root: string, context: Base, changes: readonly Finding[])
     );
   }
   if (!record) return denied();
-  const { rows, head, visibility } = fullDiff(root, context);
-  const expected = approvalFor(rows);
-  if (!matchesApproval(record, expected)) {
-    return denied(
-      "The record covers different changes. An owner must re-run slop-guard-ts approve --base <ref> at a terminal and commit slop-guard.approval.",
-    );
+  const mismatch =
+    "The record covers different changes. An owner must re-run slop-guard-ts approve --base <ref> at a terminal and commit slop-guard.approval.";
+  let head;
+  try {
+    head = loadConfig(root);
+  } catch {
+    return denied(mismatch);
   }
-  const { base } = context;
-  const config =
-    head.hasExplicitSourceRoots || base.hasExplicitSourceRoots
-      ? head
-      : {
-          ...head,
-          sourceRoots: [...new Set([...base.sourceRoots, ...head.sourceRoots])].toSorted(),
-        };
-  return { approved: { config, visibility, paths: expected.paths }, blocking: [] };
+  const expected = approvalFor(fullDiff(root, context, head));
+  if (!expected.paths.length || !matchesApproval(record, expected)) return denied(mismatch);
+  const config = approvedConfig(root, context.base, head);
+  return { approved: { config, paths: expected.paths }, blocking: [] };
 }
 
 function selectBase(root: string, ref: string, options: CheckOptions) {
   const context = loadBase(root, ref);
   const { base, commit, baseSha } = context;
-  const ordinary = diskVisibility(root, commit);
   const changes = checkProtectedConfigChanges(root, commit, base, {
     protectConfigs: Boolean(options.protectConfigs),
-    visibility: ordinary,
+    visibility: context.visibility,
     head: null,
   });
   const { approved, blocking } = checkApproval(root, context, changes);
   const config = approved?.config ?? base;
-  const visibility = approved?.visibility ?? ordinary;
+  const visibility = approved ? diskVisibility(root, commit, true) : context.visibility;
   const policy: PolicySelection = {
     config,
     baseSha,

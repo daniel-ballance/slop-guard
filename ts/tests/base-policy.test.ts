@@ -207,14 +207,37 @@ it.each(["slop-guard.toml", "waivers.toml", "pnpm-lock.yaml"])(
       fs.unlinkSync(link);
       fs.symlinkSync(target, link);
     }
-    for (const command of [["check", root], args]) {
-      expect(run(command)).toMatchObject({
-        code: 2,
-        stderr: expect.stringMatching(/symlink/i),
-      });
-    }
+    const symlinkError = { code: 2, stderr: expect.stringMatching(/symlink/i) };
+    expect(run(["check", root])).toMatchObject(symlinkError);
+    const mismatch = {
+      code: 1,
+      json: {
+        policy_source: "base",
+        violations: [
+          { path: file, blocking: true },
+          {
+            path: "slop-guard.approval",
+            blocking: true,
+            message: expect.stringContaining("covers different changes"),
+          },
+          { path: file, rule: "escaping-symlink", blocking: true },
+        ],
+      },
+    };
+    expect(run([...args, "--json"])).toMatchObject(
+      file === "pnpm-lock.yaml" ? symlinkError : mismatch,
+    );
   },
 );
+
+it.each(["slop-guard.toml", "waivers.toml"])("refuses to approve linked %s", (file) => {
+  const root = repo();
+  fs.symlinkSync("src/a.ts", path.join(root, file));
+  expect(capture()(["approve", root, "--base", "HEAD"])).toMatchObject({
+    code: 2,
+    stderr: expect.stringMatching(/symlink/i),
+  });
+});
 
 it("identifies enclosing policy and protects repo-wide untracked changes for independent members", () => {
   const root = repo("[ts]");
