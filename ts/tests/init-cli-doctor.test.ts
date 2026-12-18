@@ -227,7 +227,7 @@ it("rejects init targets below a symlinked parent", () => {
 it("uses the released action pin in generated and reference workflows", () => {
   const root = makeTempRepo({ "src/a.ts": "export {};" });
   applyInit(root, { includeGithub: true });
-  const expected = "daniel-ballance/slop-guard/ts@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5";
+  const expected = "daniel-ballance/slop-guard/ts@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43";
   for (const file of [
     path.join(root, ".github/workflows/slop-guard-ts.yml"),
     path.resolve(import.meta.dirname, "../../reference-ts/.github/workflows/ci.yml"),

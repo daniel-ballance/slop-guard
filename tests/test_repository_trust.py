@@ -215,7 +215,7 @@ def test_initializer_approves_only_present_configs_and_pins_release(repo):
     for name in ("_shims/", "scripts/check.py"):
         assert name in owners
     workflow = (repo / ".github/workflows/slop-guard.yml").read_text()
-    assert "daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5" in workflow
+    assert "daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43" in workflow
     assert "policy-ref" not in workflow
     approval = "${{ github.event_name == 'push' && !github.event.created && 'true' || 'false' }}"
     assert f'allow-config-changes: "{approval}"' in workflow
