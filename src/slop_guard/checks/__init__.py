@@ -2,8 +2,10 @@
 
 from slop_guard.checks.comments import check_bare_strings, check_comments
 from slop_guard.checks.configs import (
+    ProtectedPath,
     TrustScan,
     check_protected_config_changes,
+    collect_protected_paths,
     inspect_trust,
 )
 from slop_guard.checks.escapes import check_escapes_and_monkey_patches
@@ -13,6 +15,7 @@ from slop_guard.checks.structure import check_duplication, check_size_and_struct
 from slop_guard.checks.test_integrity import check_test_file
 
 __all__ = [
+    "ProtectedPath",
     "TrustScan",
     "check_bare_strings",
     "check_comments",
@@ -23,6 +26,7 @@ __all__ = [
     "check_shim_policy",
     "check_size_and_structure",
     "check_test_file",
+    "collect_protected_paths",
     "inspect_trust",
     "load_locked_versions",
 ]

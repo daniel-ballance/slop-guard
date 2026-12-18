@@ -1,5 +1,6 @@
 """Exercise policy discovery and trust boundaries in a mixed repository."""
 
+import io
 import json
 import re
 import subprocess
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from slop_guard.approval import ApproveStreams, run_approve
 from slop_guard.cli import main
 from slop_guard.config import load_config
 from slop_guard.doctor import run_doctor
@@ -78,6 +80,20 @@ def _diff(repo: Path, *, protect: bool = False):
     return evaluate_check(repo, base_ref="HEAD", protect_configs=protect)
 
 
+def _approve(repo: Path, base_ref: str = "HEAD") -> None:
+    rc = run_approve(
+        repo,
+        base_ref,
+        io=ApproveStreams(
+            is_tty=lambda: True,
+            prompt=lambda _: "approve",
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        ),
+    )
+    assert rc == 0
+
+
 def test_doctor_init_and_existing_ts_policy(repo: Path):
     report = run_doctor(repo)
     assert report.nested_projects == (PROJECT,)
@@ -123,7 +139,8 @@ def test_first_adoption_requires_owner_approval(repo: Path, capsys):
         "no-shadow-tool-config",
     }
     assert data["resolved_count"] == 0
-    assert main([*args, "--allow-config-changes"]) == 0
+    _approve(repo)
+    assert main(args) == 0
     assert json.loads(capsys.readouterr().out)["grandfathered_count"] == 1
     _commit(repo)
     assert main(args) == 0
@@ -136,12 +153,9 @@ def test_trusted_config_protects_gate_nested_files_and_lock(adopted: Path, capsy
             out.write("\n")
     result = _diff(adopted, protect=True)
     assert {v.path for v in result.violations if v.blocking} == paths
-    assert (
-        main(
-            ["check", str(adopted), "--base", "HEAD", "--protect-configs", "--allow-config-changes"]
-        )
-        == 0
-    )
+    _approve(adopted)
+    assert main(["check", str(adopted), "--base", "HEAD", "--protect-configs"]) == 0
+    capsys.readouterr()
     _write(adopted, f"{SRC}/pytest.toml", "[pytest]")
     _write(adopted, f"{SRC}/.pytest.toml", "[pytest]")
     assert len(_diff(adopted).violations) == 2

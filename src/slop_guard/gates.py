@@ -2,12 +2,105 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from pathlib import Path
 
 from slop_guard.findings import Finding
 from slop_guard.junit_gate import JUnitSummary, evaluate_junit_xml
 
-__all__ = ["JUnitSummary", "MutmutSummary", "evaluate_junit_xml", "evaluate_mutmut_output"]
+__all__ = [
+    "GateConfig",
+    "JUnitSummary",
+    "MutmutSummary",
+    "evaluate_junit_xml",
+    "evaluate_mutmut_output",
+    "run_optional_gates",
+    "validate_gate_args",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class GateConfig:
+    """Validated optional JUnit and mutmut gate parameters."""
+
+    junit_reports: tuple[tuple[str, int], ...]
+    mutmut_results: str | None
+    mutmut_min_score: float
+
+
+def _report_identity(path: str) -> tuple[int, int]:
+    report = Path(path)
+    if not report.is_file():
+        msg = f"Expected a regular report file, got {path!r}"
+        raise ValueError(msg)
+    info = report.stat()
+    return info.st_dev, info.st_ino
+
+
+def validate_gate_args(
+    junit: list[str],
+    min_tests: list[int] | None,
+    mutmut_results: list[str] | None,
+    mutmut_min_score: list[float] | None,
+) -> GateConfig:
+    """Validate CLI JUnit and mutmut report arguments and floors."""
+    if min_tests is not None and len(min_tests) != len(junit):
+        msg = "Supply one --min-tests per --junit report, or omit all floors"
+        raise ValueError(msg)
+    if mutmut_min_score is not None and mutmut_results is None:
+        msg = "--mutmut-min-score requires --mutmut-results"
+        raise ValueError(msg)
+    floors = [1] * len(junit) if min_tests is None else min_tests
+    if len({_report_identity(path) for path in junit}) != len(junit):
+        msg = "Repeated --junit reports must use distinct files"
+        raise ValueError(msg)
+    if len(mutmut_results or []) > 1 or len(mutmut_min_score or []) > 1:
+        msg = "Specify only one mutmut report and threshold per check"
+        raise ValueError(msg)
+    score = (mutmut_min_score or [0.80])[0]
+    results = (mutmut_results or [None])[0]
+    if results is not None:
+        _report_identity(results)
+    if any(n < 1 for n in floors):
+        msg = f"--min-tests must be >= 1, got {floors}"
+        raise ValueError(msg)
+    if math.isnan(score) or score <= 0.0 or score > 1.0:
+        msg = f"--mutmut-min-score must be in (0, 1], got {score}"
+        raise ValueError(msg)
+    return GateConfig(
+        junit_reports=tuple(zip(junit, floors, strict=True)),
+        mutmut_results=results,
+        mutmut_min_score=score,
+    )
+
+
+def run_optional_gates(
+    gate_config: GateConfig,
+    extra_findings: list[Finding],
+) -> dict[str, object]:
+    """Evaluate validated JUnit and mutmut reports and collect findings."""
+    gate_payload: dict[str, object] = {}
+    summaries: dict[str, object] = {}
+    for path, floor in gate_config.junit_reports:
+        summary, findings = evaluate_junit_xml(Path(path), min_tests=floor)
+        summaries[path] = summary.to_dict()
+        extra_findings.extend(findings)
+    if len(summaries) == 1:
+        gate_payload["junit"] = next(iter(summaries.values()))
+    elif summaries:
+        gate_payload["junit_reports"] = summaries
+
+    if gate_config.mutmut_results is not None:
+        raw_mutmut = Path(gate_config.mutmut_results).read_text(encoding="utf-8")
+        mutmut_summary, mutmut_findings = evaluate_mutmut_output(
+            raw_mutmut,
+            min_score=gate_config.mutmut_min_score,
+            report_name=gate_config.mutmut_results,
+        )
+        gate_payload["mutmut"] = mutmut_summary.to_dict()
+        extra_findings.extend(mutmut_findings)
+    return gate_payload
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import tempfile
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from slop_guard.checks import check_protected_config_changes, inspect_trust
+from slop_guard.approval import resolve_protected_changes
+from slop_guard.checks import inspect_trust
 from slop_guard.config import Waiver, load_config
 from slop_guard.findings import Finding
 from slop_guard.git import (
@@ -242,31 +243,21 @@ def evaluate_check(
     base_ref: str | None = None,
     today: date | None = None,
     protect_configs: bool = False,
-    allow_config_changes: bool = False,
 ) -> RatchetResult:
     """Select one policy for the entire run, including version and waiver checks."""
-    if base_ref is None and (protect_configs or allow_config_changes):
-        msg = "--protect-configs and --allow-config-changes each require --base"
+    if base_ref is None and protect_configs:
+        msg = "--protect-configs requires --base"
         raise GitTrustError(msg)
     base_tip = rev_parse_commit(root, base_ref) if base_ref is not None else None
     config = load_config(root, base_ref=base_tip)
+    trust = inspect_trust(root, config)
     allowed: tuple[str, ...] = ()
     added: tuple[str, ...] = ()
     findings: list[Finding] = []
-    head = load_config(root, base_files=config.base_files) if allow_config_changes else None
-    trust = inspect_trust(root, head or config)
     if base_tip is not None:
-        findings = check_protected_config_changes(
-            trust, base_tip, config, extended=protect_configs or allow_config_changes, head=head
+        config, trust, findings, allowed, added = resolve_protected_changes(
+            root, base_tip, config, trust, protect_configs=protect_configs
         )
-        if findings and head is not None:
-            allowed = tuple(f.path for f in findings)
-            if head.implicit_sources:
-                baseline = set(config.inferred_sources)
-                added = tuple(sorted(set(head.source_roots) - baseline))
-                head = replace(head, source_roots=tuple(sorted(baseline.union(head.source_roots))))
-            config = head
-            findings = []
 
     if mismatch := _check_required_version(config.required_version, config.policy_path):
         findings.append(mismatch)

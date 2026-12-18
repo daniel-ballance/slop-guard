@@ -1,85 +1,31 @@
-"""Command-line interface for slop-guard (`init`, `check`, `explain`, `doctor`)."""
+"""Command-line interface for slop-guard (`init`, `check`, `approve`, `explain`, `doctor`)."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import sys
 from pathlib import Path
 
+from slop_guard.approval import run_approve
 from slop_guard.doctor import run_doctor
 from slop_guard.findings import RULE_CATALOG, Finding
-from slop_guard.gates import evaluate_junit_xml, evaluate_mutmut_output
+from slop_guard.gates import run_optional_gates, validate_gate_args
 from slop_guard.git import GitTrustError, git_top_level
 from slop_guard.init import apply_init
 from slop_guard.ratchet import ENGINE_VERSION, evaluate_check
 
-
-def _report_identity(path: str) -> tuple[int, int]:
-    report = Path(path)
-    if not report.is_file():
-        msg = f"Expected a regular report file, got {path!r}"
-        raise ValueError(msg)
-    info = report.stat()
-    return info.st_dev, info.st_ino
-
-
-def _validate_check_bounds(args: argparse.Namespace) -> None:
-    reports = args.junit
-    if args.min_tests is not None and len(args.min_tests) != len(reports):
-        msg = "Supply one --min-tests per --junit report, or omit all floors"
-        raise ValueError(msg)
-    if args.mutmut_min_score is not None and args.mutmut_results is None:
-        msg = "--mutmut-min-score requires --mutmut-results"
-        raise ValueError(msg)
-    if args.min_tests is None:
-        args.min_tests = [1] * len(reports)
-    if len({_report_identity(path) for path in reports}) != len(reports):
-        msg = "Repeated --junit reports must use distinct files"
-        raise ValueError(msg)
-    if len(args.mutmut_results or []) > 1 or len(args.mutmut_min_score or []) > 1:
-        msg = "Specify only one mutmut report and threshold per check"
-        raise ValueError(msg)
-    args.mutmut_min_score = (args.mutmut_min_score or [0.80])[0]
-    args.mutmut_results = (args.mutmut_results or [None])[0]
-    if args.mutmut_results is not None:
-        _report_identity(args.mutmut_results)
-    if any(n < 1 for n in args.min_tests):
-        msg = f"--min-tests must be >= 1, got {args.min_tests}"
-        raise ValueError(msg)
-    score = args.mutmut_min_score
-    if math.isnan(score) or score <= 0.0 or score > 1.0:
-        msg = f"--mutmut-min-score must be in (0, 1], got {score}"
-        raise ValueError(msg)
-
-
-def _run_optional_gates(
-    args: argparse.Namespace,
-    extra_findings: list[Finding],
-) -> dict[str, object]:
-    gate_payload: dict[str, object] = {}
-    summaries = {}
-    for path, floor in zip(args.junit, args.min_tests, strict=True):
-        summary, findings = evaluate_junit_xml(Path(path), min_tests=floor)
-        summaries[path] = summary.to_dict()
-        extra_findings.extend(findings)
-    if len(summaries) == 1:
-        gate_payload["junit"] = next(iter(summaries.values()))
-    elif summaries:
-        gate_payload["junit_reports"] = summaries
-
-    if args.mutmut_results is not None:
-        raw_mutmut = Path(args.mutmut_results).read_text(encoding="utf-8")
-        mutmut_summary, mutmut_findings = evaluate_mutmut_output(
-            raw_mutmut,
-            min_score=args.mutmut_min_score,
-            report_name=args.mutmut_results,
-        )
-        gate_payload["mutmut"] = mutmut_summary.to_dict()
-        extra_findings.extend(mutmut_findings)
-    return gate_payload
+_REMOVED_FLAGS: tuple[tuple[str, str], ...] = (
+    ("--policy-ref", "policy is now read from --base."),
+    (
+        "--allow-config-changes",
+        (
+            "--allow-config-changes was removed in 0.3.0. "
+            "An owner records approval with `slop-guard approve --base <ref>`."
+        ),
+    ),
+)
 
 
 def _root(path: str) -> Path:
@@ -106,24 +52,25 @@ def _root(path: str) -> Path:
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
-    _validate_check_bounds(args)
+    gate_config = validate_gate_args(
+        args.junit, args.min_tests, args.mutmut_results, args.mutmut_min_score
+    )
     root = _root(args.path)
     result = evaluate_check(
         root,
         base_ref=args.base,
         protect_configs=args.protect_configs,
-        allow_config_changes=args.allow_config_changes,
     )
     if result.config_changes_allowed:
         roots = result.inferred_roots_added
         disclosure = f"Inferred source roots added: {', '.join(roots)}. " if roots else ""
         print(
-            f"Approved changes vs --base: {', '.join(result.config_changes_allowed)}. "
+            f"Approved by slop-guard.approval: {', '.join(result.config_changes_allowed)}. "
             f"{disclosure}The head policy is in effect for both scans.",
             file=sys.stderr,
         )
     extra_findings: list[Finding] = []
-    gate_payload = _run_optional_gates(args, extra_findings)
+    gate_payload = run_optional_gates(gate_config, extra_findings)
 
     all_violations = (*extra_findings, *result.violations)
     payload = result.to_dict()
@@ -289,13 +236,19 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail when protected rubric, lockfile, or workflow paths changed vs --base.",
     )
-    p_check.add_argument(
-        "--allow-config-changes",
-        action="store_true",
-        help="Report and approve the full protected diff, including locks and tool configs.",
-    )
     _gate_arguments(p_check)
     p_check.add_argument("--json", action="store_true", dest="as_json")
+
+    p_approve = sub.add_parser(
+        "approve",
+        help="Record owner approval of protected changes in slop-guard.approval.",
+    )
+    p_approve.add_argument("path", nargs="?", default=".")
+    p_approve.add_argument(
+        "--base",
+        required=True,
+        help="Git ref to compare protected changes against.",
+    )
 
     p_init = sub.add_parser("init", help="Idempotently configure a repository for slop-guard.")
     p_init.add_argument("path", nargs="?", default=".")
@@ -318,21 +271,31 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _cmd_approve(args: argparse.Namespace) -> int:
+    return run_approve(_root(args.path), args.base)
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    handlers = {
+        "check": _cmd_check,
+        "approve": _cmd_approve,
+        "init": _cmd_init,
+        "explain": _cmd_explain,
+        "doctor": _cmd_doctor,
+    }
+    return handlers[args.command](args)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for `slop-guard`."""
     argv = sys.argv[1:] if argv is None else argv
-    if any(arg.partition("=")[0] == "--policy-ref" for arg in argv):
-        print("slop-guard error: policy is now read from --base.", file=sys.stderr)
-        return 2
+    for flag, message in _REMOVED_FLAGS:
+        if any(arg.partition("=")[0] == flag for arg in argv):
+            print(f"slop-guard error: {message}", file=sys.stderr)
+            return 2
     args = _build_parser().parse_args(argv)
     try:
-        if args.command == "check":
-            return _cmd_check(args)
-        if args.command == "init":
-            return _cmd_init(args)
-        if args.command == "explain":
-            return _cmd_explain(args)
-        return _cmd_doctor(args)
+        return _dispatch(args)
     except (GitTrustError, ValueError, TypeError, OSError, RecursionError) as exc:
         if getattr(args, "as_json", False):
             print(json.dumps({"ok": False, "error": str(exc)}, indent=2))

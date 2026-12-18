@@ -1,12 +1,28 @@
 """The base supplies policy until the owner approves the current diff."""
 
+import io
 import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from slop_guard.approval import ApproveStreams, run_approve
 from slop_guard.cli import main
+
+
+def _approve(root: Path, base_ref: str = "HEAD") -> None:
+    rc = run_approve(
+        root,
+        base_ref,
+        io=ApproveStreams(
+            is_tty=lambda: True,
+            prompt=lambda _: "approve",
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        ),
+    )
+    assert rc == 0
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -66,7 +82,8 @@ def test_policy_diff_always_blocks(repo, snapshot, operation, capsys):
             "first adoption",
             "owner",
             "review",
-            "--allow-config-changes",
+            "slop-guard approve --base",
+            "slop-guard.approval",
         ):
             assert part in finding["message"]
 
@@ -81,7 +98,8 @@ def test_approved_policy_applies_to_both_trees(repo: Path, capsys):
     assert full["policy_sha"] is None
     assert full["config_changes_allowed"] == []
     assert [v["rule"] for v in full["violations"]] == ["max-file-loc"]
-    args += ["--base", "HEAD", "--allow-config-changes"]
+    args += ["--base", "HEAD"]
+    _approve(repo)
     assert main(args) == 0
     out = capsys.readouterr()
     payload = json.loads(out.out)
@@ -90,15 +108,19 @@ def test_approved_policy_applies_to_both_trees(repo: Path, capsys):
     assert payload["policy_sha"] is None
     assert payload["config_changes_allowed"] == [policy.name]
     assert policy.name in out.err
+    assert "slop-guard.approval" in out.err
     assert "head policy" in out.err
     policy.write_text('[python]\nrequired_version="<0.2"')
+    _approve(repo)
     assert main(args) == 1
     assert json.loads(capsys.readouterr().out)["violations"][0]["rule"] == "engine-version-mismatch"
 
 
 def test_no_protected_diff_keeps_base_policy(repo: Path, capsys):
     (repo / "src/app.py").write_text("a=3\n")
-    args = ["check", str(repo), "--base", "HEAD", "--json", "--allow-config-changes"]
+    args = ["check", str(repo), "--base", "HEAD", "--protect-configs", "--json"]
+    _approve(repo)
+    assert not (repo / "slop-guard.approval").exists()
     assert main(args) == 0
     out = capsys.readouterr()
     assert not out.err
@@ -107,9 +129,11 @@ def test_no_protected_diff_keeps_base_policy(repo: Path, capsys):
     assert result["policy_sha"] == result["base_sha"]
     assert result["config_changes_allowed"] == []
     (repo / "pyproject.toml").write_text("[tool.ruff]\n")
+    _approve(repo)
     assert main(args) == 0
     out = capsys.readouterr()
     assert "pyproject.toml" in out.err
+    assert "slop-guard.approval" in out.err
     assert "head policy" in out.err
     assert json.loads(out.out)["config_changes_allowed"] == ["pyproject.toml"]
 
@@ -126,18 +150,27 @@ def test_compares_policy_to_base_tip_even_on_divergence(repo: Path, capsys):
     assert result["violations"][0]["path"] == "pyproject.toml"
 
 
-@pytest.mark.parametrize("flag", ["--protect-configs", "--allow-config-changes"])
-def test_config_flags_require_base(flag, capsys):
-    assert main(["check", flag]) == 2
+def test_protect_configs_requires_base(capsys):
+    assert main(["check", "--protect-configs"]) == 2
     assert "--base" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
-    "args", [["--policy-ref", "HEAD"], ["--policy-ref=HEAD"], ["--policy-ref"]]
+    ("args", "expected"),
+    [
+        (["--policy-ref", "HEAD"], "policy is now read from --base"),
+        (["--policy-ref=HEAD"], "policy is now read from --base"),
+        (["--policy-ref"], "policy is now read from --base"),
+        (["--allow-config-changes"], "slop-guard approve --base"),
+        (["--allow-config-changes=true"], "slop-guard approve --base"),
+    ],
 )
-def test_removed_flag(args, capsys):
+def test_removed_flags(args, expected, capsys):
     assert main(["check", *args]) == 2
-    assert "policy is now read from --base" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert expected in err
+    if "--allow-config-changes" in args[0]:
+        assert "0.3.0" in err
 
 
 def test_ignored_policy_and_file_mode_are_protected(repo: Path, capsys):
@@ -162,15 +195,20 @@ def test_invalid_head_cannot_replace_or_break_the_base_scan(repo, capsys):
     policy = repo / "pyproject.toml"
     policy.write_text("[tool.slop-guard]\nmax_file_loc=1\n")
     _commit(repo)
+    policy.write_text("[tool.slop-guard]\nmax_file_loc=2\n")
+    _approve(repo)
+    saved_record = (repo / "slop-guard.approval").read_text(encoding="utf-8")
     for change in ("[tool.slop-guard]\nmax_file_loc=true", "not toml"):
         policy.write_text(change)
+        (repo / "slop-guard.approval").unlink(missing_ok=True)
         args = ["check", str(repo), "--base", "HEAD", "--json"]
         assert main(args) == 1
         result = json.loads(capsys.readouterr().out)
         assert result["policy_source"] == "base"
         assert result["grandfathered_count"] == 1
         assert [v["path"] for v in result["violations"]] == [policy.name]
-        assert main([*args, "--allow-config-changes"]) == 2
+        (repo / "slop-guard.approval").write_text(saved_record, encoding="utf-8")
+        assert main(args) == 2
         capsys.readouterr()
 
 
@@ -179,8 +217,9 @@ def test_approval_reports_only_protected_changes_in_order(repo: Path, capsys):
     (repo / "uv.lock").touch()
     (repo / "slop-guard.toml").write_text("[python]")
     (repo / "conftest.py").touch()
+    _approve(repo)
     args = ["check", str(repo), "--base", "HEAD", "--json", "--protect-configs"]
-    assert main([*args, "--allow-config-changes"]) == 0
+    assert main(args) == 0
     out = capsys.readouterr()
     paths = ["conftest.py", "slop-guard.toml", "uv.lock"]
     assert json.loads(out.out)["config_changes_allowed"] == paths
@@ -197,7 +236,8 @@ def test_approval_preserves_base_test_tree(repo, edit, capsys):
     with (repo / edit).open("a") as out:
         out.write("max_file_loc=360\n")
     suite.unlink()
-    args = ["check", str(repo), "--base", "HEAD", "--json", "--allow-config-changes"]
+    _approve(repo)
+    args = ["check", str(repo), "--base", "HEAD", "--protect-configs", "--json"]
     assert main(args) == 1
     data = json.loads(capsys.readouterr().out)
     assert data["config_changes_allowed"] == [edit]
@@ -227,7 +267,8 @@ def test_approval_discloses_full_diff_and_nearest_lock(repo, ignored, capsys):
     assert "shim-retirement-due" in {
         v["rule"] for v in json.loads(capsys.readouterr().out)["violations"]
     }
-    assert main([*args, "--allow-config-changes"]) == 1
+    _approve(repo)
+    assert main(args) == 1
     out = capsys.readouterr()
     data = json.loads(out.out)
     paths = [
@@ -265,9 +306,12 @@ def test_pytest_allowlist_uses_selected_policy(repo, capsys):
     assert "no-test-collection-tampering" in {
         v["rule"] for v in json.loads(capsys.readouterr().out)["violations"]
     }
-    assert main([*args, "--allow-config-changes"]) == 0
+    _approve(repo)
+    assert main(args) == 0
+    capsys.readouterr()
     (repo / "conftest.py").write_text("def pytest_addoption(parser): pass")
-    assert main([*args, "--allow-config-changes"]) == 1
+    _approve(repo)
+    assert main(args) == 1
 
 
 def test_hook_blocks_green_junit_even_when_already_at_base(repo, capsys):
@@ -290,10 +334,12 @@ def test_approval_compares_inferred_tests_and_head_exclusions(repo, capsys):
     test.unlink()
     policy = repo / "slop-guard.toml"
     policy.write_text("[python]")
-    args = ["check", str(repo), "--base", "HEAD", "--json", "--allow-config-changes"]
+    args = ["check", str(repo), "--base", "HEAD", "--json"]
+    _approve(repo)
     assert main(args) == 1
     assert json.loads(capsys.readouterr().out)["violations"][0]["rule"] == "missing-test-tree"
     policy.write_text('[python]\ntest_roots=["tests"]\nexclude_paths=["tests/test_app.py"]')
+    _approve(repo)
     assert main(args) == 0
 
 
@@ -319,7 +365,8 @@ def test_approval_discloses_ignored_repo_gate_from_subdirectory(repo, capsys):
     _commit(repo)
     (repo / ".github").mkdir()
     (repo / ".github/gate.sh").touch()
-    args = ["check", str(project), "--allow-config-changes", "--base", "HEAD", "--json"]
+    _approve(project)
+    args = ["check", str(project), "--base", "HEAD", "--protect-configs", "--json"]
     assert main(args) == 0
     out = capsys.readouterr()
     assert json.loads(out.out)["config_changes_allowed"] == [".github/gate.sh"]

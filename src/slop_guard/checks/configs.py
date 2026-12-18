@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from slop_guard.config import SlopGuardConfig
+from slop_guard.defaults import APPROVAL_FILENAME, TOOL_CONFIG_FILENAMES
 from slop_guard.findings import Finding
 from slop_guard.git import (
     git_diff_changed_paths,
@@ -20,52 +21,6 @@ from slop_guard.git import (
     untracked_protected_paths,
 )
 from slop_guard.syntax import path_matches_prefix
-
-TOOL_CONFIG_FILENAMES = frozenset(
-    {
-        ".coveragerc",
-        ".bandit",
-        ".isort.cfg",
-        ".markdownlintignore",
-        ".pylintrc",
-        ".rumdlignore",
-        ".prek.toml",
-        "prek.toml",
-        ".ignore",
-        ".rgignore",
-        ".markdownlint.json",
-        ".markdownlint.jsonc",
-        ".markdownlint.yaml",
-        ".markdownlint.yml",
-        ".markdownlintrc",
-        ".flake8",
-        ".pre-commit-config.yml",
-        "pyrightconfig.json",
-        ".mypy.ini",
-        ".pre-commit-config.yaml",
-        ".pytest.ini",
-        ".pytest.toml",
-        "pytest.toml",
-        ".ruff.toml",
-        ".ruffignore",
-        ".rumdl.toml",
-        ".ty.toml",
-        "mypy.ini",
-        "pyproject.toml",
-        "pytest.ini",
-        "ruff.toml",
-        "rumdl.toml",
-        "setup.cfg",
-        "sgconfig.yaml",
-        "sgconfig.yml",
-        "slop-guard.toml",
-        "tach.toml",
-        "tox.ini",
-        "ty.toml",
-        "uv.toml",
-        "waivers.toml",
-    }
-)
 
 
 def _is_embedded_git_dir(abs_dir: Path) -> bool:
@@ -227,6 +182,8 @@ def _tracked_findings(paths: set[str]) -> list[Finding]:
 
 
 def _is_protected(rel: str, config: SlopGuardConfig) -> bool:
+    if rel == APPROVAL_FILENAME:
+        return False
     return (
         _tool_config(Path(rel).name)
         or Path(rel).name in _PROTECTED_FILES
@@ -273,6 +230,79 @@ def _new_policy(path: Path) -> bool:
         return False
 
 
+@dataclass(frozen=True, slots=True)
+class ProtectedPath:
+    """Changed protected path paired with the directory it resolves against."""
+
+    path: str
+    base_dir: Path
+    is_policy: bool = False
+
+
+def _extended_protected_paths(
+    trust: TrustScan,
+    config: SlopGuardConfig,
+    head: SlopGuardConfig | None,
+    diff_paths: tuple[tuple[str, ...], tuple[str, ...]],
+) -> tuple[set[str], set[str], Path | None]:
+    root = trust.root
+    scoped, repo_wide = diff_paths
+    root_changed = set(trust.untracked)
+    explicit: set[str] = set()
+    gates: set[str] = set()
+    for policy_config in (config,) if head is None else (config, head):
+        root_changed.update(p for p in scoped if _is_protected(p, policy_config))
+        gates.update(policy_config.protected_paths)
+        explicit.update(policy_config.protected_paths)
+        explicit.update(policy_config.allowed_tool_configs)
+    if head is not None:
+        discovered = set(head.lock_paths or ())
+        discovered.update(f"{p}/pyproject.toml" for p in head.nested_projects)
+        root_changed.update(discovered.difference(config.base_files or ()))
+    root_changed.update(untracked_protected_paths(root, explicit))
+    top_changed: set[str] = set()
+    top = git_top_level(root)
+    if top is not None and top != root.resolve():
+        rel_root = root.resolve().relative_to(top)
+        gates.update((p / ".gitignore").as_posix() for p in rel_root.parents)
+        top_changed.update(untracked_protected_paths(top, gates))
+        top_changed.update(p for p in repo_wide if path_matches_prefix(p, tuple(gates)))
+        top_changed.discard((rel_root / APPROVAL_FILENAME).as_posix())
+    return root_changed, top_changed, top
+
+
+def collect_protected_paths(
+    trust: TrustScan,
+    base_sha: str,
+    config: SlopGuardConfig,
+    *,
+    extended: bool,
+    head: SlopGuardConfig | None = None,
+) -> tuple[ProtectedPath, ...]:
+    """Collect changed protected paths sorted by UTF-8 bytes, excluding slop-guard.approval."""
+    root = trust.root
+    policy = _policy_changes(root, base_sha)
+    diff_paths = git_diff_changed_paths(root, base_sha)
+    scoped = diff_paths[0]
+    root_changed = policy.union({"slop-guard.toml", "waivers.toml"}.intersection(scoped))
+    top_changed: set[str] = set()
+    top: Path | None = None
+    if extended:
+        ext_root, top_changed, top = _extended_protected_paths(trust, config, head, diff_paths)
+        root_changed.update(ext_root)
+    root_changed.discard(APPROVAL_FILENAME)
+    top_changed.discard(APPROVAL_FILENAME)
+    all_paths = sorted(root_changed | top_changed, key=lambda rel: rel.encode("utf-8"))
+    return tuple(
+        ProtectedPath(
+            path=rel,
+            base_dir=root if rel in root_changed or top is None else top,
+            is_policy=rel in policy,
+        )
+        for rel in all_paths
+    )
+
+
 def check_protected_config_changes(
     trust: TrustScan,
     base_sha: str,
@@ -283,47 +313,26 @@ def check_protected_config_changes(
 ) -> list[Finding]:
     """Guard policy itself, optionally also the wider rubric."""
     root = trust.root
-    policy = _policy_changes(root, base_sha)
-    scoped, repo_wide = git_diff_changed_paths(root, base_sha)
-    changed = policy.union({"slop-guard.toml", "waivers.toml"}.intersection(scoped))
-    if extended:
-        changed.update(trust.untracked)
-        explicit: set[str] = set()
-        gates: set[str] = set()
-        for policy_config in (config,) if head is None else (config, head):
-            changed.update(p for p in scoped if _is_protected(p, policy_config))
-            gates.update(policy_config.protected_paths)
-            explicit.update(policy_config.protected_paths)
-            explicit.update(policy_config.allowed_tool_configs)
-        if head is not None:
-            discovered = set(head.lock_paths or ())
-            discovered.update(f"{p}/pyproject.toml" for p in head.nested_projects)
-            changed.update(discovered.difference(config.base_files or ()))
-        changed.update(untracked_protected_paths(root, explicit))
-        top = git_top_level(root)
-        if top is not None and top != root.resolve():
-            gates.update(
-                (p / ".gitignore").as_posix() for p in root.resolve().relative_to(top).parents
-            )
-            changed.update(untracked_protected_paths(top, gates))
-            changed.update(p for p in repo_wide if path_matches_prefix(p, tuple(gates)))
+    entries = collect_protected_paths(trust, base_sha, config, extended=extended, head=head)
     adoption = (
         "The base has no slop-guard policy. This looks like first adoption. "
-        "An owner should review the policy file and re-run with --allow-config-changes."
+        "An owner should review the policy file, run `slop-guard approve --base <ref>` "
+        f"at a terminal, and commit `{APPROVAL_FILENAME}`."
     )
     return [
         Finding(
             rule="protected-config-modified",
-            path=rel,
+            path=entry.path,
             line=1,
-            fingerprint=rel,
+            fingerprint=entry.path,
             blocking=True,
             message=(
                 adoption
-                if rel in policy and config.policy_path is None and _new_policy(root / rel)
-                else f"Protected path {rel!r} changed. Revert or obtain owner approval "
-                "with --allow-config-changes."
+                if entry.is_policy and config.policy_path is None and _new_policy(root / entry.path)
+                else f"Protected path {entry.path!r} changed. Revert, or have an owner review it, "
+                "run `slop-guard approve --base <ref>` at a terminal, "
+                f"and commit `{APPROVAL_FILENAME}`."
             ),
         )
-        for rel in sorted(changed)
+        for entry in entries
     ]

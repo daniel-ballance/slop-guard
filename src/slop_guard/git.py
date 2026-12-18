@@ -50,9 +50,10 @@ def _run_git_text(root: Path, args: list[str]) -> subprocess.CompletedProcess[st
     )
 
 
-def _run_git_bytes(
+def run_git_bytes(
     root: Path, args: list[str], data: bytes | None = None
 ) -> subprocess.CompletedProcess[bytes]:
+    """Run git with hardened flags and return raw byte output."""
     return subprocess.run(
         ["git", *HARDENED_GIT_FLAGS, *args],
         cwd=root,
@@ -121,7 +122,7 @@ def git_show_optional_at_commit(root: Path, commit_sha: str, rel_path: str) -> s
     if not mode.stdout.startswith("100"):
         msg = f"Policy {rel_path!r} at {commit_sha} must be a regular file"
         raise GitTrustError(msg)
-    proc = _run_git_bytes(root, ["cat-file", "blob", spec])
+    proc = run_git_bytes(root, ["cat-file", "blob", spec])
     if proc.returncode != 0:
         error = proc.stderr.decode(errors="replace").strip()
         msg = f"Failed to read {rel_path!r} at {commit_sha}: {error}"
@@ -141,7 +142,7 @@ def list_git_tree_files(root: Path, commit_sha: str) -> tuple[str, ...]:
 def index_files(root: Path, *, ignored: bool = False) -> set[str]:
     """Limit even worktree-only matches to repository .gitignore files."""
     flags = ["--ignored", "--exclude-per-directory=.gitignore"] if ignored else []
-    proc = _run_git_bytes(root, ["ls-files", "--cached", "-z", *flags])
+    proc = run_git_bytes(root, ["ls-files", "--cached", "-z", *flags])
     if proc.returncode:
         raise GitTrustError(proc.stderr.decode(errors="replace"))
     return {os.fsdecode(p) for p in proc.stdout.split(b"\0") if p}
@@ -214,7 +215,7 @@ def git_top_level(root: Path) -> Path | None:
 
 
 def _regular_blobs(root: Path, commit: str) -> list[tuple[bytes, Path]]:
-    tree = _run_git_bytes(root, ["ls-tree", "-rz", commit, "--", "."])
+    tree = run_git_bytes(root, ["ls-tree", "-rz", commit, "--", "."])
     if tree.returncode:
         raise GitTrustError(tree.stderr.decode(errors="replace"))
     blobs = []
@@ -239,7 +240,7 @@ def export_git_tree(root: Path, commit_sha: str, dest: Path, *, ignores_only: bo
     if ignores_only:
         blobs = [(key, path) for key, path in blobs if path.name == ".gitignore"]
     request = b"".join(key + b"\n" for key, _ in blobs)
-    proc = _run_git_bytes(root, ["cat-file", "--batch"], request)
+    proc = run_git_bytes(root, ["cat-file", "--batch"], request)
     if proc.returncode:
         raise GitTrustError(proc.stderr.decode(errors="replace"))
     stream = io.BytesIO(proc.stdout)
