@@ -106,6 +106,10 @@ function walkRootDir(ctx: WalkContext, relRoot: string): void {
     );
     return;
   }
+  if (fs.statSync(startDir, { throwIfNoEntry: false })?.isFile()) {
+    if (!ctx.excluded(relRoot)) ctx.collected.push(relRoot);
+    return;
+  }
   if (!fs.existsSync(startDir) || !fs.statSync(startDir).isDirectory()) {
     return;
   }

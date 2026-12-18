@@ -1,6 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { JS_EXTENSIONS, TS_EXTENSIONS } from "../file-classify.ts";
+import type { SlopGuardConfig } from "../config.ts";
 import type { DiscoveredFiles } from "../files.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import { parseSource, type ParsedSource } from "../syntax.ts";
@@ -8,6 +9,7 @@ import { LocalImports } from "./local-imports.ts";
 import type { Manifest } from "./manifests.ts";
 
 interface GraphInput {
+  readonly config: SlopGuardConfig;
   readonly discovered: DiscoveredFiles;
   readonly inventory: readonly string[];
   readonly root?: string;
@@ -80,6 +82,15 @@ function extraFiles(root: string) {
   };
 }
 
+function rawDeclaration(config: SlopGuardConfig, spec: string, target: string) {
+  return (
+    /\.d\.[cm]?ts\?raw$/.test(spec) &&
+    /\.d\.[cm]?ts$/.test(target) &&
+    config.excludePaths.includes(target) &&
+    config.protectedPaths.includes(target)
+  );
+}
+
 export function productionGraph(
   input: GraphInput,
   policy: readonly Manifest[],
@@ -126,7 +137,8 @@ export function productionGraph(
     for (const edge of resolver.edges(source)) {
       const escape = edge.possible.find((p) => p === ".." || p.startsWith("../"));
       if (escape) findings.push(boundary(file, edge.line, escape));
-      for (const target of edge.targets) reach(file, edge.line, target);
+      for (const target of edge.targets)
+        if (!rawDeclaration(input.config, edge.spec, target)) reach(file, edge.line, target);
     }
   }
   return {

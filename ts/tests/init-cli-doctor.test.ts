@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -238,4 +239,34 @@ it("protects the packaged composite action in the scanner policy", () => {
   expect(loadConfig(path.resolve(import.meta.dirname, "..")).protectedPaths).toContain(
     "action.yml",
   );
+});
+
+it("initializes exact shipped sources, tracked tool configs and compiler-excluded raw declarations", () => {
+  const root = makeTempRepo({
+    "package.json": '{"files":["utils.d.ts"],"bin":"cli.js"}',
+    "utils.d.ts": "export declare const n:number;",
+    "cli.js": "export const bad=eval('42');",
+    "tsconfig.json": '{"exclude":["src/editor/assets"]}',
+    "eslint.config.js": "export default [];",
+    "type-tests/node/tsconfig.json": "{}",
+    "src/a.ts": 'import raw from "./editor/assets/index.d.ts?raw";export const types=raw;',
+    "src/editor/assets/index.d.ts": "type Broken = 0extends1;",
+    "src/editor/assets/other.ts": "export const value:any=1;",
+  });
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["add", "."], { cwd: root });
+  fs.writeFileSync(path.join(root, "src/tsconfig.json"), "{}");
+  applyInit(root);
+  const config = loadConfig(root);
+  expect(config.sourceRoots).toEqual(expect.arrayContaining(["src", "cli.js", "utils.d.ts"]));
+  expect(config.explicitToolConfigs).toEqual(["eslint.config.js", "type-tests/node/tsconfig.json"]);
+  expect(config.excludePaths).toContain("src/editor/assets/index.d.ts");
+  expect(config.protectedPaths).toContain("src/editor/assets/index.d.ts");
+  const hits = scanWorkingTree(root, config).findings;
+  expect(hits.filter((f) => f.blocking).map((f) => f.path)).toEqual(["src/tsconfig.json"]);
+  expect(hits.map((f) => f.rule)).toEqual(
+    expect.arrayContaining(["no-dynamic-eval-outside-shims", "no-any-outside-shims"]),
+  );
+  fs.writeFileSync(path.join(root, "src/a.ts"), 'import "./editor/assets/index.d.ts";');
+  expect(scanWorkingTree(root, config).findings.map((f) => f.rule)).toContain("syntax-error");
 });

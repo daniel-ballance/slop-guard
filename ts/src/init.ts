@@ -11,6 +11,8 @@ import {
   detectTestRoots,
   detectWorkspaceMembers,
 } from "./config.ts";
+import { initialInventory } from "./init-inventory.ts";
+import { DEFAULT_EXCLUDE_PATHS } from "./config-defaults.ts";
 import { isRecord } from "./syntax.ts";
 
 export interface InitAction {
@@ -53,7 +55,8 @@ function renderSlopGuardToml(
   members: readonly string[],
   enableReact: boolean,
 ): string {
-  const sourceRoots = detectSourceRoots(root, members);
+  const { sources, configs, declarations } = initialInventory(root);
+  const sourceRoots = [...detectSourceRoots(root, members), ...sources];
   const effectiveSourceRoots = sourceRoots.length > 0 ? sourceRoots : ["src"];
   const effectiveTests = detectTestRoots(root, members);
   const hasDualLockfiles =
@@ -80,6 +83,7 @@ function renderSlopGuardToml(
     "max_nesting_depth = 4",
     "max_public_methods = 12",
   ];
+  addInventory(lines, configs, declarations);
   if (hasDualLockfiles) {
     lines.push('authoritative_lockfile = "pnpm-lock.yaml"');
   }
@@ -225,4 +229,12 @@ export function applyInit(root: string, options: InitOptions = {}): readonly Ini
   }
 
   return actions;
+}
+
+function addInventory(lines: string[], configs: string[], declarations: string[]) {
+  if (configs.length) lines.push(`extra_allowed_tool_configs = ${formatTomlList(configs)}`);
+  if (declarations.length) {
+    lines.push(`exclude_paths = ${formatTomlList([...DEFAULT_EXCLUDE_PATHS, ...declarations])}`);
+    lines.push(`extra_protected_paths = ${formatTomlList(declarations)}`);
+  }
 }
