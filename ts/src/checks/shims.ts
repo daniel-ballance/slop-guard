@@ -16,28 +16,16 @@ import {
 import { expandTsTargetCandidates } from "./imports.ts";
 import { resolveInstalledPackageVersion, type LockfileSnapshot } from "./lockfile.ts";
 
-const SHIM_TAG_RE = /SHIM\(([^)\s]+)\):[ \t]*([^\r\n]+)/;
-const REMOVE_WHEN_RE = /Remove\s+when:[ \t]*([^\r\n]+)/i;
-const REMOVE_DATE_RE = /^review-by:\s*(\d{4}-\d{2}-\d{2})$/i;
-const REMOVE_PKG_RE = /^(@?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?)\s*(>=|>)\s*([^\s,;]+)$/;
+import {
+  SHIM_TAG_RE,
+  REMOVE_WHEN_RE,
+  REMOVE_DATE_RE,
+  REMOVE_PKG_RE,
+  extractLeadingJsDoc,
+} from "./shim-metadata.ts";
+
 const PLACEHOLDER_RE = /\b(?:tbd|todo|later|fixme|soon|idk|n\/a|temp|temporary)\b|^\?+$|^\.+$/i;
 const MAX_REVIEW_HORIZON_DAYS = 365;
-
-function extractLeadingJsDoc(parsed: ParsedSource): string | null {
-  for (const comment of parsed.comments) {
-    if (comment.type !== "Block" || !comment.value.startsWith("*")) {
-      continue;
-    }
-    const prefix = parsed.text.slice(0, comment.start).replace(/^#![^\r\n]*\r?\n?/, "");
-    if (prefix.trim().length === 0) {
-      return comment.value
-        .split(/\r?\n/)
-        .map((line) => line.replace(/^\s*\*+\s?/, "").trim())
-        .join("\n");
-    }
-  }
-  return null;
-}
 
 function checkShimBarrelIndex(parsed: ParsedSource, config: SlopGuardConfig): readonly Finding[] {
   const findings: Finding[] = [];

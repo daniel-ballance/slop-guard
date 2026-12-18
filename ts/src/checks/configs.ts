@@ -2,6 +2,7 @@
  * Shadow tool config, embedded-git, tracked-gitignored file, and protected rubric diff checks.
  */
 
+import { weakenedShimPaths } from "./shim-metadata.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { GLOBAL_EXCLUDED_SEGMENTS } from "../config-defaults.ts";
@@ -279,6 +280,7 @@ export function checkProtectedConfigChanges(
   const changed = gitDiffChangedPaths(root, baseSha);
   const policies = ["slop-guard.toml", "waivers.toml"];
   const candidates = new Set(changed.scoped);
+  const weakened = weakenedShimPaths(root, baseSha, config, changed.scoped);
   for (const file of policies) {
     if (
       fs.lstatSync(path.join(root, file), { throwIfNoEntry: false }) &&
@@ -293,7 +295,9 @@ export function checkProtectedConfigChanges(
   return [...candidates]
     .filter(
       (file) =>
-        policies.includes(file) || (protectConfigs && isUnderAny(file, config.protectedPaths)),
+        weakened.has(file) ||
+        policies.includes(file) ||
+        (protectConfigs && isUnderAny(file, config.protectedPaths)),
     )
     .toSorted()
     .map((file) =>
@@ -302,8 +306,11 @@ export function checkProtectedConfigChanges(
         path: file,
         line: 1,
         blocking: true,
-        message:
-          file === "slop-guard.toml" && !config.hasTsPolicy && fs.existsSync(path.join(root, file))
+        message: weakened.has(file)
+          ? "A surviving shim weakened or removed its retirement trigger. Restore it or obtain owner review and re-run with --allow-config-changes."
+          : file === "slop-guard.toml" &&
+              !config.hasTsPolicy &&
+              fs.existsSync(path.join(root, file))
             ? "The base has no slop-guard policy for TypeScript. This looks like first adoption. An owner should review slop-guard.toml and re-run with --allow-config-changes."
             : `Protected rubric/config path '${file}' modified without --allow-config-changes.`,
       }),

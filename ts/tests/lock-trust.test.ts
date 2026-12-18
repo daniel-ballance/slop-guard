@@ -127,3 +127,40 @@ it.each(["pnpm-lock.yaml", "package-lock.json"])(
     );
   },
 );
+
+it.each([
+  ["dep >= 2.0.0", "dep >= 99.0.0"],
+  ["dep >= 2.0.0", "dep > 2.0.0"],
+  ["review-by: 2020-01-01", "review-by: 2027-03-01"],
+  ["dep >= 2.0.0", "review-by: 2027-03-01"],
+])("protects weakened retirement %s to %s including renames", (before, after) => {
+  const root = repo('shim_paths=["src/_shims"]');
+  put(root, "package-lock.json", npm);
+  const original = "src/_shims/a.ts";
+  put(root, original, shim(before));
+  const opts = { baseRef: commit(root), todayIso: "2026-12-17" };
+  const file = "src/_shims/renamed.ts";
+  git(root, "mv", original, file);
+  put(root, file, shim(after));
+  const result = evaluateCheck(root, undefined, opts);
+  expect(result.violations).toContainEqual(
+    expect.objectContaining({ rule: "protected-config-modified", path: file, blocking: true }),
+  );
+  const allowed = evaluateCheck(root, undefined, { ...opts, allowConfigChanges: true });
+  expect(allowed).toMatchObject({ ok: true, configChangesAllowed: [file], policySource: "head" });
+  fs.unlinkSync(path.join(root, file));
+  expect(evaluateCheck(root, undefined, opts).ok).toBe(true);
+});
+
+it("allows earlier retirement but protects removal of the trigger", () => {
+  const root = repo('shim_paths=["src/_shims"]');
+  const file = "src/_shims/a.ts";
+  put(root, file, shim("review-by: 2027-04-01"));
+  const options = { baseRef: commit(root), todayIso: "2026-12-17" };
+  put(root, file, shim("review-by: 2027-02-01"));
+  expect(evaluateCheck(root, undefined, options).ok).toBe(true);
+  put(root, file, shim("review-by: 2027-04-01").replace(/.*Remove when:.*\n/, ""));
+  expect(evaluateCheck(root, undefined, options).violations.map((f) => f.rule)).toContain(
+    "protected-config-modified",
+  );
+});
