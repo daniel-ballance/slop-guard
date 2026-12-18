@@ -26,11 +26,11 @@ from slop_guard.checks import (
     collect_protected_paths,
     inspect_trust,
 )
-from slop_guard.config import SlopGuardConfig, load_config
+from slop_guard.config import SlopGuardConfig, is_path_excluded, load_config
 from slop_guard.defaults import APPROVAL_FILENAME
 from slop_guard.findings import Finding
 from slop_guard.git import GitTrustError, rev_parse_commit
-from slop_guard.git_objects import git_entry_at_commit, git_submodule_dirs, git_worktree_entry
+from slop_guard.git_objects import git_entry_at_commit, git_visible_files, git_worktree_entry
 
 __all__ = [
     "ApproveStreams",
@@ -91,21 +91,39 @@ def _root_rows(
     return tuple(rows)
 
 
+@dataclass(frozen=True, slots=True)
+class _ApprovedDiff:
+    w_head: SlopGuardConfig
+    head_trust: TrustScan
+    rows: tuple[ManifestRow, ...]
+    digest: str
+    added: tuple[str, ...]
+    visible_files: tuple[str, ...]
+
+
 def _collect_diff_with_head(
     root: Path,
     base_tip: str,
     config: SlopGuardConfig,
     base_trust: TrustScan,
-    head: SlopGuardConfig,
-) -> tuple[SlopGuardConfig, TrustScan, tuple[ManifestRow, ...], str, tuple[str, ...]]:
-    head_trust = inspect_trust(root, head)
+) -> _ApprovedDiff:
+    visible_files = git_visible_files(root)
+    w_head = load_config(root, base_files=config.base_files, layout_files=visible_files)
+    head_trust = inspect_trust(root, w_head, quiet=True)
     diff_trust = replace(head_trust, untracked=base_trust.untracked | head_trust.untracked)
-    protected = collect_protected_paths(diff_trust, base_tip, config, extended=True, head=head)
-    merged_head, added = _approved_head_sources(root, config, head)
+    protected = collect_protected_paths(diff_trust, base_tip, config, extended=True, head=w_head)
+    merged_w_head, added = _approved_head_sources(config, w_head, visible_files)
     file_rows = [ManifestRow(path=item.path, base=item.base, head=item.head) for item in protected]
-    root_rows = _root_rows(config, head, merged_head)
+    root_rows = _root_rows(config, w_head, merged_w_head)
     rows = tuple(sorted((*file_rows, *root_rows), key=lambda row: row.path.encode("utf-8")))
-    return merged_head, head_trust, rows, compute_digest(rows), added
+    return _ApprovedDiff(
+        w_head=merged_w_head,
+        head_trust=head_trust,
+        rows=rows,
+        digest=compute_digest(rows),
+        added=added,
+        visible_files=visible_files,
+    )
 
 
 def collect_protected_diff(
@@ -122,12 +140,9 @@ def collect_protected_diff(
         else rev_parse_commit(root, base_ref)
     )
     config = load_config(root, base_ref=base_tip) if base_config is None else base_config
-    base_trust = inspect_trust(root, config)
-    head = load_config(root, base_files=config.base_files)
-    merged_head, head_trust, rows, digest, _ = _collect_diff_with_head(
-        root, base_tip, config, base_trust, head
-    )
-    return merged_head, head_trust, rows, digest
+    base_trust = inspect_trust(root, config, quiet=True)
+    diff = _collect_diff_with_head(root, base_tip, config, base_trust)
+    return diff.w_head, diff.head_trust, diff.rows, diff.digest
 
 
 def _try_collect_approved_diff(
@@ -135,10 +150,9 @@ def _try_collect_approved_diff(
     base_tip: str,
     config: SlopGuardConfig,
     base_trust: TrustScan,
-) -> tuple[SlopGuardConfig, TrustScan, tuple[ManifestRow, ...], str, tuple[str, ...]] | None:
+) -> _ApprovedDiff | None:
     try:
-        head = load_config(root, base_files=config.base_files)
-        return _collect_diff_with_head(root, base_tip, config, base_trust, head)
+        return _collect_diff_with_head(root, base_tip, config, base_trust)
     except (
         GitTrustError,
         OSError,
@@ -151,24 +165,39 @@ def _try_collect_approved_diff(
         return None
 
 
-def _is_under_submodule(rel: str, submodules: frozenset[str]) -> bool:
-    return any(rel == sub or rel.startswith(f"{sub}/") for sub in submodules)
+def _dir_has_visible_file(
+    rel: str, visible_files: tuple[str, ...], excludes: tuple[str, ...]
+) -> bool:
+    prefix = f"{rel}/"
+    return any(p.startswith(prefix) and not is_path_excluded(p, excludes) for p in visible_files)
 
 
 def _approved_head_sources(
-    root: Path, config: SlopGuardConfig, head: SlopGuardConfig
+    config: SlopGuardConfig,
+    head: SlopGuardConfig,
+    visible_files: tuple[str, ...],
 ) -> tuple[SlopGuardConfig, tuple[str, ...]]:
     if not (config.implicit_sources and head.implicit_sources):
         return head, ()
-    submodules = git_submodule_dirs(root)
     existing_baseline = {
         rel
         for rel in config.inferred_sources
-        if not _is_under_submodule(rel, submodules) and (root / rel).is_dir()
+        if _dir_has_visible_file(rel, visible_files, head.exclude_paths)
     }
     added = tuple(sorted(set(head.source_roots) - set(config.inferred_sources)))
     merged = replace(head, source_roots=tuple(sorted(existing_baseline.union(head.source_roots))))
     return merged, added
+
+
+def _approved_scan_policy(
+    root: Path, config: SlopGuardConfig, diff: _ApprovedDiff
+) -> tuple[SlopGuardConfig, TrustScan]:
+    scan_head = load_config(root, base_files=config.base_files)
+    merged_scan, _ = _approved_head_sources(config, scan_head, diff.visible_files)
+    head_trust = diff.head_trust
+    if merged_scan.allowed_tool_configs != diff.w_head.allowed_tool_configs:
+        head_trust = inspect_trust(root, merged_scan, quiet=True)
+    return merged_scan, head_trust
 
 
 def _unapproved_findings(
@@ -233,14 +262,16 @@ def resolve_protected_changes(
         candidate = _try_collect_approved_diff(root, base_tip, config, trust)
         if candidate is not None:
             compared = True
-            merged_head, head_trust, rows, digest, added = candidate
             if (
-                rows
-                and _covers_n(rows, n_entries)
-                and matches_approval(record.table, rows, digest, required_paths=n_paths)
+                candidate.rows
+                and _covers_n(candidate.rows, n_entries)
+                and matches_approval(
+                    record.table, candidate.rows, candidate.digest, required_paths=n_paths
+                )
             ):
-                allowed = tuple(row.path for row in rows)
-                return merged_head, head_trust, [], allowed, added
+                allowed = tuple(row.path for row in candidate.rows)
+                scan_head, head_trust = _approved_scan_policy(root, config, candidate)
+                return scan_head, head_trust, [], allowed, candidate.added
     return config, trust, _unapproved_findings(n_findings, record, compared=compared), (), ()
 
 

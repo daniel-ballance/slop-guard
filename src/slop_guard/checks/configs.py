@@ -129,7 +129,7 @@ def _plain_cache(rel: str) -> bool:
     return Path(rel).name in _PLAIN_CACHES
 
 
-def inspect_trust(root: Path, config: SlopGuardConfig) -> TrustScan:
+def inspect_trust(root: Path, config: SlopGuardConfig, *, quiet: bool = False) -> TrustScan:
     """Share one directory decision between config protection and the trust walk."""
     root = root.resolve()
     top = git_top_level(root)
@@ -140,7 +140,7 @@ def inspect_trust(root: Path, config: SlopGuardConfig) -> TrustScan:
     prefix = root.relative_to(top)
     state.tracked = index_files(root)
     parents = {parent.as_posix() for path in state.tracked for parent in Path(path).parents}
-    with ignore_matches(top, config.policy_sha) as match:
+    with ignore_matches(top, config.policy_sha, quiet=quiet) as match:
 
         def skip(rel: str) -> bool:
             return rel not in parents and (
