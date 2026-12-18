@@ -30,11 +30,12 @@ function showReview(root: string, ref: string, rows: ReturnType<typeof changesTo
 }
 
 export function approve(
-  root: string,
+  target: string,
   ref: string,
   terminal = isatty(0) && isatty(1),
   prompt = ask,
 ) {
+  const root = fs.realpathSync(target);
   const rows = changesToApprove(root, ref);
   if (!rows.length) {
     console.log("No protected changes to approve.");

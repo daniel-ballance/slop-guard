@@ -1,19 +1,25 @@
+import type { approvalObjects } from "../approval-blobs.ts";
 import { APPROVAL_FILE, validateApprovalPath } from "../approval-record.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { isUnderAny, type SlopGuardConfig } from "../config.ts";
-import { createFinding, type Finding } from "../findings.ts";
-import { getGitPrefix, ignoredRootConfigs, gitDiffChangedPaths, listGitTreeFiles } from "../git.ts";
+import { createFinding } from "../findings.ts";
+import { getGitPrefix, ignoredRootConfigs, gitDiffChangedPaths } from "../git.ts";
 import { diskReader } from "../config-paths.ts";
 import { commitReader } from "../git-snapshot.ts";
 import { protectExtends } from "./config-extends.ts";
 import type { Visibility } from "../files-visibility.ts";
 import { weakenedShimPaths } from "./shim-metadata.ts";
 
+interface ProtectedDisk {
+  readonly visibility: Visibility | null;
+  readonly objects: ReturnType<typeof approvalObjects>;
+}
+
 function protectedDiskFiles(
   root: string,
   paths: readonly string[],
-  visibility: Visibility | null,
+  disk: ProtectedDisk,
   exact: Iterable<string> = [],
 ) {
   const files = new Set<string>();
@@ -24,20 +30,20 @@ function protectedDiskFiles(
       prefix = path.posix.join(prefix, part);
       const stat = fs.lstatSync(path.join(root, prefix), { throwIfNoEntry: false });
       if (!stat) break;
-      if (!stat.isDirectory()) {
+      if (!stat.isDirectory() || disk.objects.submodules.has(prefix)) {
         files.add(prefix);
         break;
       }
       if (prefix === file && paths.includes(file)) queue.push(prefix);
     }
   }
-  return walkProtected(root, queue, files, visibility);
+  return walkProtected(root, queue, files, disk);
 }
 function walkProtected(
   root: string,
   queue: string[],
   files: Set<string>,
-  visibility: Visibility | null,
+  { visibility, objects }: ProtectedDisk,
 ) {
   const seen = new Set<string>();
   for (const dir of queue) {
@@ -45,7 +51,7 @@ function walkProtected(
     seen.add(dir);
     for (const item of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
       const file = dir + "/" + item.name;
-      if (item.isDirectory()) queue.push(file);
+      if (item.isDirectory() && !objects.submodules.has(file)) queue.push(file);
       else files.add(file);
     }
   }
@@ -56,21 +62,23 @@ function protectedDiff(
   root: string,
   read: (file: string) => string | null,
   changes: Set<string>,
-  options: {
-    visibility: Visibility | null;
-    files: readonly string[];
+  options: ProtectedDisk & {
     paths: string[];
     approved: boolean;
   },
 ) {
-  const { files, paths, approved } = options;
+  const {
+    paths,
+    approved,
+    objects: { files },
+  } = options;
   const disk = diskReader(root);
   const protectedPaths = protectExtends(files, paths, read);
   if (approved) {
-    const head = protectedDiskFiles(root, paths, options.visibility);
+    const head = protectedDiskFiles(root, paths, options);
     for (const file of protectExtends([...head], paths, disk)) protectedPaths.add(file);
   }
-  const current = protectedDiskFiles(root, paths, options.visibility, protectedPaths);
+  const current = protectedDiskFiles(root, paths, options, protectedPaths);
   const allPaths = [...protectedPaths];
   for (const file of files) {
     if ((protectedPaths.has(file) || isUnderAny(file, paths)) && !current.has(file))
@@ -104,28 +112,23 @@ export function checkProtectedConfigChanges(
   root: string,
   baseSha: string,
   config: SlopGuardConfig,
-  options: { protectConfigs: boolean; visibility: Visibility | null; head: SlopGuardConfig | null },
-): readonly Finding[] {
-  const { protectConfigs, visibility, head } = options;
+  options: ProtectedDisk & { protectConfigs: boolean; head: SlopGuardConfig | null },
+) {
+  const { protectConfigs, visibility, head, objects } = options;
   const changed = gitDiffChangedPaths(root, baseSha);
   const policies = ["slop-guard.toml", "waivers.toml"];
-  const files = listGitTreeFiles(root, baseSha);
+  const { files } = objects;
   const candidates = new Set(changed.scoped.filter((file) => !visibility?.scoped(file)));
   const paths = protectConfigs ? protectedInputs(config, head, visibility) : policies;
   const { allPaths, protectedPaths } = protectedDiff(
     root,
     commitReader(root, baseSha, config, false),
     candidates,
-    {
-      files,
-      visibility,
-      paths,
-      approved: !!head,
-    },
+    { objects, visibility, paths, approved: !!head },
   );
   const tracked = new Set(files);
   const shimChanges = new Set(changed.scoped);
-  for (const file of protectedDiskFiles(root, config.shimPaths, visibility)) {
+  for (const file of protectedDiskFiles(root, config.shimPaths, options)) {
     if (!tracked.has(file)) shimChanges.add(file);
   }
   const weakened = weakenedShimPaths(root, baseSha, config, [...shimChanges], tracked);
@@ -138,16 +141,23 @@ export function checkProtectedConfigChanges(
     [...candidates].filter((file) => weakened.has(file) || protectedPath(file)),
   );
   if (protectConfigs) {
+    for (const file of objects.submodules) if (protectedPath(file)) selected.add(file);
     const prefix = getGitPrefix(root);
-    for (const file of [...changed.repoWide, ...ignoredRootConfigs(root, allPaths)]) {
+    for (const file of [
+      ...changed.repoWide,
+      ...objects.repoModules,
+      ...ignoredRootConfigs(root, allPaths),
+    ]) {
       if (!visibility?.skipped(file) && protectedPath(file))
         selected.add(path.posix.relative("/" + prefix, "/" + file));
     }
   }
   selected.delete(APPROVAL_FILE);
-  return [...selected]
-    .toSorted()
-    .map((file) => protectedFinding(root, file, config, weakened.has(file)));
+  const rows = objects.rows([...selected].toSorted()).filter((row) => row.base !== row.head);
+  const findings = rows.map(({ path: file }) =>
+    protectedFinding(root, file, config, weakened.has(file)),
+  );
+  return { rows, findings };
 }
 
 function protectedFinding(root: string, file: string, config: SlopGuardConfig, weakened: boolean) {

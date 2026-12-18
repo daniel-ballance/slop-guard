@@ -1,5 +1,5 @@
 import { APPROVAL_FILE, approvalFor, matchesApproval, readApproval } from "./approval-record.ts";
-import { approvalRows } from "./approval-blobs.ts";
+import { approvalObjects } from "./approval-blobs.ts";
 import { diskVisibility, diskExclusions } from "./files-visibility.ts";
 import { checkProtectedConfigChanges } from "./checks/protected-changes.ts";
 import fs from "node:fs";
@@ -87,22 +87,23 @@ function loadBase(root: string, ref: string) {
     commit,
     baseSha: resolveMergeBase(root, commit),
     visibility: diskVisibility(root, commit),
+    objects: approvalObjects(root, commit),
   };
 }
 
 type Base = ReturnType<typeof loadBase>;
 
-function fullDiff(root: string, { base, commit, visibility }: Base, head: SlopGuardConfig) {
-  const changes = checkProtectedConfigChanges(root, commit, base, {
+function fullDiff(
+  root: string,
+  { base, commit, visibility, objects }: Base,
+  head: SlopGuardConfig,
+) {
+  return checkProtectedConfigChanges(root, commit, base, {
     protectConfigs: true,
     visibility,
+    objects,
     head,
-  });
-  return approvalRows(
-    root,
-    commit,
-    changes.map((change) => change.path),
-  );
+  }).rows;
 }
 
 export function changesToApprove(root: string, ref: string) {
@@ -157,12 +158,13 @@ function checkApproval(root: string, context: Base, changes: readonly Finding[])
 function selectBase(root: string, ref: string, options: CheckOptions) {
   const context = loadBase(root, ref);
   const { base, commit, baseSha } = context;
-  const changes = checkProtectedConfigChanges(root, commit, base, {
+  const { findings } = checkProtectedConfigChanges(root, commit, base, {
     protectConfigs: Boolean(options.protectConfigs),
     visibility: context.visibility,
+    objects: context.objects,
     head: null,
   });
-  const { approved, blocking } = checkApproval(root, context, changes);
+  const { approved, blocking } = checkApproval(root, context, findings);
   const config = approved?.config ?? base;
   const visibility = approved ? diskVisibility(root, commit, true) : context.visibility;
   const policy: PolicySelection = {
