@@ -239,7 +239,7 @@ export function evaluateCheck(
   const baseScan = scanGitCommit(root, baseSha, config, todayIso);
   const diff = diffFindingsAgainstBase(
     afterWaivers,
-    baseScan.findings,
+    applyWaivers(baseScan.findings, config.waivers, todayIso).kept,
     gitDiffRenames(root, baseSha),
   );
   return {

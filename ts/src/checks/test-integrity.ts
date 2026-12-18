@@ -269,7 +269,7 @@ export function checkTestIntegrity(
             rule: "no-inline-suppression",
             path: parsed.relPath,
             line: offsetToLine(parsed.lineStarts, comment.start),
-            fingerprint: comment.value.trim().slice(0, 80),
+            fingerprint: comment.type + ":" + comment.value.trim().replace(/\s+/g, " "),
             message: "Inline type/lint/coverage suppression directive is banned in tests.",
           }),
         );

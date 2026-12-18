@@ -3,7 +3,7 @@
  */
 
 import type { DoctorReport } from "./doctor.ts";
-import { findingToDict, formatFinding, type Finding } from "./findings.ts";
+import { displayWidth, findingToDict, formatFinding, type Finding } from "./findings.ts";
 import { checkResultToPayload, type CheckResult } from "./ratchet.ts";
 
 /**
@@ -33,8 +33,9 @@ export function renderCheckOutput(
     return;
   }
   if (allViolations.length > 0) {
+    const width = displayWidth(allViolations);
     for (const item of allViolations) {
-      console.log(formatFinding(item));
+      console.log(formatFinding(item, width));
     }
     console.log(`\nslop-guard-ts failed with ${String(allViolations.length)} violation(s).`);
     return;

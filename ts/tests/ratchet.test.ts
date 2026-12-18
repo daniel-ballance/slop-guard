@@ -1,3 +1,4 @@
+import { createFinding, displayWidth } from "../src/findings.ts";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -143,4 +144,23 @@ describe("git-base differential ratchet, strict git trust, and waivers", () => {
     expect(res.ok).toBe(true);
     expect(res.grandfatheredCount).toBe(1);
   });
+});
+
+it("keeps full comment identity and excludes waived debt from resolutions", () => {
+  const prefix = "//" + "a".repeat(85);
+  const repo = initGitRepo({
+    "src/a.ts": prefix + "Z\nexport const a:any=1;",
+    "waivers.toml":
+      '[[waiver]]\nrule="no-any-outside-shims"\npath="src/a.ts"\nreason="legacy"\nexpires="2099-01-01"\n',
+  });
+  const check = () => evaluateCheck(repo, undefined, { baseRef: "HEAD" });
+  expect(check()).toMatchObject({ waivedCount: 1, resolvedCount: 0, grandfatheredCount: 1 });
+  fs.writeFileSync(path.join(repo, "src/a.ts"), prefix + "Y\nexport const a:any=1;");
+  expect(check().violations[0]?.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+});
+it("extends colliding digest prefixes for display", () => {
+  const f = createFinding({ rule: "no-comments", path: "src/a.ts", line: 1, message: "comment" });
+  expect(
+    displayWidth(["a", "a", "b"].map((t) => ({ ...f, fingerprint: "0".repeat(14) + t }))),
+  ).toBe(15);
 });

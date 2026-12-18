@@ -97,7 +97,7 @@ function classifyDisallowedComment(
   declarationStarts: ReadonlySet<number>,
 ): Finding | null {
   const line = offsetToLine(parsed.lineStarts, comment.start);
-  const fp = comment.value.trim().replace(/\s+/g, " ").slice(0, 80);
+  const fp = comment.type + ":" + comment.value.trim().replace(/\s+/g, " ");
   if (SUPPRESSION_DIRECTIVE_RE.test(comment.value)) {
     return createFinding({
       rule: "no-inline-suppression",
@@ -170,7 +170,7 @@ function checkStringPseudoComments(parsed: ParsedSource): readonly Finding[] {
           rule: "no-comments",
           path: parsed.relPath,
           line: offsetToLine(parsed.lineStarts, node.start ?? 0),
-          fingerprint: textVal.slice(0, 80),
+          fingerprint: "string:" + textVal,
           message: "Bare string-statement pseudo-comment is banned in source files.",
         }),
       );

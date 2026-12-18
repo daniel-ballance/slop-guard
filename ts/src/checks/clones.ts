@@ -51,7 +51,7 @@ export function checkDuplicateBlocks(
             rule: "no-duplicate-blocks",
             path: parsed.relPath,
             line: currentLine,
-            fingerprint: signature.slice(0, 120),
+            fingerprint: signature,
             message: `Duplicated ${String(windowSize)}-line block also found at ${origin.path}:${String(origin.line)}.`,
           }),
         );
