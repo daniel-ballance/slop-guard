@@ -240,9 +240,7 @@ it("uses the released action pin in generated and reference workflows", () => {
     expect(workflow).toContain(
       "protect-configs: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}",
     );
-    expect(workflow).toContain(
-      "allow-config-changes: ${{ github.event_name == 'push' && !github.event.created && 'true' || 'false' }}",
-    );
+    expect(workflow).not.toContain("allow-config-changes:");
   }
 });
 
