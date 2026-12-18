@@ -16,7 +16,7 @@ Deterministic structural guardrails, anti-gaming checks, and a zero-baseline git
 ## Repository Layout
 
 - `src/slop_guard/` — Python 3.12+ engine (`packaging`-only core dependency, dogfooded against its own 350-LOC and zero-`#`-comment rules). Run it on a Python interpreter at least as new as the syntax of the code it scans, because it parses files with the running interpreter.
-- `ts/` — TypeScript + optional React 19 + Svelte `<script lang="ts">` engine built on `oxc-parser` (Node 22+).
+- `ts/` — TypeScript + optional React 19 + Svelte `<script lang="ts">` engine built on `oxc-parser` (Node 22.12+).
 - `action.yml` and `ts/action.yml` — Isolated composite GitHub Actions for Python and TypeScript.
 - `CONCEPT.md`, `SPEC_PYTHON.md`, `SPEC_TYPESCRIPT.md` — Verification pyramid blueprint and language specifications.
 - `reference/` and `reference-ts/` — Full reference services exercising every verification tier (static, unit/property, live tmux + Playwright/CDP proof, mutation, and formal state checks).
@@ -86,7 +86,7 @@ max_nesting_depth = 4
 
 ### Isolated GitHub Actions Usage
 
-Pin both composite actions to an immutable 40-character commit SHA of `daniel-ballance/slop-guard` (`ts/action.yml` expects `pnpm` and Node 22+ on the runner):
+Pin both composite actions to an immutable 40-character commit SHA of `daniel-ballance/slop-guard` (`ts/action.yml` expects `pnpm` and Node 22.12+ on the runner):
 
 ```yaml
 - name: Python slop-guard

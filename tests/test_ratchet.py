@@ -127,8 +127,12 @@ def test_waivers_allow_valid_non_expired_and_block_expired(tmp_path: Path):
     assert valid_res.ok
     assert valid_res.waived_count == 1
 
-    expired_res = evaluate_check(
-        repo, base_ref="main", allow_config_changes=True, today=date(2027, 2, 1)
+    last_day = evaluate_check(
+        repo, base_ref="main", allow_config_changes=True, today=date(2027, 1, 14)
     )
-    assert not expired_res.ok
-    assert any(v.rule == "waiver-expired" and v.blocking for v in expired_res.violations)
+    assert last_day.ok
+
+    for today in (date(2027, 1, 15), date(2027, 2, 1)):
+        expired_res = evaluate_check(repo, base_ref="main", allow_config_changes=True, today=today)
+        assert not expired_res.ok
+        assert any(v.rule == "waiver-expired" and v.blocking for v in expired_res.violations)
