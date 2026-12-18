@@ -105,15 +105,22 @@ function loadBase(root: string, ref: string) {
 
 type Base = ReturnType<typeof loadBase>;
 
-function newRootRows(base: SlopGuardConfig, config: SlopGuardConfig) {
-  const roots = new Set<string>();
-  function include(current: readonly string[], previous: readonly string[]) {
-    const known = new Set(base.hasTsPolicy ? previous : []);
-    for (const dir of current) if (!known.has(dir)) roots.add(dir);
+function rootRows(base: SlopGuardConfig, config: SlopGuardConfig) {
+  const added = new Set<string>();
+  const removed = new Set<string>();
+  function compare(current: readonly string[], previous: readonly string[]) {
+    const before = new Set(base.hasTsPolicy ? previous : []);
+    const after = new Set(current);
+    for (const dir of after) if (!before.has(dir)) added.add(dir);
+    for (const dir of before) if (!after.has(dir)) removed.add(dir);
   }
-  if (!config.hasExplicitSourceRoots) include(config.sourceRoots, base.sourceRoots);
-  if (!config.hasExplicitTestRoots) include(config.testRoots, base.testRoots);
-  return [...roots].map((dir) => ({ path: dir + "/", base: "-", head: "root" }));
+  if (!config.hasExplicitSourceRoots) compare(config.sourceRoots, base.sourceRoots);
+  if (!config.hasExplicitTestRoots) compare(config.testRoots, base.testRoots);
+  for (const dir of added) removed.delete(dir);
+  return [
+    ...[...added].map((dir) => ({ path: dir + "/", base: "-", head: "root" })),
+    ...[...removed].map((dir) => ({ path: dir + "/", base: "root", head: "-" })),
+  ];
 }
 
 function fullDiff(root: string, { base, commit, visibility, objects }: Base) {
@@ -124,7 +131,7 @@ function fullDiff(root: string, { base, commit, visibility, objects }: Base) {
     objects,
     head: config,
   });
-  const changes = [...rows, ...newRootRows(base, config)].toSorted((a, b) =>
+  const changes = [...rows, ...rootRows(base, config)].toSorted((a, b) =>
     comparePaths(a.path, b.path),
   );
   return { config, changes };

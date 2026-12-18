@@ -87,9 +87,10 @@ it.each(["tests", "packages/new/src"])(
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     recordApproval(root);
     expect(out).toHaveBeenCalledWith("new root  " + dir + "/");
-    expect(out).toHaveBeenCalledWith(
-      expect.stringMatching(/ diff --no-relative --ignore-submodules=none HEAD --$/),
-    );
+    expect(out.mock.calls.flat()).toEqual([
+      "new root  " + dir + "/",
+      expect.stringContaining("Commit slop-guard.approval"),
+    ]);
     expect(readApproval(root, "ts")).toEqual(
       approvalFor([{ path: dir + "/", base: "-", head: "root" }]),
     );
@@ -156,4 +157,71 @@ it("keeps indexed submodule checkouts out of workspace and test root inference",
     configChangesAllowed: [".editorconfig"],
     config: { sourceRoots: ["packages/a/src", "src"], testRoots: [] },
   });
+});
+
+it("falls back to the base policy when an inferred source root disappears after approval", () => {
+  const root = workspace();
+  add(root, ".editorconfig", "root = true");
+  recordApproval(root);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    configChangesAllowed: [".editorconfig"],
+  });
+  fs.rmSync(path.join(root, "src"), { recursive: true });
+  const run = capture();
+  const args = ["check", root, "--base", "HEAD", "--json"];
+  const stale = run(args);
+  expect(stale).toMatchObject({
+    code: 1,
+    json: {
+      policy_source: "base",
+      config_changes_allowed: [],
+      violations: [{ rule: "missing-src-tree", path: "src" }],
+    },
+  });
+  expect(run([...args, "--protect-configs"]).json).toMatchObject({
+    policy_source: "base",
+    violations: [{ path: ".editorconfig" }, { path: "slop-guard.approval" }, { path: "src" }],
+  });
+  fs.unlinkSync(path.join(root, "slop-guard.approval"));
+  expect(run(args)).toEqual(stale);
+});
+
+it.each(["src", "tests"])("approves just the removal of an inferred %s root", (dir) => {
+  const root = workspace();
+  add(root, "tests/a.ts");
+  commit(root);
+  fs.rmSync(path.join(root, dir), { recursive: true });
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  recordApproval(root);
+  const file = dir + "/";
+  expect(log.mock.calls.flat()).toEqual([
+    "removed root  " + file,
+    expect.stringContaining("Commit slop-guard.approval"),
+  ]);
+  expect(readApproval(root, "ts")).toEqual(approvalFor([{ path: file, base: "root", head: "-" }]));
+  const run = capture();
+  expect(run(["check", root, "--base", "HEAD", "--protect-configs", "--json"])).toMatchObject({
+    code: 0,
+    json: { policy_source: "head", config_changes_allowed: [file] },
+    stderr:
+      "Approved by slop-guard.approval: " + file + ". The head policy is in effect for both scans.",
+  });
+});
+
+it("lists a path moving between root kinds once as a new root", () => {
+  const root = repo('[ts]\nsource_roots=["src","tests"]\ntest_roots=[]');
+  add(root, "tests/unit.ts");
+  commit(root);
+  add(root, "slop-guard.toml", "[ts]");
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  recordApproval(root);
+  expect(log.mock.calls.flat().slice(0, 3)).toEqual([
+    "modified  slop-guard.toml",
+    "new root  tests/",
+    expect.stringMatching(/ HEAD -- slop-guard.toml$/),
+  ]);
+  expect(readApproval(root, "ts")?.paths).toEqual(["slop-guard.toml", "tests/"]);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({ ok: true, policySource: "head" });
 });

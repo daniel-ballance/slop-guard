@@ -20,14 +20,15 @@ function quote(arg: string) {
 function showReview(root: string, ref: string, rows: ReturnType<typeof changesToApprove>) {
   const paths: string[] = [];
   for (const { path: file, base, head } of rows) {
-    if (head === "root") {
-      console.log("new root  " + file);
+    if (head === "root" || base === "root") {
+      console.log((head === "root" ? "new root  " : "removed root  ") + file);
       continue;
     }
     const change = base === "-" ? "added" : head === "-" ? "deleted" : "modified";
     console.log(`${change}  ${file}`);
     paths.push(quote(file));
   }
+  if (!paths.length) return;
   console.log(
     [
       "Review with: git --literal-pathspecs -C",

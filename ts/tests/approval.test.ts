@@ -433,12 +433,21 @@ it("drops deleted inferred source roots after approved workspace removal", () =>
   }
   commit(root);
   fs.rmSync(path.join(root, "packages/b"), { recursive: true });
+  const paths = ["packages/b/package.json", "packages/b/src/"];
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
   recordApproval(root);
+  expect(log.mock.calls.flat().slice(0, 4)).toEqual([
+    "deleted  packages/b/package.json",
+    "removed root  packages/b/src/",
+    expect.stringMatching(/ HEAD -- packages\/b\/package.json$/),
+    "Read any untracked files directly. Git diff omits them.",
+  ]);
+  expect(readApproval(root, "ts")?.paths).toEqual(paths);
   expect(evaluateCheck(root, undefined, options)).toMatchObject({
     ok: true,
     policySource: "head",
     config: { sourceRoots: ["packages/a/src"] },
-    configChangesAllowed: ["packages/b/package.json"],
+    configChangesAllowed: paths,
   });
 });
 
