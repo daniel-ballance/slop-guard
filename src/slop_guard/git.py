@@ -293,7 +293,9 @@ def _match_ignore(writer: IO[bytes], reader: IO[bytes], path: str) -> str:
 
 
 @contextmanager
-def ignore_matches(top: Path, policy_sha: str | None) -> Generator[Callable[[str], bool]]:
+def ignore_matches(
+    top: Path, policy_sha: str | None, *, quiet: bool = False
+) -> Generator[Callable[[str], bool]]:
     """Use one check-ignore process for all directories and index entries."""
     with tempfile.TemporaryDirectory(prefix="slop-guard-ignores-") as tmp:
         worktree = top if policy_sha is None else Path(tmp)
@@ -316,7 +318,7 @@ def ignore_matches(top: Path, policy_sha: str | None) -> Generator[Callable[[str
             env={**_git_env(), "GIT_FLUSH": "1"},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL if quiet else None,
         ) as proc:
             writer, reader = proc.stdin, proc.stdout
             if writer is None or reader is None:

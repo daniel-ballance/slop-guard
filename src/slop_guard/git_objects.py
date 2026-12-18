@@ -6,7 +6,7 @@ import os
 import stat
 from pathlib import Path
 
-from slop_guard.git import GitTrustError, git_top_level, run_git_bytes
+from slop_guard.git import GitTrustError, git_top_level, index_files, run_git_bytes
 
 _LS_TREE_FIELDS = 3
 _LS_FILES_STAGE_FIELDS = 3
@@ -180,16 +180,63 @@ def _regular_file_mode(
     return "100755" if stage0[0] == _EXEC_MODE else "100644"
 
 
-def _index_submodule_entry(base_dir: Path, rel_path: str) -> str:
+def _is_under_submodule(rel: str, submodules: frozenset[str]) -> bool:
+    return any(rel == sub or rel.startswith(f"{sub}/") for sub in submodules)
+
+
+def _is_present_file(root: Path, rel: str, dir_links: dict[str, bool]) -> bool:
+    for anc in _proper_ancestors(rel):
+        is_link = dir_links.get(anc)
+        if is_link is None:
+            try:
+                is_link = stat.S_ISLNK((root / anc).lstat().st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                return False
+            dir_links[anc] = is_link
+        if is_link:
+            return False
+    try:
+        target_stat = (root / rel).lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISREG(target_stat.st_mode) or stat.S_ISLNK(target_stat.st_mode)
+
+
+def git_visible_files(root: Path) -> tuple[str, ...]:
+    """List root-relative tracked present files plus untracked non-ignored files for W."""
+    submodules = git_submodule_dirs(root)
+    tracked = index_files(root)
+    proc = run_git_bytes(root, ["ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"])
+    if proc.returncode != 0:
+        error = proc.stderr.decode(errors="replace").strip()
+        msg = f"Failed to list untracked files: {error}"
+        raise GitTrustError(msg)
+    others = {
+        os.fsdecode(item) for item in proc.stdout.split(b"\0") if item and not item.endswith(b"/")
+    }
+    dir_links: dict[str, bool] = {}
+    return tuple(
+        sorted(
+            rel
+            for rel in tracked | others
+            if not _is_under_submodule(rel, submodules) and _is_present_file(root, rel, dir_links)
+        )
+    )
+
+
+def _index_entry_for_missing(base_dir: Path, rel_path: str) -> str:
     entries = _query_index_entries(base_dir, (rel_path,)).get(os.fsencode(rel_path), ())
-    matches = [(stage, oid) for mode, oid, stage in entries if mode == _SUBMODULE_MODE]
-    if not matches:
+    if not entries:
         return "-"
-    for stage, oid in matches:
-        if stage == b"0":
+    if any(stage != b"0" for _, _, stage in entries):
+        has_submodule = any(mode == _SUBMODULE_MODE for mode, _, _ in entries)
+        kind = "Unmerged submodule entry in index" if has_submodule else "Unmerged index entry"
+        msg = f"{kind} for {rel_path!r}"
+        raise GitTrustError(msg)
+    for mode, oid, stage in entries:
+        if stage == b"0" and mode == _SUBMODULE_MODE:
             return f"160000:{oid.decode('ascii')}"
-    msg = f"Unmerged submodule entry in index for {rel_path!r}"
-    raise GitTrustError(msg)
+    return "-"
 
 
 def git_worktree_entry(base_dir: Path, rel_path: str, *, file_mode: bool | None = None) -> str:
@@ -214,4 +261,4 @@ def git_worktree_entry(base_dir: Path, rel_path: str, *, file_mode: bool | None 
         oid = _hash_git_object(base_dir, rel_path, ["hash-object", "--", rel_path])
         mode = _regular_file_mode(base_dir, rel_path, target_stat, file_mode=file_mode)
         return f"{mode}:{oid}"
-    return _index_submodule_entry(base_dir, rel_path)
+    return _index_entry_for_missing(base_dir, rel_path)

@@ -27,7 +27,6 @@ from slop_guard.discovery import (
     workspace_member_dirs_from_tree,
 )
 from slop_guard.git import git_show_optional_at_commit, list_git_tree_files, rev_parse_commit
-from slop_guard.git_objects import git_submodule_dirs
 
 __all__ = [
     "DEFAULT_ALLOWED_TOOL_CONFIGS",
@@ -62,6 +61,7 @@ class ParseContext:
     repo_root: Path | None = None
     tree_files: tuple[str, ...] | None = None
     policy_sha: str | None = None
+    layout_files: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,10 +226,9 @@ def _existing_tests(
 def _layout(
     ctx: ParseContext, parsed_pyproject: dict[str, object], exclude_paths: tuple[str, ...]
 ) -> tuple[Layout, tuple[str, ...]]:
-    files = ctx.tree_files
-    if ctx.repo_root is not None:
-        submodules = git_submodule_dirs(ctx.repo_root)
-        files = disk_files(ctx.repo_root, exclude_paths, skip_dirs=submodules)
+    files = ctx.layout_files if ctx.layout_files is not None else ctx.tree_files
+    if ctx.layout_files is None and ctx.repo_root is not None:
+        files = disk_files(ctx.repo_root, exclude_paths)
     members = workspace_member_dirs_from_tree(files or (), parsed_pyproject, exclude_paths)
     layout = discover_layout(files, members, exclude_paths)
     return layout, (*DEFAULT_ALLOWED_TOOL_CONFIGS, *(f"{m}/pyproject.toml" for m in members))
@@ -321,28 +320,23 @@ def _read_policy_file(root: Path, name: str) -> str | None:
 
 
 def load_config(
-    root: Path, *, base_ref: str | None = None, base_files: tuple[str, ...] | None = None
+    root: Path,
+    *,
+    base_ref: str | None = None,
+    base_files: tuple[str, ...] | None = None,
+    layout_files: tuple[str, ...] | None = None,
 ) -> SlopGuardConfig:
     """Load policy from disk or from an immutable git ref without reading PR-head state."""
+    names = ("slop-guard.toml", "pyproject.toml", "waivers.toml")
     if base_ref is not None:
         policy_sha = rev_parse_commit(root, base_ref)
-        sg_text = git_show_optional_at_commit(root, policy_sha, "slop-guard.toml")
-        pyproject_text = git_show_optional_at_commit(root, policy_sha, "pyproject.toml")
-        waivers_text = git_show_optional_at_commit(root, policy_sha, "waivers.toml")
-        tree_files = list_git_tree_files(root, policy_sha)
-        return parse_config_text(
-            pyproject_text,
-            slop_guard_toml_text=sg_text,
-            waivers_text=waivers_text,
-            context=ParseContext(tree_files=tree_files, policy_sha=policy_sha),
+        sg_text, pyproject_text, waivers_text = (
+            git_show_optional_at_commit(root, policy_sha, name) for name in names
         )
-
-    sg_text = _read_policy_file(root, "slop-guard.toml")
-    pyproject_text = _read_policy_file(root, "pyproject.toml")
-    waivers_text = _read_policy_file(root, "waivers.toml")
+        ctx = ParseContext(tree_files=list_git_tree_files(root, policy_sha), policy_sha=policy_sha)
+    else:
+        sg_text, pyproject_text, waivers_text = (_read_policy_file(root, name) for name in names)
+        ctx = ParseContext(repo_root=root, tree_files=base_files, layout_files=layout_files)
     return parse_config_text(
-        pyproject_text,
-        slop_guard_toml_text=sg_text,
-        waivers_text=waivers_text,
-        context=ParseContext(repo_root=root, tree_files=base_files),
+        pyproject_text, slop_guard_toml_text=sg_text, waivers_text=waivers_text, context=ctx
     )

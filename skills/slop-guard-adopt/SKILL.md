@@ -37,7 +37,7 @@ Choose a `--python` interpreter at least as new as the syntax used by the reposi
    uvx --python 3.12 --from "$SPEC" slop-guard check . --base origin/main --protect-configs
    ```
 
-   * With `--base`, policy, waivers, manifests, and inferred roots are read from the base commit, so adding policy or workflow files blocks with `protected-config-modified` and a first-adoption guidance message.
+   * With `--base`, policy, waivers, manifests, and inferred roots are read from the base commit, so adding a new policy file when the base lacks one blocks with `protected-config-modified` and a first-adoption guidance message, while adding workflow files under `--protect-configs` blocks with `protected-config-modified` and ordinary protected-path guidance.
    * Resolve any other blocking findings not addressed by the generated policy (`no-shadow-tool-config`, `syntax-error`, `shim-retirement-due`, `no-test-collection-tampering`); entries written by `init` (such as `allowed_pytest_hooks` or `allowed_tool_configs`) take effect only once approved in step 4. Run `uvx --python 3.12 --from "$SPEC" slop-guard explain <rule>` for remediation guidance.
 
 4. **Request owner approval for the protected diff:**
