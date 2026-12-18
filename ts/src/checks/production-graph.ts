@@ -67,8 +67,14 @@ function extraFiles(root: string) {
       !full.startsWith(base + path.sep)
     )
       return false;
-    const stat = fs.lstatSync(full, { throwIfNoEntry: false });
-    const exists = Boolean(stat?.isFile() || stat?.isSymbolicLink());
+    let exists = false;
+    try {
+      const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+      exists = Boolean(stat?.isFile() || stat?.isSymbolicLink());
+    } catch {
+      cache.set(file, false);
+      return false;
+    }
     cache.set(file, exists);
     return exists;
   };
@@ -108,7 +114,10 @@ export function productionGraph(
     }
   }
 
-  for (const [target, file] of resolver.entries()) reach(file, 1, target);
+  for (const [target, file] of resolver.entries()) {
+    if (target === ".." || target.startsWith("../")) findings.push(boundary(file, 1, target));
+    else reach(file, 1, target);
+  }
   const sources: ParsedSource[] = [];
   for (const file of production) {
     const source = parsed.get(file);

@@ -264,7 +264,12 @@ export function scanWorkingTree(
   return runChecksOnDiscovered({
     policyRead: policy ? commitReader(root, policy, config, false) : readText,
     root,
-    inventory: findUnscannedCodeFiles(root, config),
+    inventory: [
+      ...findUnscannedCodeFiles(root, config),
+      ...config.allowedToolConfigs.filter(
+        (file) => /\.(?:[cm]?[jt]sx?|svelte)$/i.test(file) && readText(file) !== null,
+      ),
+    ],
     discovered: discoverFilesOnDisk(root, config),
     readText,
     config,

@@ -246,3 +246,31 @@ it("preserves unchanged-body detection across unstaged package changes", () => {
     ),
   ).toContain("protected-config-modified");
 });
+
+it("checks the workspace importer after a pnpm package manager document", () => {
+  const root = repo("");
+  const preamble =
+    "---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies: {}\n    packageManagerDependencies:\n      pnpm: {version: 12.29.0}\n---\n";
+  put(root, "pnpm-lock.yaml", preamble + pnpm);
+  expect(runDoctor(root).lockfileKind).toBe("pnpm-lock.yaml");
+  for (const invalid of [
+    preamble + "{",
+    preamble.replace("9.0", "8.0") + pnpm,
+    pnpm + "\n---\n" + pnpm,
+    "{\n---\n" + pnpm,
+  ]) {
+    put(root, "pnpm-lock.yaml", invalid);
+    expect(runDoctor(root).lockfileKind).toContain("CONFLICT");
+  }
+});
+it("checks a package import redirected from a trusted local file to fs", () => {
+  const root = repo('domain_paths=["src"]');
+  put(root, "package.json", '{"imports":{"#*":"./src/*"}}');
+  put(root, "src/x.ts", "export {};");
+  const baseRef = commit(root);
+  put(root, "package.json", '{"imports":{"#x":"fs"}}');
+  put(root, "src/a.ts", 'import fs from "#x";');
+  expect(evaluateCheck(root, loadConfig(root), { baseRef }).violations).toContainEqual(
+    expect.objectContaining({ rule: "domain-purity" }),
+  );
+});

@@ -93,7 +93,7 @@ function checkDomainModuleImports(
   for (const edge of imports) {
     const { spec, line } = edge;
     const outside = edge.targets.some((p) => !isUnderAny(p, config.domainPaths));
-    if (outside || (edge.local && !edge.trustedTarget)) {
+    if (outside || (edge.local && !edge.trustedTarget && !edge.externalTargets.length)) {
       findings.push(
         createFinding({
           rule: "domain-purity",
@@ -105,16 +105,18 @@ function checkDomainModuleImports(
       );
       continue;
     }
-    if (edge.local) continue;
-    const pkgRoot = extractPackageRoot(spec);
-    if (!allowedSet.has(pkgRoot) && !allowedSet.has(spec)) {
+    const external = edge.local ? edge.externalTargets : [spec];
+    const denied = external.find(
+      (target) => !allowedSet.has(extractPackageRoot(target)) && !allowedSet.has(target),
+    );
+    if (denied !== undefined) {
       findings.push(
         createFinding({
           rule: "domain-purity",
           path: parsed.relPath,
           line,
           symbol: spec,
-          message: `Domain module imported '${spec}', which is not in \`domain_allowed_imports\`.`,
+          message: `Domain module imported '${denied}', which is not in \`domain_allowed_imports\`.`,
         }),
       );
     }
@@ -133,7 +135,11 @@ function checkForbiddenTargets(
     const { spec, line } = edge;
 
     for (const forbidden of forbidPatterns) {
-      if (matchesForbiddenPattern(edge, spec, forbidden)) {
+      if (
+        [spec, ...edge.externalTargets].some((target) =>
+          matchesForbiddenPattern(edge, target, forbidden),
+        )
+      ) {
         findings.push(
           createFinding({
             rule: "layer-boundary-violation",

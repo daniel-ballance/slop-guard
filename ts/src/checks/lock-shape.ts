@@ -1,3 +1,4 @@
+import { parseAllDocuments } from "yaml";
 import path from "node:path";
 import { isRecord } from "../syntax.ts";
 
@@ -53,4 +54,30 @@ export function npmVersions(raw: unknown): ReadonlyMap<string, string> {
     packagesByPath.set(normalized, version);
   }
   return packagesByPath;
+}
+
+const PNPM_VERSIONS = new Set<unknown>([9, "9.0"]);
+
+export function workspaceLock(text: string) {
+  const docs = parseAllDocuments(text).map((doc) => {
+    if (doc.errors.length) throw doc.errors[0];
+    const value: unknown = doc.toJS();
+    if (!isRecord(value) || !PNPM_VERSIONS.has(value["lockfileVersion"]))
+      throw new Error("Expected lockfileVersion 9.0");
+    return value;
+  });
+  const main = docs.pop();
+  for (const preamble of docs) {
+    const imports = preamble["importers"];
+    const root = isRecord(imports) && Object.keys(imports).length === 1 ? imports["."] : null;
+    if (
+      !isRecord(root) ||
+      !Object.keys(root).length ||
+      !Object.entries(root).every(
+        ([k, v]) => ["configDependencies", "packageManagerDependencies"].includes(k) && isRecord(v),
+      )
+    )
+      throw new Error("Unexpected pnpm preamble importers");
+  }
+  return main?.["importers"];
 }

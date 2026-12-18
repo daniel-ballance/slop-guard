@@ -4,9 +4,8 @@
 
 import path from "node:path";
 import semver from "semver";
-import { parse as parseYaml } from "yaml";
 import { normalizeRelPath, type AuthoritativeLockfile } from "../config.ts";
-import { DEP_GROUPS, lockPath, npmVersions } from "./lock-shape.ts";
+import { DEP_GROUPS, lockPath, npmVersions, workspaceLock } from "./lock-shape.ts";
 import { isRecord } from "../syntax.ts";
 
 export interface LockfileSnapshot {
@@ -23,7 +22,6 @@ export type VersionLookupResult =
   | { readonly status: "resolved"; readonly version: string; readonly importer: string }
   | { readonly status: "error"; readonly reason: string };
 
-const PNPM_VERSIONS = new Set<unknown>([9, "9.0"]);
 const CONFLICT_PREFIX = "__CONFLICT__:";
 
 function makeSnapshot(
@@ -82,12 +80,8 @@ function extractImporterDeps(importerVal: Record<string, unknown>): ReadonlyMap<
 
 function parsePnpmLock(text: string, importerPrefix: string): LockfileSnapshot {
   try {
-    const parsed = parseYaml(text);
-    if (!isRecord(parsed) || !PNPM_VERSIONS.has(parsed["lockfileVersion"])) {
-      throw new Error("Expected lockfileVersion 9.0");
-    }
     const importers = new Map<string, ReadonlyMap<string, string>>();
-    const raw = parsed["importers"];
+    const raw = workspaceLock(text);
     if (!isRecord(raw) || !Object.keys(raw).length)
       throw new Error("Expected nonempty importers mapping");
     for (const [key, value] of Object.entries(raw)) {

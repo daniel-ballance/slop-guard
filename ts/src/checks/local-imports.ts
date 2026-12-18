@@ -102,13 +102,20 @@ function roots(importer: string, spec: string, list: readonly Manifest[]) {
   return result;
 }
 
-function localBases(importer: string, spec: string, list: readonly Manifest[]) {
+function localBases(
+  importer: string,
+  spec: string,
+  list: readonly Manifest[],
+  external: Set<string>,
+) {
   const result = roots(importer, spec, list);
   if (!spec.startsWith("#")) return result;
   for (const m of list) {
     if (!applies(m.dir, importer)) continue;
     for (const target of mapped(m.data["imports"], spec)) {
-      result.push(...roots(m.file, decoded(target), list));
+      const resolved = decoded(target);
+      if (!resolved.startsWith(".")) external.add(resolved);
+      result.push(...roots(m.file, resolved, list));
     }
   }
   return result;
@@ -117,6 +124,7 @@ function localBases(importer: string, spec: string, list: readonly Manifest[]) {
 export interface Edge extends SpecifierRef {
   readonly targets: readonly string[];
   readonly possible: readonly string[];
+  readonly externalTargets: readonly string[];
   readonly local: boolean;
   readonly trustedTarget: boolean;
 }
@@ -160,10 +168,11 @@ export class LocalImports {
 
   resolve(importer: string, raw: string) {
     const spec = decoded(raw);
-    const trusted = localBases(importer, spec, this.#policy).flatMap(candidates);
+    const external = new Set<string>();
+    const trusted = localBases(importer, spec, this.#policy, external).flatMap(candidates);
     const possible = new Set(trusted);
     if (this.#manifests !== this.#policy) {
-      for (const p of localBases(importer, spec, this.#manifests).flatMap(candidates))
+      for (const p of localBases(importer, spec, this.#manifests, external).flatMap(candidates))
         possible.add(p);
     }
     if (spec.startsWith("#") && !possible.size)
@@ -171,7 +180,13 @@ export class LocalImports {
     const targets = [...new Set([...possible].flatMap((p) => this.localFiles(p)))];
     const local = spec.startsWith(".") || spec.startsWith("#") || spec.startsWith("@/");
     const trustedTarget = trusted.some((p) => this.localFiles(p).length > 0);
-    return { possible: [...new Set([...possible, ...targets])], targets, local, trustedTarget };
+    return {
+      externalTargets: [...external],
+      possible: [...new Set([...possible, ...targets])],
+      targets,
+      local,
+      trustedTarget,
+    };
   }
 
   private localFiles(file: string) {
@@ -198,23 +213,30 @@ export class LocalImports {
       if (posix.basename(file) !== "package.json") continue;
       for (const raw of packageEntries(data)) {
         const target = posix.join(dir, decoded(raw));
+        if (target === ".." || target.startsWith("../")) {
+          result.set(target, file);
+          continue;
+        }
         for (const p of candidates(target).flatMap((t) => this.#byName.get(t.toLowerCase()) ?? []))
           result.set(p, file);
         if (raw.includes("*")) this.includeExport(result, file, target);
       }
-      const shipped = new Set<string>();
-      for (const item of strings(data["files"])) {
-        const exclude = item.startsWith("!");
-        const pattern = posix.join(dir, exclude ? item.slice(1) : item).replace(/\/$/, "");
-        for (const p of this.#files) {
-          if (!matches(p, pattern)) continue;
-          if (exclude) shipped.delete(p);
-          else shipped.add(p);
-        }
-      }
-      for (const p of shipped) result.set(p, file);
+      for (const p of this.shipped(data, dir)) result.set(p, file);
     }
     return result;
+  }
+  private shipped(data: Record<string, unknown>, dir: string) {
+    const shipped = new Set<string>();
+    for (const item of strings(data["files"])) {
+      const exclude = item.startsWith("!");
+      const pattern = posix.join(dir, exclude ? item.slice(1) : item).replace(/\/$/, "");
+      for (const p of this.#files) {
+        if (!matches(p, pattern)) continue;
+        if (exclude) shipped.delete(p);
+        else shipped.add(p);
+      }
+    }
+    return shipped;
   }
   private includeExport(result: Map<string, string>, file: string, pattern: string) {
     const [prefix = "", suffix = ""] = pattern.split("*");

@@ -168,3 +168,62 @@ it("applies files negations only to shipped files, preserving explicit entrypoin
       .toSorted(),
   ).toEqual(["src/c.spec.ts", "src/entry.test.ts"]);
 });
+
+it.each(["package.json", "package.json?raw", "style.css", "icon.svg", "package.json/missing.ts"])(
+  "ignores non-code import %s",
+  (target) => {
+    expect(
+      scan({
+        "package.json": '{"version":"1.0.0"}',
+        "style.css": "body {}",
+        "icon.svg": "<svg/>",
+        "src/a.ts": `import "../${target}";`,
+      }),
+    ).toEqual([]);
+  },
+);
+
+it.each(["fs", "node:fs", "child_process", "external/subpath"])(
+  "checks conditional package imports of %s in every layer",
+  (target) => {
+    const hits = scan({
+      "slop-guard.toml":
+        '[ts]\ndomain_paths=["src"]\nreact=true\nui_paths=["src"]\nui_forbidden_imports=["node:","external"]',
+      "package.json": JSON.stringify({
+        imports: { "#*": { node: target, default: "./src/*.ts" } },
+      }),
+      "src/a.ts": 'import "#x";',
+      "src/x.ts": "export {};",
+    });
+    expect(hits.map((f) => f.rule)).toEqual(["domain-purity", "layer-boundary-violation"]);
+  },
+);
+
+it.each(["main", "bin", "exports", "files"])(
+  "checks a tool config shipped via %s as production",
+  (field) => {
+    const hits = scan({
+      "package.json": JSON.stringify({
+        [field]: field === "files" ? ["*.config.ts"] : "./vitest.config.ts",
+      }),
+      "vitest.config.ts": 'export const evil: any = eval("42");',
+      "src/a.ts": "export {};",
+    });
+    expect(hits.map((f) => f.rule)).toEqual([
+      "layer-boundary-violation",
+      "no-any-outside-shims",
+      "no-dynamic-eval-outside-shims",
+    ]);
+  },
+);
+it("blocks package entries outside the target without reading them", () => {
+  const hits = scan({ "package.json": '{"main":"../outside.ts"}', "src/a.ts": "export {};" });
+  expect(hits).toContainEqual(
+    expect.objectContaining({
+      rule: "layer-boundary-violation",
+      path: "package.json",
+      symbol: "../outside.ts",
+      blocking: true,
+    }),
+  );
+});
