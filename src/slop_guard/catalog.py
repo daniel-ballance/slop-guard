@@ -56,7 +56,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         rule="no-shadow-tool-config",
         summary="Tool configuration is absent from the trusted allowlist.",
         why="Subdirectory ruff.toml, pytest.ini, or ty.toml files silently disable root rules.",
-        fix="Remove it or review the exact project manifest in base allowed_tool_configs.",
+        fix="Remove it or seek owner approval for its exact path in allowed_tool_configs.",
         grandfatherable=False,
     ),
     "no-embedded-git-repo": RuleDoc(
@@ -77,7 +77,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         rule="protected-config-modified",
         summary="Protected rubric, lockfile, or workflow path was modified.",
         why="Prevent agents from weakening guardrails, workflows, or tool configs in PRs.",
-        fix="Revert config edits or pass `--allow-config-changes` after human review.",
+        fix="Revert edits or use --allow-config-changes after owner review of head policy.",
         grandfatherable=False,
     ),
     "engine-version-mismatch": RuleDoc(

@@ -6,7 +6,7 @@ Concrete implementation spec for [CONCEPT.md](./CONCEPT.md) targeting **Python 3
 
 | Capability | Status | Where Verified |
 | :--- | :--- | :--- |
-| **Standalone `slop-guard` CLI & Differential Ratchet** (`init`, `check --base --policy-ref`, `explain`, `doctor`, JUnit + mutmut gates, isolated `uvx` execution, Python 3.12+) | **Implemented & verified live** | [src/slop_guard/](./src/slop_guard/) + regression tests in [tests/](./tests/) + [action.yml](./action.yml) + [slop-guard-adopt](./skills/slop-guard-adopt/SKILL.md) |
+| **Standalone `slop-guard` CLI & Differential Ratchet** (`init`, `check --base`, `explain`, `doctor`, JUnit + mutmut gates, isolated `uvx` execution, Python 3.12+) | **Implemented & verified live** | [src/slop_guard/](./src/slop_guard/) + regression tests in [tests/](./tests/) + [action.yml](./action.yml) + [slop-guard-adopt](./skills/slop-guard-adopt/SKILL.md) |
 | **Core Python 3.15 stack** (`uv`, `uv_build`, `ruff ALL`, `ty`, `tach` `root_module = "forbid"`, `ast-grep`, `rumdl`, `vulture`) | **Implemented & verified live** | [reference/](./reference/) Tier 1 / Tier 2 |
 | **Structural guardrails** (comment ban, shadow-config ban, domain allowlist, canonical `_shims/` + `packaging.version` + budget, anti-monolith, anti-gaming) | **Implemented & verified live** | Consumed via isolated `uvx slop-guard` in [reference/](./reference/) (zero duplicated scripts) |
 | **Web API + HTML + SQLAlchemy 2.1 CAS + Alembic** (optimistic concurrency, `lazy="raise"`, FK/WAL pragmas, query budgets, `/health` DB readiness) | **Implemented & verified live** | [reference/src/refsvc/](./reference/src/refsvc/) + integration & live suites |
@@ -25,11 +25,11 @@ Do **not** install `slop-guard` inside the guarded repository's `pyproject.toml`
 uvx --python 3.12 slop-guard doctor                                          # Inspect layout & tools
 uvx --python 3.12 slop-guard init --dry-run --github                         # Preview non-destructive setup
 uvx --python 3.12 slop-guard init --github                                   # Add Python policy and CI caller
-uvx --python 3.12 slop-guard check --base origin/main --policy-ref origin/main  # Differential ratchet
+uvx --python 3.12 slop-guard check --base origin/main  # Differential ratchet
 uvx --python 3.12 slop-guard explain no-shadow-tool-config                   # Prescriptive rule docs
 ```
 
-* **Zero baseline-file churn:** `--base origin/main` compares merge-base vs. head under the exact same engine version and immutable base policy (`--policy-ref origin/main` read via `git show`). Legacy files may shrink, never grow; new violations fail anywhere; fixes erase their allowance automatically on merge; parse errors, shadow configs, expired shims, and expired `waivers.toml` entries are never grandfathered.
+* **Zero baseline-file churn:** `--base origin/main` compares merge-base vs. head under the exact same engine version and selected policy. Legacy files may shrink, never grow; new violations fail anywhere; fixes erase their allowance automatically on merge; parse errors, shadow configs, expired shims, and expired `waivers.toml` entries are never grandfathered.
 * **Two-job CI integrity:** Run [action.yml](./action.yml) in a trusted static job (base policy, no PR dependency installation) alongside a separate project execution job running the PR's coherent `pyproject.toml` + `uv.lock`.
 * **Thin opt-in skill:** [skills/slop-guard-adopt/SKILL.md](./skills/slop-guard-adopt/SKILL.md) guides agents through progressive brownfield onboarding without duplicating guardrail logic in prose.
 
@@ -37,7 +37,7 @@ uvx --python 3.12 slop-guard explain no-shadow-tool-config                   # P
 
 Run from the repository root with an isolated engine pinned to a reviewed commit. Choose an interpreter that can parse the target Python grammar. The engine supports Python 3.12+, while the reference service uses Python 3.15 syntax. A directory argument scopes policy, source discovery, and the Git baseline to that directory. Report filenames are relative to the caller's working directory.
 
-`doctor` lists discovered projects, source and test roots, and missing configured directories. Discovery considers uv workspace manifests, root packages, nested projects with a sibling `src/`, standalone Python `scripts/` directories and `tests/` directories. Review these suggestions for generated trees and unconventional layouts. Set explicit paths when needed. A missing or empty source root blocks the scan. Removing all Python files from a test root present at the trusted ref also blocks the scan.
+`doctor` lists discovered projects, source and test roots, and missing configured directories. Discovery considers uv workspace manifests, root packages, nested projects with a sibling `src/`, standalone nested Python `scripts/` directories and `tests/` directories. Review these suggestions for generated trees and unconventional layouts. Set explicit paths when needed. A missing or empty source root blocks the scan. Removing all Python files from a test root present in the base policy tree also blocks the scan.
 
 `init` appends a missing `[python]` table to an existing `slop-guard.toml`, preserving a sibling `[ts]` table. With no root Python manifest it creates `slop-guard.toml`. With just a root `pyproject.toml`, it appends `[tool.slop-guard]`. Existing Python policy is left intact. If both tables exist, `[python]` takes precedence. Inspect generated files, including any inferred roles, manifest allowlist and the pinned action version, before committing. The workflow takes the highest numeric Python 3 minor in root and nested project `.python-version` files, with a minimum of 3.12. Override it with `--github --python-version 3.15`. Existing workflows and CODEOWNERS files are preserved.
 
@@ -50,22 +50,20 @@ allowed_tool_configs = ["slop-guard.toml", "waivers.toml", "scripts/pareto/pypro
 ```
 
 * `allowed_tool_configs` replaces the defaults. List each approved file by exact repository-relative path, including the root policy itself. Without an explicit list the default admits conventional root files and manifests present in declared uv workspace members. Discovering another project grants no permission to override tools. Review its entire manifest, including Ruff, ty, pytest and build settings, as part of policy adoption. The guard does not merge or compare those tools' rules. A new subdirectory manifest still blocks even under an approved project.
-* A plain `check` uses local policy. With `--base`, the CLI defaults `--policy-ref` to the base ref. The comparison uses the merge base. Pin the trusted policy and base to immutable SHAs supplied outside the PR. If the trusted ref has no Python policy, discovery and defaults come from that ref and the CLI warns. A head-only allowlist, waiver, exemption, higher cap or exclusion cannot authorize itself.
-* **First adoption** requires a separate owner-reviewed policy-only change. Validate its diff and pin the exact reviewed commit as `reviewed_policy_sha`. Use the first command below only for that review. Keep the regular gate on the second command once the policy is on the base branch. Never derive the trusted SHA from unreviewed PR code. Run a local gate from trusted automation or a trusted copy of the script.
-* `--protect-configs` guards approved tool configs and all `pyproject.toml`, `.python-version` and `uv.lock` paths in scope, plus `protected_paths` (including `scripts/check.sh`, `scripts/check.py` and `.github` by default). `--allow-config-changes` only lifts the protected-diff check. It does not authorize shadow configs or change the selected policy.
+* A plain `check` scans the full working tree under its local policy. Both config flags require `--base`. With `--base B`, pin B to an immutable SHA supplied by trusted automation. The engine reads policy, waivers, root discovery, role paths, allowlists, approved manifests and lock locations from B. It compares structural debt at the merge base and head under that one policy. A head-only exemption cannot authorize itself.
+* Any change from B to the checked tree in `slop-guard.toml`, `waivers.toml` or the root `[tool.slop-guard]` table blocks, including additions and deletions. For first adoption, an owner reviews the new policy and re-runs the same gate with `--allow-config-changes`. Existing debt is measured under the new policy.
+* `--protect-configs` extends protection to tool configurations, approved nested manifests, ignore files, `conftest.py`, `.python-version`, `uv.lock` and `protected_paths` (including `scripts/check.sh`, `scripts/check.py` and `.github` by default).
+* `--allow-config-changes` grants blanket approval to the diff being checked at run time. **The caller must bind owner approval to the exact current head SHA**, verify the checkout matches it, and invalidate approval on every edit. When protected paths differ, the engine reports them on stderr, suppresses the protected-diff findings and uses the head policy for both scans. It still checks shadow configs against that policy. With no protected changes the flag has no effect.
 * Blocking findings cannot be waived, disabled or grandfathered. They include syntax errors, symlinks in scanned roots and tool files, embedded Git repositories, and tracked ignored files even under excluded directories. A base `[[waiver]]` needs exactly `rule`, `path`, `reason` (nonempty strings) and an ISO `expires` date. Waivers cover the named path and descendants until the start of that date in UTC. Waived findings do not count as resolved. `required_version` accepts a PEP 440 specifier or a bare minimum version.
 
-```bash
-slop-guard check . --base "$base_sha" --policy-ref "$reviewed_policy_sha" --protect-configs --allow-config-changes
-slop-guard check . --base "$base_sha" --policy-ref "$base_sha" --protect-configs
-```
+The generated workflow pins the last verified release by commit SHA. After merging this breaking change, verify the released action and update `ACTION_REF` in a follow-up commit. The v0.1.0 action is incompatible with the new inputs. Update generated workflows to the verified 0.2.0 SHA before enabling them.
 
 ### Independent test and mutation reports
 
 Generate fresh reports in trusted automation outside the checkout. Use one `--junit` per report. Either supply one `--min-tests` for each in order, or omit all floors to require at least one execution in each. Repeating the same report is an error. Each report must reconcile named test cases with its own headers and have zero skips, errors and failures. A native `unittest` run emits no XML. Run it separately or use an XML runner. Some pytest versions count successful `unittest.subTest` iterations in the header without corresponding cases. Use a consistent reporter instead of editing its counts.
 
 ```bash
-slop-guard check . --base "$base_sha" --policy-ref "$base_sha" --protect-configs \
+slop-guard check . --base "$base_sha" --protect-configs \
   --junit "$reports/pareto.xml" --min-tests 298 \
   --junit "$reports/global.xml" --min-tests 14 \
   --mutmut-results "$reports/mutmut.txt" --mutmut-min-score 0.538
@@ -73,7 +71,7 @@ slop-guard check . --base "$base_sha" --policy-ref "$base_sha" --protect-configs
 
 Use one complete `mutmut results --all true` report, including survivors. The example floor reflects seven kills out of thirteen mutants in one small module. Ratchet it up as coverage improves. Missing reports, duplicate identifiers, malformed rows, unknown outcomes and thresholds supplied without their report cannot pass. The default mutation threshold is 0.80. Report validation cannot establish artifact provenance.
 
-Exit codes are 0 for success, 1 for violations and 2 for usage, configuration or operational errors. With `--json`, check results include the policy and base SHAs, counts and findings. A single JUnit summary uses `gates.junit`. Multiple summaries use `gates.junit_reports` keyed by report path. Text diagnostics for operational errors go to stderr.
+Exit codes are 0 for success, 1 for violations and 2 for usage, configuration or operational errors. With `--json`, check results include counts, findings, the merge-base `base_sha`, `policy_source` (`worktree`, `base` or `head`), `policy_sha` (B for base policy, otherwise null) and `config_changes_allowed` (approved differing paths, otherwise an empty list). A single JUnit summary uses `gates.junit`. Multiple summaries use `gates.junit_reports` keyed by report path. Text diagnostics for operational errors go to stderr.
 
 ---
 
@@ -227,7 +225,7 @@ Key details proven live on CPython 3.15 + Ruff 0.17 + `ty` 1.3/1.4:
 
   * **Automated retirement gate (`packaging.version.Version`):** Require every `Remove when:` to specify either a machine-checkable `<pkg> >= <version>` (verifying `<pkg>` actually exists in `uv.lock` with PEP 440 version comparison including pre-/post-releases) or a dated `review-by: YYYY-MM-DD` expiry. CI fails automatically the moment the threshold or deadline is reached so dead shims get `git rm`'d.
 
-  * Lockfile selection uses the nearest ancestor `uv.lock` present in the trusted tree. A new head-only lock cannot redirect lookups. The scan reads the version in each compared tree. With multiple resolutions the threshold is due when all locked versions reach it. Unknown packages and unverifiable numeric thresholds block the scan. For a project without a lock, use a dated review. Each tag needs a concrete reason and its own condition. Every listed condition is checked.
+  * Lockfile selection uses the nearest ancestor `uv.lock` present in the selected policy tree. A new head-only lock cannot redirect lookups under base policy. The scan reads the version in each compared tree. With multiple resolutions the threshold is due when all locked versions reach it. Unknown packages and unverifiable numeric thresholds block the scan. For a project without a lock, use a dated review. Each tag needs a concrete reason and its own condition. Every listed condition is checked.
 
   * Keep core/domain modules **100% shim-free** (`tach`-enforced).
 

@@ -1,10 +1,9 @@
-"""Git-based differential ratchet, rename tracking, waiver expiry, and --policy-ref tests."""
+"""Git-based differential ratchet, rename tracking, waiver expiry, and base policy tests."""
 
 import subprocess
 from datetime import date
 from pathlib import Path
 
-from slop_guard.config import load_config
 from slop_guard.ratchet import evaluate_check
 
 
@@ -49,57 +48,54 @@ def _init_brownfield_git_repo(tmp_path: Path) -> Path:
 
 def test_brownfield_ratchet_grandfathers_legacy_and_blocks_growth(tmp_path: Path):
     repo = _init_brownfield_git_repo(tmp_path)
-    cfg = load_config(repo, policy_ref="main")
 
-    unchanged = evaluate_check(repo, cfg, base_ref="main")
+    unchanged = evaluate_check(repo, base_ref="main")
     assert unchanged.ok
     assert unchanged.grandfathered_count >= 3
 
     text = (repo / "legacyapp/monolith.py").read_text(encoding="utf-8")
     shrunk = text.replace("    step_24 = 24\n", "")
     (repo / "legacyapp/monolith.py").write_text(shrunk, encoding="utf-8")
-    shrunk_res = evaluate_check(repo, cfg, base_ref="main")
+    shrunk_res = evaluate_check(repo, base_ref="main")
     assert shrunk_res.ok
 
     grown = text + "EXTRA_LINE_1 = 1\nEXTRA_LINE_2 = 2\n"
     (repo / "legacyapp/monolith.py").write_text(grown, encoding="utf-8")
-    grown_res = evaluate_check(repo, cfg, base_ref="main")
+    grown_res = evaluate_check(repo, base_ref="main")
     assert not grown_res.ok
     assert any(v.rule == "max-file-loc" for v in grown_res.violations)
 
 
 def test_ratchet_blocks_new_violation_even_in_baselined_file_and_tracks_line_moves(tmp_path: Path):
     repo = _init_brownfield_git_repo(tmp_path)
-    cfg = load_config(repo, policy_ref="main")
 
     moved = "\n\n\n" + (repo / "legacyapp/monolith.py").read_text(encoding="utf-8")
     moved = moved.replace("    step_22 = 22\n    step_23 = 23\n    step_24 = 24\n", "")
     (repo / "legacyapp/monolith.py").write_text(moved, encoding="utf-8")
-    moved_res = evaluate_check(repo, cfg, base_ref="main")
+    moved_res = evaluate_check(repo, base_ref="main")
     assert moved_res.ok
 
     swapped = moved.replace("    val = 1  # legacy excuse\n", "    val = 1  # brand new hack\n")
     (repo / "legacyapp/monolith.py").write_text(swapped, encoding="utf-8")
-    swapped_res = evaluate_check(repo, cfg, base_ref="main")
+    swapped_res = evaluate_check(repo, base_ref="main")
     assert not swapped_res.ok
     assert any(v.rule == "no-hash-comments" for v in swapped_res.violations)
 
 
 def test_ratchet_follows_git_renames_and_never_grandfathers_shadow_configs(tmp_path: Path):
     repo = _init_brownfield_git_repo(tmp_path)
-    cfg = load_config(repo, policy_ref="main")
 
     _git(repo, "mv", "legacyapp/monolith.py", "legacyapp/renamed_monolith.py")
-    renamed_res = evaluate_check(repo, cfg, base_ref="main")
+    renamed_res = evaluate_check(repo, base_ref="main")
     assert renamed_res.ok
 
     (repo / "legacyapp/ruff.toml").write_text("[lint]\nselect = []\n", encoding="utf-8")
-    shadow_res = evaluate_check(repo, cfg, base_ref="main")
+    shadow_res = evaluate_check(repo, base_ref="main")
     assert not shadow_res.ok
     assert any(v.rule == "no-shadow-tool-config" and v.blocking for v in shadow_res.violations)
 
 
-def test_policy_ref_ignores_pr_attempt_to_weaken_pyproject_rules(tmp_path: Path):
+def test_base_ref_ignores_pr_attempt_to_weaken_pyproject_rules(tmp_path: Path):
     repo = _init_brownfield_git_repo(tmp_path)
     (repo / "pyproject.toml").write_text(
         '[project]\nname = "legacyapp"\nversion = "0.1.0"\n\n'
@@ -111,11 +107,8 @@ def test_policy_ref_ignores_pr_attempt_to_weaken_pyproject_rules(tmp_path: Path)
         "X = 1  # agent sneaked this in\n", encoding="utf-8"
     )
 
-    weakened_cfg = load_config(repo)
-    assert evaluate_check(repo, weakened_cfg, base_ref="main").ok
-
-    trusted_cfg = load_config(repo, policy_ref="main")
-    trusted_res = evaluate_check(repo, trusted_cfg, base_ref="main")
+    assert evaluate_check(repo, base_ref="main", allow_config_changes=True).ok
+    trusted_res = evaluate_check(repo, base_ref="main")
     assert not trusted_res.ok
     assert any(v.rule == "no-hash-comments" for v in trusted_res.violations)
 
@@ -128,11 +121,14 @@ def test_waivers_allow_valid_non_expired_and_block_expired(tmp_path: Path):
         'reason = "approved temporarily"\nexpires = "2027-01-15"\n',
         encoding="utf-8",
     )
-    cfg = load_config(repo)
-    valid_res = evaluate_check(repo, cfg, base_ref="main", today=date(2026, 12, 15))
+    valid_res = evaluate_check(
+        repo, base_ref="main", allow_config_changes=True, today=date(2026, 12, 15)
+    )
     assert valid_res.ok
     assert valid_res.waived_count == 1
 
-    expired_res = evaluate_check(repo, cfg, base_ref="main", today=date(2027, 2, 1))
+    expired_res = evaluate_check(
+        repo, base_ref="main", allow_config_changes=True, today=date(2027, 2, 1)
+    )
     assert not expired_res.ok
     assert any(v.rule == "waiver-expired" and v.blocking for v in expired_res.violations)

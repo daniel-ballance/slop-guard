@@ -8,39 +8,12 @@ import math
 import sys
 from pathlib import Path
 
-from packaging.specifiers import SpecifierSet
-from packaging.version import Version
-
-from slop_guard.config import load_config
 from slop_guard.doctor import run_doctor
 from slop_guard.findings import RULE_CATALOG, Finding
 from slop_guard.gates import evaluate_junit_xml, evaluate_mutmut_output
 from slop_guard.git import GitTrustError
 from slop_guard.init import apply_init
-from slop_guard.ratchet import evaluate_check
-
-__version__ = "0.1.0"
-
-
-def _check_required_version(required: str | None, policy_path: str | None) -> Finding | None:
-    if required is None:
-        return None
-    spec = (
-        SpecifierSet(required)
-        if any(c in required for c in "<>=!~")
-        else SpecifierSet(f">={required}")
-    )
-    if Version(__version__) not in spec:
-        return Finding(
-            rule="engine-version-mismatch",
-            path=policy_path or "pyproject.toml",
-            line=1,
-            blocking=True,
-            message=(
-                f"Active slop-guard {__version__} does not satisfy policy requirement {required!r}."
-            ),
-        )
-    return None
+from slop_guard.ratchet import ENGINE_VERSION, evaluate_check
 
 
 def _validate_check_bounds(args: argparse.Namespace) -> None:
@@ -108,20 +81,19 @@ def _root(path: str) -> Path:
 def _cmd_check(args: argparse.Namespace) -> int:
     _validate_check_bounds(args)
     root = _root(args.path)
-    config = load_config(root, policy_ref=args.base if args.policy_ref is None else args.policy_ref)
-    version_err = _check_required_version(config.required_version, config.policy_path)
-    extra_findings: list[Finding] = [] if version_err is None else [version_err]
-
-    if args.protect_configs and not (args.base and args.base.strip()):
-        msg = "--protect-configs requires --base <git-ref> to evaluate diff."
-        raise GitTrustError(msg)
-
     result = evaluate_check(
         root,
-        config,
         base_ref=args.base,
-        protect_configs=args.protect_configs and not args.allow_config_changes,
+        protect_configs=args.protect_configs,
+        allow_config_changes=args.allow_config_changes,
     )
+    if result.config_changes_allowed:
+        print(
+            f"Approved changes vs --base: {', '.join(result.config_changes_allowed)}. "
+            "The head policy is in effect for both scans.",
+            file=sys.stderr,
+        )
+    extra_findings: list[Finding] = []
     gate_payload = _run_optional_gates(args, extra_findings)
 
     all_violations = (*extra_findings, *result.violations)
@@ -132,15 +104,6 @@ def _cmd_check(args: argparse.Namespace) -> int:
     if gate_payload:
         payload["gates"] = gate_payload
 
-    if config.policy_sha is not None and config.policy_path is None:
-        guidance = (
-            "No Python policy at the trusted ref. Using defaults and ignoring head policy. "
-            "For adoption, review a policy-only commit separately and use its trusted SHA "
-            "with --policy-ref. Only owners should authorize --allow-config-changes."
-        )
-        payload["warnings"] = [guidance]
-        if not args.as_json:
-            print(guidance, file=sys.stderr)
     if args.as_json:
         print(json.dumps(payload, indent=2))
     elif all_violations:
@@ -231,7 +194,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     if args.as_json:
         print(json.dumps(report.to_dict(), indent=2))
         return 0
-    print(f"slop-guard {__version__} (Python {report.python_version})")
+    print(f"slop-guard {ENGINE_VERSION} (Python {report.python_version})")
     print(f"repo:         {report.repo_root} (git={report.is_git_repo})")
     print(f"source_roots: {', '.join(report.source_roots) or '<none>'}")
     print(f"test_roots:   {', '.join(report.test_roots) or '<none>'}")
@@ -269,18 +232,13 @@ def _gate_arguments(p_check: argparse.ArgumentParser) -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="slop-guard")
-    parser.add_argument("--version", action="version", version=f"slop-guard {__version__}")
+    parser.add_argument("--version", action="version", version=f"slop-guard {ENGINE_VERSION}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_check = sub.add_parser("check", help="Run structural, shim, and anti-gaming checks.")
     p_check.add_argument("path", nargs="?", default=".")
     p_check.add_argument(
-        "--base", default=None, help="Git ref for differential ratchet and default policy source."
-    )
-    p_check.add_argument(
-        "--policy-ref",
-        default=None,
-        help="Immutable git ref from which to read slop-guard.toml, pyproject.toml, waivers.toml.",
+        "--base", default=None, help="Git ref for differential ratchet and policy source."
     )
     p_check.add_argument(
         "--protect-configs",
@@ -290,7 +248,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_check.add_argument(
         "--allow-config-changes",
         action="store_true",
-        help="Allow modifications to protected paths during a human-reviewed config PR.",
+        help="Approve this diff and use head policy for both scans if protected paths change.",
     )
     _gate_arguments(p_check)
     p_check.add_argument("--json", action="store_true", dest="as_json")
@@ -318,6 +276,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for `slop-guard`."""
+    argv = sys.argv[1:] if argv is None else argv
+    if any(arg.partition("=")[0] == "--policy-ref" for arg in argv):
+        print("slop-guard error: policy is now read from --base.", file=sys.stderr)
+        return 2
     args = _build_parser().parse_args(argv)
     try:
         if args.command == "check":

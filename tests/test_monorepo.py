@@ -75,9 +75,7 @@ def adopted(repo: Path) -> Path:
 
 
 def _diff(repo: Path, *, protect: bool = False):
-    return evaluate_check(
-        repo, load_config(repo, policy_ref="HEAD"), base_ref="HEAD", protect_configs=protect
-    )
+    return evaluate_check(repo, base_ref="HEAD", protect_configs=protect)
 
 
 def test_doctor_init_and_existing_ts_policy(repo: Path):
@@ -113,22 +111,22 @@ def test_init_escapes_path_and_refuses_workflow_injection(repo: Path):
     assert 'a"b/scripts' in tomllib.loads((repo / POLICY).read_text())["python"]["source_roots"]
 
 
-def test_first_adoption_ignores_head_even_with_allow(repo: Path, capsys):
+def test_first_adoption_requires_owner_approval(repo: Path, capsys):
     apply_init(repo)
     args = ["check", str(repo), "--base", "HEAD", "--protect-configs", "--json"]
     assert main(args) == 1
     data = json.loads(capsys.readouterr().out)
-    assert "policy-only" in data["warnings"][0]
+    assert "first adoption" in data["violations"][0]["message"]
     assert data["policy_sha"] == data["base_sha"]
     assert {f["rule"] for f in data["violations"]} == {
         "protected-config-modified",
         "no-shadow-tool-config",
     }
     assert data["resolved_count"] == 0
-    assert main([*args, "--allow-config-changes"]) == 1
-    assert json.loads(capsys.readouterr().out)["violations"][0]["path"] == MANIFEST
+    assert main([*args, "--allow-config-changes"]) == 0
+    assert json.loads(capsys.readouterr().out)["grandfathered_count"] == 1
     _commit(repo)
-    assert main([*args, "--policy-ref", "HEAD"]) == 0
+    assert main(args) == 0
 
 
 def test_trusted_config_protects_gate_nested_files_and_lock(adopted: Path, capsys):
@@ -180,6 +178,7 @@ expires=2099-01-01
         "no-hash-comments",
         "max-file-loc",
         "no-object-setattr-outside-shims",
+        "protected-config-modified",
     }
 
 
@@ -189,7 +188,7 @@ def test_subproject_ratchet_uses_scoped_base_and_handles_rename(adopted: Path, m
     for path in (str(project), "."):
         if path == ".":
             monkeypatch.chdir(project)
-        assert main(["check", path, "--base", "HEAD", "--policy-ref", "HEAD", "--json"]) == 0
+        assert main(["check", path, "--base", "HEAD", "--json"]) == 0
         assert json.loads(capsys.readouterr().out)["grandfathered_count"] == 1
 
 
@@ -279,7 +278,7 @@ def test_force_added_ignored_cache_and_excluded_symlink_block(adopted: Path):
 def test_git_policy_must_be_regular(repo: Path, capsys):
     (repo / POLICY).symlink_to("elsewhere")
     _commit(repo)
-    assert main(["check", str(repo), "--policy-ref", "HEAD", "--json"]) == 2
+    assert main(["check", str(repo), "--base", "HEAD", "--json"]) == 2
     assert "regular file" in json.loads(capsys.readouterr().out)["error"]
 
 
@@ -292,13 +291,14 @@ def test_escaping_base_symlink_can_be_removed_but_never_grandfathered(adopted: P
     assert _diff(adopted).ok
 
 
-def test_trusted_python_config_blocks_head_only_exemption_even_without_policy_flag(
-    adopted: Path, capsys
-):
+def test_base_config_blocks_head_only_exemption(adopted: Path, capsys):
     _write(adopted, POLICY, '[python]\ndisabled_rules=["no-hash-comments"]\n')
     _write(adopted, APP, "x=1 # replacement\n")
     assert main(["check", str(adopted), "--base", "HEAD", "--json"]) == 1
-    assert json.loads(capsys.readouterr().out)["violations"][0]["rule"] == "no-hash-comments"
+    assert {v["rule"] for v in json.loads(capsys.readouterr().out)["violations"]} == {
+        "protected-config-modified",
+        "no-hash-comments",
+    }
 
 
 def test_implicit_tests_added_at_head_and_deleted_test_files_are_checked(repo: Path):

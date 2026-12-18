@@ -10,7 +10,7 @@ from pathlib import Path
 from slop_guard.config import SlopGuardConfig, load_config
 
 WORKFLOW_FILENAME = ".github/workflows/slop-guard.yml"
-ACTION_REF = "daniel-ballance/slop-guard@560ee1cff98717ab1d53873659c9cfe93b233258"
+ACTION_REF = "daniel-ballance/slop-guard@abc26aaa577d0a17653c937bc291f396dab2623f"
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,7 +136,6 @@ def _render_github_workflow(python_version: str) -> str:
         "        with:\n"
         f'          python-version: "{python_version}"\n'
         f'          base-ref: "{ref_expr}"\n'
-        f'          policy-ref: "{ref_expr}"\n'
         f'          protect-configs: "{protect_expr}"\n'
     )
 

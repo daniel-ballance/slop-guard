@@ -114,11 +114,12 @@ def git_show_optional_at_commit(root: Path, commit_sha: str, rel_path: str) -> s
     if not mode.stdout.startswith("100"):
         msg = f"Policy {rel_path!r} at {commit_sha} must be a regular file"
         raise GitTrustError(msg)
-    proc = _run_git_text(root, ["show", spec])
+    proc = _run_git_bytes(root, ["cat-file", "blob", spec])
     if proc.returncode != 0:
-        msg = f"Failed to read {rel_path!r} at {commit_sha}: {proc.stderr.strip()}"
+        error = proc.stderr.decode(errors="replace").strip()
+        msg = f"Failed to read {rel_path!r} at {commit_sha}: {error}"
         raise GitTrustError(msg)
-    return proc.stdout
+    return proc.stdout.decode()
 
 
 def list_git_tree_files(root: Path, commit_sha: str) -> tuple[str, ...]:

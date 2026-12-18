@@ -1,4 +1,4 @@
-"""Configuration and waiver loading for slop-guard (including immutable --policy-ref reads)."""
+"""Configuration and waiver loading for slop-guard."""
 
 from __future__ import annotations
 
@@ -272,10 +272,10 @@ def parse_config_text(
     )
 
 
-def load_config(root: Path, *, policy_ref: str | None = None) -> SlopGuardConfig:
+def load_config(root: Path, *, base_ref: str | None = None) -> SlopGuardConfig:
     """Load policy from disk or from an immutable git ref without reading PR-head state."""
-    if policy_ref is not None:
-        policy_sha = rev_parse_commit(root, policy_ref)
+    if base_ref is not None:
+        policy_sha = rev_parse_commit(root, base_ref)
         sg_text = git_show_optional_at_commit(root, policy_sha, "slop-guard.toml")
         pyproject_text = git_show_optional_at_commit(root, policy_sha, "pyproject.toml")
         waivers_text = git_show_optional_at_commit(root, policy_sha, "waivers.toml")

@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import os
+import tomllib
 from pathlib import Path
 
 from slop_guard.config import SlopGuardConfig, is_path_excluded
 from slop_guard.findings import Finding
-from slop_guard.git import git_diff_changed_paths, list_tracked_gitignored_files
+from slop_guard.git import (
+    git_diff_changed_paths,
+    git_show_optional_at_commit,
+    list_tracked_gitignored_files,
+)
 
 TOOL_CONFIG_FILENAMES = frozenset(
     {
@@ -160,35 +165,62 @@ def _is_protected(rel: str, config: SlopGuardConfig) -> bool:
     )
 
 
+def _policy_table(text: str | None) -> object:
+    tool = tomllib.loads(text or "").get("tool")
+    return tool.get("slop-guard") if isinstance(tool, dict) else None
+
+
+def _policy_changes(root: Path, base_sha: str) -> set[str]:
+    changed = set()
+    for name in ("slop-guard.toml", "waivers.toml", "pyproject.toml"):
+        base = git_show_optional_at_commit(root, base_sha, name)
+        path = root / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            changed.add(name)
+            continue
+        try:
+            head = path.read_bytes().decode() if path.is_file() else None
+            if name == "pyproject.toml":
+                if _policy_table(base) != _policy_table(head):
+                    changed.add(name)
+            elif base != head:
+                changed.add(name)
+        except ValueError:
+            changed.add(name)
+    return changed
+
+
 def check_protected_config_changes(
     root: Path,
     base_sha: str,
     config: SlopGuardConfig,
+    *,
+    extended: bool,
 ) -> list[Finding]:
-    """Flag modifications to protected rubric, lockfile, or workflow paths relative to base_sha."""
-    scoped, repo_wide = git_diff_changed_paths(root, base_sha)
-    findings: list[Finding] = []
-    seen: set[str] = set()
-    for raw_path in (
-        *scoped,
-        *(p for p in repo_wide if _matches_prefix(p, config.protected_paths)),
-    ):
-        rel = raw_path.strip().replace("\\", "/").strip("/")
-        if not rel or rel in seen:
-            continue
-        if not _is_protected(rel, config):
-            continue
-        seen.add(rel)
-        findings.append(
-            Finding(
-                rule="protected-config-modified",
-                path=rel,
-                line=1,
-                fingerprint=rel,
-                blocking=True,
-                message=(
-                    f"Protected rubric/config path {rel!r} modified without --allow-config-changes."
-                ),
-            )
+    """Guard policy itself, optionally also the wider rubric."""
+    policy = _policy_changes(root, base_sha)
+    changed = policy.copy()
+    if extended:
+        scoped, repo_wide = git_diff_changed_paths(root, base_sha)
+        changed.update(p for p in scoped if _is_protected(p, config))
+        changed.update(p for p in repo_wide if _matches_prefix(p, config.protected_paths))
+    adoption = (
+        "The base has no slop-guard policy. This looks like first adoption. "
+        "An owner should review the policy file and re-run with --allow-config-changes."
+    )
+    return [
+        Finding(
+            rule="protected-config-modified",
+            path=rel,
+            line=1,
+            fingerprint=rel,
+            blocking=True,
+            message=(
+                adoption
+                if rel in policy and config.policy_path is None and (root / rel).is_file()
+                else f"Protected path {rel!r} changed. Revert or obtain owner approval "
+                "with --allow-config-changes."
+            ),
         )
-    return findings
+        for rel in sorted(changed)
+    ]

@@ -8,16 +8,43 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
+
 from slop_guard.checks import check_protected_config_changes
-from slop_guard.config import SlopGuardConfig, Waiver
+from slop_guard.config import Waiver, load_config
 from slop_guard.findings import Finding
 from slop_guard.git import (
     GitTrustError,
     export_git_tree,
     git_diff_renames,
     resolve_merge_base,
+    rev_parse_commit,
 )
 from slop_guard.scan import scan_repository
+
+ENGINE_VERSION = "0.2.0"
+
+
+def _check_required_version(required: str | None, policy_path: str | None) -> Finding | None:
+    if required is None:
+        return None
+    spec = (
+        SpecifierSet(required)
+        if any(c in required for c in "<>=!~")
+        else SpecifierSet(f">={required}")
+    )
+    if Version(ENGINE_VERSION) not in spec:
+        return Finding(
+            rule="engine-version-mismatch",
+            path=policy_path or "pyproject.toml",
+            line=1,
+            blocking=True,
+            message=(
+                f"Active slop-guard {ENGINE_VERSION} does not satisfy required_version {required!r}."
+            ),
+        )
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +57,7 @@ class RatchetResult:
     waived_count: int
     base_sha: str | None = None
     policy_sha: str | None = None
+    config_changes_allowed: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -42,6 +70,10 @@ class RatchetResult:
             "ok": self.ok,
             "base_sha": self.base_sha,
             "policy_sha": self.policy_sha,
+            "policy_source": "head"
+            if self.config_changes_allowed
+            else ("base" if self.policy_sha is not None else "worktree"),
+            "config_changes_allowed": list(self.config_changes_allowed),
             "violation_count": len(self.violations),
             "grandfathered_count": self.grandfathered_count,
             "resolved_count": self.resolved_count,
@@ -147,6 +179,7 @@ class RatchetOptions:
     today: date | None = None
     base_sha: str | None = None
     policy_sha: str | None = None
+    config_changes_allowed: tuple[str, ...] = ()
 
 
 def diff_findings(
@@ -195,39 +228,41 @@ def diff_findings(
         waived_count=waived_count,
         base_sha=opts.base_sha,
         policy_sha=opts.policy_sha,
+        config_changes_allowed=opts.config_changes_allowed,
     )
 
 
 def evaluate_check(
     root: Path,
-    config: SlopGuardConfig,
     *,
     base_ref: str | None = None,
     today: date | None = None,
     protect_configs: bool = False,
+    allow_config_changes: bool = False,
 ) -> RatchetResult:
-    """Scan root directly or differentially against base_ref using identical policy."""
-    trimmed_base = base_ref.strip() if base_ref is not None else ""
-    if not trimmed_base:
-        if protect_configs:
-            msg = "--protect-configs requires --base <git-ref> to evaluate diff."
-            raise GitTrustError(msg)
-        head_findings = scan_repository(root, config)
-        filtered, waived_count = apply_waivers(head_findings, config.waivers, today=today)
-        return RatchetResult(
-            violations=tuple(filtered),
-            grandfathered_count=0,
-            resolved_count=0,
-            waived_count=waived_count,
-            base_sha=None,
-            policy_sha=config.policy_sha,
-        )
+    """Select one policy for the entire run, including version and waiver checks."""
+    if base_ref is None and (protect_configs or allow_config_changes):
+        msg = "--protect-configs and --allow-config-changes each require --base"
+        raise GitTrustError(msg)
+    base_tip = rev_parse_commit(root, base_ref) if base_ref is not None else None
+    config = load_config(root, base_ref=base_tip)
+    allowed: tuple[str, ...] = ()
+    findings: list[Finding] = []
+    if base_tip is not None:
+        findings = check_protected_config_changes(root, base_tip, config, extended=protect_configs)
+        if findings and allow_config_changes:
+            allowed = tuple(f.path for f in findings)
+            config = load_config(root)
+            findings = []
 
-    base_sha = resolve_merge_base(root, trimmed_base)
-    head_findings = scan_repository(root, config)
-    extra_blocking = (
-        check_protected_config_changes(root, base_sha, config) if protect_configs else []
-    )
+    if mismatch := _check_required_version(config.required_version, config.policy_path):
+        findings.append(mismatch)
+    findings.extend(scan_repository(root, config))
+    if base_tip is None:
+        filtered, waived_count = apply_waivers(findings, config.waivers, today=today)
+        return RatchetResult(tuple(filtered), 0, 0, waived_count)
+
+    base_sha = resolve_merge_base(root, base_tip)
     rename_map = git_diff_renames(root, base_sha)
     with tempfile.TemporaryDirectory(prefix="slop-guard-base-") as raw_tmp:
         base_dir = Path(raw_tmp)
@@ -236,12 +271,13 @@ def evaluate_check(
 
     return diff_findings(
         base_findings,
-        [*extra_blocking, *head_findings],
+        findings,
         RatchetOptions(
             rename_map=rename_map,
             waivers=config.waivers,
             today=today,
             base_sha=base_sha,
             policy_sha=config.policy_sha,
+            config_changes_allowed=allowed,
         ),
     )
