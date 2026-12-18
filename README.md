@@ -4,11 +4,11 @@ Deterministic structural guardrails, anti-gaming checks, and a zero-baseline git
 
 ## Overview
 
-`slop-guard` enforces architectural, structural, and verification boundaries that traditional linters miss—and runs **isolated from the target repository's dependency graph and unapproved PR-head policy** so an automated agent cannot weaken its own rubric.
+`slop-guard` enforces architectural, structural, and verification boundaries that traditional linters miss—and runs **isolated from the target repository's dependency graph and unapproved PR-head policy**, so a change cannot quietly weaken the rubric it is judged by.
 
-- **Plain vs. base-anchored checks (`--base <ref>`):** Without `--base`, `check` scans the working tree under its local policy. With `--base <ref>`, policy (`slop-guard.toml`, `pyproject.toml`, `waivers.toml`), waivers, manifests, and inferred source/test root discovery are read from that commit; structural debt is compared against the merge base under that single policy so legacy debt may stay flat or shrink while new violations and metric regressions fail immediately.
-- **Protected policy and configs (`--protect-configs`):** With `--base`, any addition, edit, or deletion of policy or waiver files always blocks. Adding `--protect-configs` extends protection to lockfiles, tool configurations, `conftest.py`, ignore files, and declared protected paths (including `scripts/check.sh`, `scripts/check.py`, and `.github` by default).
-- **Owner approval (`slop-guard approve`) and first adoption:** An owner approves protected changes by running `slop-guard approve --base <ref>` at a terminal. It lists every protected path whose content or file mode differs from the base, and every source or test root that inference adds or removes, asks for a typed confirmation, and writes `slop-guard.approval`, a small file committed with the change and tied to the exact contents of those paths. `check` reads it: with a matching record the change passes, the approved paths are printed to stderr and `config_changes_allowed`, and head policy applies to both scans so existing debt is grandfathered under the new policy. Any further edit to a protected file, or a new or deleted inferred root, invalidates the record; edits elsewhere do not. A record left over from an earlier change is ignored. First adoption uses the same flow. The record makes approval visible and bound to what was reviewed; it does not stop someone who deliberately forges the file, so agent instructions must say agents never run `approve` or edit the record.
+- **Plain vs. base-anchored checks (`--base <ref>`):** Without `--base`, `check` scans the working tree under its local policy. With `--base <ref>`, policy (`slop-guard.toml`, `pyproject.toml`, `waivers.toml`), waivers, manifests, and inferred source/test root discovery are read from that commit unless an owner has approved the change (below); structural debt is compared against the merge base under that single policy so legacy debt may stay flat or shrink while new violations and metric regressions fail immediately.
+- **Protected policy and configs (`--protect-configs`):** With `--base`, any addition, edit, or deletion of policy or waiver files blocks until an owner approves it. Adding `--protect-configs` extends protection to lockfiles, tool configurations, `conftest.py`, ignore files, and declared protected paths (including `scripts/check.sh`, `scripts/check.py`, and `.github` by default).
+- **Owner approval (`slop-guard approve`) and first adoption:** An owner approves protected changes by running `slop-guard approve --base <ref>` at a terminal. It lists every protected path whose Git content or file mode differs from the base, and every inferred source or test root that is added, removed or changes kind, asks for a typed confirmation, and writes `slop-guard.approval`, a small file committed with the change and tied to exactly those entries. Each engine keeps its own table in that file, so a repository checked by both engines needs both `slop-guard approve` and `slop-guard-ts approve`. `check` reads it: with a matching record the protected changes stop blocking (every other rule still applies), the approved paths are printed to stderr and `config_changes_allowed`, and head policy applies to both scans so existing debt is grandfathered under the new policy. A further change to the Git content or mode of a protected file, or to the inferred roots, makes the record stop matching, and the change blocks again until it is re-approved; other edits do not. A record left over from an earlier change is ignored while nothing protected changes, and is reported as covering different changes once something does. First adoption uses the same flow. The record makes approval visible and bound to what was reviewed. `approve` insists on a terminal and a typed reply, but it cannot tell who is typing and nothing stops someone who deliberately forges the file, so agent instructions must say agents never run `approve` or edit the record.
 - **Fail-closed trust invariants:** Parse errors, shadow tool configs, escaping or in-repo symlinks, embedded git directories, tracked gitignored files, expired waivers, expired shims, and test-collection tampering (`allowed_pytest_hooks` is how Python repositories with existing pytest hooks adopt) are **never** grandfathered or waived.
 - **Verification gates:** Static detection of test tampering is best-effort defence in depth; the backstops are entity-disabled JUnit XML gates (repeat `--junit` with matching `--min-tests` floors for zero skips and count reconciliation) and total-denominator mutation gates (`--mutmut-results` for Python, `--stryker-report` for TypeScript).
 - **Polyglot support:** A single root `slop-guard.toml` can configure both `[python]` and `[ts]` in mixed monorepos.
@@ -37,11 +37,11 @@ uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c796
 # Blocks on first adoption with guidance and the list of changed protected paths
 uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard check . --base origin/main --protect-configs
 
-# An owner reviews the listed paths, records approval at a terminal, and commits the record
+# An owner reviews the listed paths and records approval at a terminal; commit the record with the change
 uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard approve . --base origin/main
 git add slop-guard.approval
 
-# The same check now passes and lists the approved paths
+# The protected changes no longer block, and the check lists the approved paths
 uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard check . --base origin/main --protect-configs
 
 # List rules or explain one rule in detail
@@ -62,11 +62,11 @@ node dist/cli.js init /path/to/target --github
 # Blocks on first adoption with guidance and the list of changed protected paths
 node dist/cli.js check /path/to/target --base origin/main --protect-configs
 
-# An owner reviews the listed paths, records approval at a terminal, and commits the record
+# An owner reviews the listed paths and records approval at a terminal; commit the record with the change
 node dist/cli.js approve /path/to/target --base origin/main
 git -C /path/to/target add slop-guard.approval
 
-# The same check now passes and lists the approved paths
+# The protected changes no longer block, and the check lists the approved paths
 node dist/cli.js check /path/to/target --base origin/main --protect-configs
 
 # List rules or explain one rule in detail
@@ -111,7 +111,7 @@ Pin both composite actions to an immutable 40-character commit SHA of `daniel-ba
     protect-configs: "true"
 ```
 
-The workflows written by `init --github` need no approval input. A pull request that edits policy or a protected file is blocked until an owner runs `slop-guard approve` and the resulting `slop-guard.approval` is committed to it; the check then passes on the pull request and again on the push to `main`, and the run log lists every approved path. A push to `main` that combines several separately approved changes matches no single record and is reported there.
+The workflows written by `init --github` need no approval input. A pull request that edits policy or a protected file is blocked until an owner runs `slop-guard approve` and the resulting `slop-guard.approval` is committed to it; the protected changes then stop blocking on the pull request and again on the push to `main`, and the run log lists every approved path. The generated push check guards policy and waiver files only; the wider protected set is checked on pull requests.
 
 ### Running Locally Without GitHub Actions
 
