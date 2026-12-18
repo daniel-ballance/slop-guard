@@ -117,12 +117,14 @@ export function parseSource(relPath: string, text: string): ParsedSource {
   const parsePath = isSvelte ? `${relPath}.ts` : relPath;
   const result = parseSync(parsePath, effectiveText, { showSemanticErrors: true });
   const errors = result.errors.map((err) => err.message);
-  const comments: RawComment[] = result.comments.map((comment) => ({
-    type: comment.type,
-    value: comment.value,
-    start: comment.start,
-    end: comment.end,
-  }));
+  const comments: RawComment[] = result.comments
+    .filter((comment) => comment.start !== 0 || !effectiveText.startsWith("#!"))
+    .map((comment) => ({
+      type: comment.type,
+      value: comment.value,
+      start: comment.start,
+      end: comment.end,
+    }));
   const programValue: unknown = result.program;
   const program: AstNode = isAstNode(programValue) ? programValue : { type: "Program", body: [] };
   const rawLines = effectiveText.split(/\r?\n/);

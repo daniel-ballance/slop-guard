@@ -1,8 +1,9 @@
 /**
  * Strict comment ban: zero line comments, non-JSDoc block comments, body-level JSDoc, pseudo-comments, or suppressions.
+ * Checked JavaScript has no type syntax, so type-only JSDoc is allowed inside its bodies.
  */
 
-import { checkDirective } from "./checked-js.ts";
+import { checkDirective, checkedJs } from "./checked-js.ts";
 import { isUnderAny, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import {
@@ -69,6 +70,20 @@ function isAllowedMagicComment(
   );
 }
 
+const TYPE_TAG_LINE_RE =
+  /^@(?:type|satisfies|returns?|this|param|template)\s*(?:\{.*\})?\s*[\w$.[\]]*$/;
+
+function isTypeOnlyJsDoc(comment: RawComment): boolean {
+  if (!isValidJsDocBlock(comment)) {
+    return false;
+  }
+  const lines = comment.value
+    .split("\n")
+    .map((line) => line.replace(/^\s*\*?\s*/, "").trim())
+    .filter((line) => line.length > 0);
+  return lines.every((line) => TYPE_TAG_LINE_RE.test(line));
+}
+
 function isModuleLeadingJsDoc(text: string, comment: RawComment): boolean {
   const prefix = text.slice(0, comment.start).replace(/^#![^\r\n]*\r?\n?/, "");
   return prefix.trim().length === 0;
@@ -96,8 +111,9 @@ function classifyDisallowedComment(
   comment: RawComment,
   parsed: ParsedSource,
   config: SlopGuardConfig,
-  declarationStarts: ReadonlySet<number>,
+  scope: { readonly declarationStarts: ReadonlySet<number>; readonly checked: boolean },
 ): Finding | null {
+  const { declarationStarts, checked } = scope;
   const line = offsetToLine(parsed.lineStarts, comment.start);
   const fp = comment.type + ":" + comment.value.trim().replace(/\s+/g, " ");
   if (SUPPRESSION_DIRECTIVE_RE.test(comment.value)) {
@@ -123,6 +139,9 @@ function classifyDisallowedComment(
     return null;
   }
   if (isDeclarationAttachedJsDoc(parsed, comment, declarationStarts)) {
+    return null;
+  }
+  if (checked && isTypeOnlyJsDoc(comment)) {
     return null;
   }
   const detail =
@@ -192,10 +211,13 @@ export function checkComments(
   if (isUnderAny(parsed.relPath, config.shimPaths)) {
     return [];
   }
-  const declarationStarts = collectDeclarationStarts(parsed.program);
+  const scope = {
+    declarationStarts: collectDeclarationStarts(parsed.program),
+    checked: checkedJs(parsed),
+  };
   const findings: Finding[] = [];
   for (const comment of parsed.comments) {
-    const finding = classifyDisallowedComment(comment, parsed, config, declarationStarts);
+    const finding = classifyDisallowedComment(comment, parsed, config, scope);
     if (
       verifiedHeader &&
       comment.start === 0 &&

@@ -304,6 +304,38 @@ it("checks directory JS grants statically in full and differential scans", () =>
   }
 });
 
+it("reads a hashbang as no comment and allows type-only JSDoc inside checked JS bodies", () => {
+  const body =
+    "/** @param {unknown[]} xs */\nexport function f(xs){\n  const n = /** @type {number} */ (xs[0]);\n  /** @type {string[]} */\n  const out = [];\n  return [n, out];\n}";
+  const root = initGitRepo({
+    "slop-guard.toml": '[ts]\nallowed_js_paths=["src/"]',
+    "src/existing.mjs": "// @ts-check\nexport const x=1;",
+  });
+  const files = {
+    "src/cli.mjs": "#!/usr/bin/env node\n// @ts-check\n" + body,
+    "src/prose.mjs":
+      "// @ts-check\nexport function g(){\n  /** @type {number} the count */\n  const n = 1;\n  /** explains */\n  return n;\n}",
+    "src/unchecked.mjs": body,
+    "src/plain.ts": "export function h(){\n  /** @type {number} */\n  const n = 1;\n  return n;\n}",
+  };
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(root, name), text);
+  const rules = new Set(["no-comments", "no-untyped-js-in-src"]);
+  for (const options of [{}, { baseRef: "HEAD" }])
+    expect(
+      evaluateCheck(root, undefined, options)
+        .violations.filter((f) => rules.has(f.rule))
+        .map((f) => f.rule + " " + f.path + ":" + String(f.line))
+        .toSorted(),
+    ).toEqual([
+      "no-comments src/plain.ts:2",
+      "no-comments src/prose.mjs:3",
+      "no-comments src/prose.mjs:5",
+      "no-comments src/unchecked.mjs:3",
+      "no-comments src/unchecked.mjs:4",
+      "no-untyped-js-in-src src/unchecked.mjs:1",
+    ]);
+});
+
 it("ignores verified headers only and never exempts suppression directives", () => {
   const source = "export const x=1;";
   for (const header of ["// generated", "// @ts-ignore"]) {
