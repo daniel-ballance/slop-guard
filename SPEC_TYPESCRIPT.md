@@ -325,7 +325,7 @@ Resolve the head entry in this order, starting at the repository root.
 3. Use mode `100755` for a regular file with its owner-executable bit set and `100644` otherwise. When the repository sets `core.fileMode=false`, take only the executable bit from a regular-file index entry (`100644` or `100755`). Use `100644` if the index entry is a symbolic link, a submodule or absent.
 4. For an absent path, directory or other file type, use `160000:<commit id>` only for an exact stage-0 submodule entry in `git ls-files --stage`. Otherwise use `-`. A change of the recorded submodule commit changes the digest.
 
-An unresolved index entry (a nonzero stage) is an operational error only when that entry is needed. Unrelated conflicts have no effect. Errors confined to record verification follow Rule 7a.
+An unresolved index entry (a nonzero stage) is an operational error only when that entry is needed. Ignore unmerged stages at a working-tree symbolic link, and at a working-tree regular file unless `core.fileMode=false` requires its indexed mode. Unrelated conflicts have no effect. Errors confined to record verification follow Rule 7a.
 
 Each manifest row is `<path> TAB <base entry> TAB <head entry> LF`. Concatenate W’s rows in UTF-8 byte order by path. Hash the UTF-8 bytes with SHA-256 and prefix the lowercase hexadecimal result with `sha256:`. The containing repository’s commit IDs are excluded. Rebasing, squashing or editing unrelated files preserves approval when the protected changes stay identical. Reverting even one of several protected changes invalidates the record.
 

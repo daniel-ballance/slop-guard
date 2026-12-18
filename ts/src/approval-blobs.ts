@@ -48,27 +48,32 @@ function indexEntries(repo: string) {
 
 type Index = ReturnType<typeof indexEntries>;
 
-function fileEntry(repo: string, file: string, stat: fs.Stats, index: Index) {
-  const link = stat.isSymbolicLink();
-  const result = link
-    ? runGit(repo, ["hash-object", "--stdin"], fs.readlinkSync(path.join(repo, file), "buffer"))
-    : runGit(repo, ["hash-object", "--", file]);
-  if (!result.ok) throw new GitTrustError(`Failed to hash ${file}: ${result.stderr}`);
-  const executable = index.fileMode ? Boolean(stat.mode & 0o100) : index.executable.has(file);
-  const mode = link ? "120000" : executable ? "100755" : "100644";
-  return mode + ":" + result.stdout.trim();
-}
-
 function checkResolved(index: Index, file: string) {
   if (index.conflicts.has(file)) throw new GitTrustError("Unresolved index entry: " + file);
+}
+
+function workingMode(file: string, stat: fs.Stats, index: Index) {
+  if (stat.isSymbolicLink()) return "120000";
+  if (!index.fileMode) checkResolved(index, file);
+  const executable = index.fileMode ? Boolean(stat.mode & 0o100) : index.executable.has(file);
+  return executable ? "100755" : "100644";
+}
+
+function fileEntry(repo: string, file: string, stat: fs.Stats, index: Index) {
+  const mode = workingMode(file, stat, index);
+  const result =
+    mode === "120000"
+      ? runGit(repo, ["hash-object", "--stdin"], fs.readlinkSync(path.join(repo, file), "buffer"))
+      : runGit(repo, ["hash-object", "--", file]);
+  if (!result.ok) throw new GitTrustError(`Failed to hash ${file}: ${result.stderr}`);
+  return mode + ":" + result.stdout.trim();
 }
 
 function headEntry(repo: string, file: string, index: Index) {
   let current = "";
   for (const part of file.split("/")) {
     current = path.posix.join(current, part);
-    if (current === file) checkResolved(index, file);
-    else if (index.submodules.has(current)) {
+    if (current !== file && index.submodules.has(current)) {
       checkResolved(index, current);
       return "-";
     }

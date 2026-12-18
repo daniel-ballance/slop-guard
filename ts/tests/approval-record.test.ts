@@ -498,3 +498,74 @@ it.each(["120000", "160000"])(
     });
   },
 );
+
+function conflictedFile(fileMode: boolean) {
+  const root = repo("[ts]");
+  const file = ".github/a";
+  const target = path.join(root, file);
+  fs.mkdirSync(path.dirname(target));
+  fs.writeFileSync(target, "base");
+  git(root, "add", file);
+  commitIndex(root);
+  git(root, "config", "core.fileMode", String(fileMode));
+  fs.writeFileSync(target, "working tree");
+  git(root, "rm", "--cached", "-f", file);
+  const id = git(root, "rev-parse", "HEAD:" + file);
+  const stages = [
+    id,
+    git(root, "rev-parse", "HEAD:src/a.ts"),
+    git(root, "rev-parse", "HEAD:slop-guard.toml"),
+  ];
+  execFileSync("git", ["update-index", "--index-info"], {
+    cwd: root,
+    input: stages.map((blob, i) => `100644 ${blob} ${String(i + 1)}\t${file}\n`).join(""),
+  });
+  return { root, file, target, base: "100644:" + id };
+}
+
+it("binds the working file despite unmerged stages when file mode comes from disk", () => {
+  const { root, file, target, base } = conflictedFile(true);
+  const run = capture();
+  const args = ["check", root, "--base", "HEAD", "--protect-configs"];
+  expect(run(args)).toMatchObject({ code: 1, stdout: expect.stringContaining(file) });
+  recordApproval(root);
+  const head = "100644:" + git(root, "hash-object", "--", file);
+  expect(readApproval(root, "ts")).toEqual(approvalFor([{ path: file, base, head }]));
+  expect(run(args)).toMatchObject({ code: 0, stderr: expect.stringContaining(file) });
+  fs.writeFileSync(target, "another change");
+  expect(run(args)).toMatchObject({
+    code: 1,
+    stdout: expect.stringContaining("covers different changes"),
+  });
+});
+
+it("requires a resolved index mode for a regular file with core.fileMode disabled", () => {
+  const { root, file } = conflictedFile(false);
+  const run = capture();
+  for (const command of [["check", "--protect-configs"], ["approve"]]) {
+    expect(run([...command, root, "--base", "HEAD"])).toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining("Unresolved index entry: " + file),
+    });
+  }
+  expect(readApproval(root, "ts")).toBeNull();
+});
+
+it.each([true, false])("uses link text despite unmerged stages with core.fileMode=%s", (mode) => {
+  const { root, file, target, base } = conflictedFile(mode);
+  fs.unlinkSync(target);
+  fs.symlinkSync("../src/a.ts", target);
+  const id = execFileSync("git", ["hash-object", "--stdin"], {
+    cwd: root,
+    input: "../src/a.ts",
+    encoding: "utf8",
+  }).trim();
+  recordApproval(root);
+  expect(readApproval(root, "ts")).toEqual(
+    approvalFor([{ path: file, base, head: "120000:" + id }]),
+  );
+  expect(evaluateCheck(root, undefined, options).policySource).toBe("head");
+  fs.unlinkSync(target);
+  fs.symlinkSync("../src/./a.ts", target);
+  expect(evaluateCheck(root, undefined, options).policySource).toBe("base");
+});
