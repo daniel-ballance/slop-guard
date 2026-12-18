@@ -100,7 +100,8 @@ export function displayWidth(findings: readonly Finding[]): number {
   let width = 12;
   for (const [i, value] of digests.entries()) {
     const prior = digests[i - 1];
-    while (prior && value.slice(0, width) === prior.slice(0, width)) width++;
+    if (!prior) continue;
+    while (value.slice(0, width) === prior.slice(0, width)) width++;
   }
   return width;
 }

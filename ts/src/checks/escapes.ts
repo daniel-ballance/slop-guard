@@ -6,15 +6,15 @@ import { isUnderAny, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import {
   getBoolProp,
-  getNodeArrayProp,
   getNodeProp,
-  getStringProp,
   offsetToLine,
   staticStringValue,
   walkAst,
   type AstNode,
   type ParsedSource,
 } from "../syntax.ts";
+import { bindingsFor } from "./bindings.ts";
+import { isBrand, hasImplementation, resolutionOnly } from "./escape-exceptions.ts";
 import { collectEscapeAliases, unwrapTypeParens } from "./escapes-aliases.ts";
 import { checkCallAndNewNode, checkGlobalWriteOrTemplateNode } from "./escapes-runtime.ts";
 
@@ -77,44 +77,17 @@ function checkTypeEscapeNode(node: AstNode, parsed: ParsedSource, line: number):
   return null;
 }
 
-function isUniqueSymbolDeclarator(decl: AstNode): boolean {
-  const id = getNodeProp(decl, "id");
-  const typeAnn = id !== null ? getNodeProp(id, "typeAnnotation") : null;
-  const inner = typeAnn !== null ? getNodeProp(typeAnn, "typeAnnotation") : null;
-  if (inner?.type !== "TSTypeOperator" || getStringProp(inner, "operator") !== "unique") {
-    return false;
-  }
-  const target = getNodeProp(inner, "typeAnnotation");
-  return target?.type === "TSSymbolKeyword";
-}
-
-function isBrandedUniqueSymbolDecl(node: AstNode): boolean {
-  if (
-    node.type !== "VariableDeclaration" ||
-    !getBoolProp(node, "declare") ||
-    getStringProp(node, "kind") !== "const"
-  ) {
-    return false;
-  }
-  const decls = getNodeArrayProp(node, "declarations");
-  return decls.length > 0 && decls.every((decl) => isUniqueSymbolDeclarator(decl));
-}
-
 function checkAmbientNode(
   node: AstNode,
   parsed: ParsedSource,
   inAllowedAmbient: boolean,
   line: number,
 ): Finding | null {
-  if (inAllowedAmbient || isBrandedUniqueSymbolDecl(node)) {
-    return null;
-  }
-  const isAmbientDecl =
-    (node.type === "TSModuleDeclaration" && getBoolProp(node, "declare")) ||
-    (node.type === "TSDeclareFunction" && getBoolProp(node, "declare")) ||
-    ((node.type === "VariableDeclaration" || node.type === "ClassDeclaration") &&
-      getBoolProp(node, "declare"));
-  if (!isAmbientDecl) {
+  if (inAllowedAmbient) return null;
+  const bindings = bindingsFor(parsed.program);
+  if (node.type === "TSDeclareFunction") {
+    if (!node["declare"] && hasImplementation(node, bindings)) return null;
+  } else if (!node["declare"] || isBrand(node, bindings)) {
     return null;
   }
   return createFinding({
@@ -219,7 +192,9 @@ export function checkEscapes(parsed: ParsedSource, config: SlopGuardConfig): rea
     const finding =
       checkTypeEscapeNode(node, parsed, line) ??
       (node.type === "CallExpression" || node.type === "NewExpression"
-        ? checkCallAndNewNode(node, parsed, aliases)
+        ? resolutionOnly(node, bindingsFor(parsed.program))
+          ? null
+          : checkCallAndNewNode(node, parsed, aliases)
         : null) ??
       checkAmbientNode(node, parsed, inAllowedAmbient, line) ??
       checkGlobalWriteOrTemplateNode(node, parsed, aliases, line) ??

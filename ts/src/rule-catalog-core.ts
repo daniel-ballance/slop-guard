@@ -170,7 +170,7 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
     "no-dynamic-eval-outside-shims",
     "Dynamic code execution (`eval`, `Function`, `require`, `node:vm`) outside shims.",
     "Dynamic execution bypasses type checking, bundling, and boundary policies.",
-    "Use static imports and structured dispatch tables instead.",
+    "Use static imports. A node:module createRequire loader may only call .resolve(...) directly or through a nonescaping const.",
     true,
   ],
   [

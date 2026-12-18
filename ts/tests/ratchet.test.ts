@@ -161,6 +161,9 @@ it("keeps full comment identity and excludes waived debt from resolutions", () =
 it("extends colliding digest prefixes for display", () => {
   const f = createFinding({ rule: "no-comments", path: "src/a.ts", line: 1, message: "comment" });
   expect(
-    displayWidth(["a", "a", "b"].map((t) => ({ ...f, fingerprint: "0".repeat(14) + t }))),
+    displayWidth([
+      { ...f, fingerprint: "0".repeat(14) + "a" },
+      { ...f, fingerprint: "0".repeat(14) + "b" },
+    ]),
   ).toBe(15);
 });
