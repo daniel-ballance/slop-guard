@@ -9,11 +9,9 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import semver from "semver";
 import { renderCheckOutput, renderDoctorText } from "./cli-format.ts";
-import type { SlopGuardConfig } from "./config.ts";
 import { runDoctor } from "./doctor.ts";
-import { discoverFilesOnDisk } from "./files.ts";
 import { createFinding, RULE_CATALOG, type Finding } from "./findings.ts";
-import { evaluateJunitXml, evaluateStrykerReport } from "./gates.ts";
+import { runOptionalGates } from "./gates.ts";
 import { GitTrustError } from "./git.ts";
 import { applyInit } from "./init.ts";
 import { evaluateCheck } from "./ratchet.ts";
@@ -35,58 +33,6 @@ function checkRequiredVersion(required: string | null): Finding | null {
     });
   }
   return null;
-}
-
-interface GateArgs {
-  readonly junit: string | undefined;
-  readonly minTestsRaw: string;
-  readonly strykerReport: string | undefined;
-  readonly strykerMinScoreRaw: string;
-}
-
-function runOptionalGates(
-  targetRoot: string,
-  config: SlopGuardConfig,
-  gateArgs: GateArgs,
-): { readonly gatePayload: Record<string, unknown>; readonly findings: readonly Finding[] } {
-  const gatePayload: Record<string, unknown> = {};
-  const findings: Finding[] = [];
-
-  if (gateArgs.junit !== undefined) {
-    const trimmedMin = gateArgs.minTestsRaw.trim();
-    if (!/^\d+$/.test(trimmedMin)) {
-      throw new Error(`Invalid --min-tests value: ${gateArgs.minTestsRaw}`);
-    }
-    const minTests = Number.parseInt(trimmedMin, 10);
-    if (!Number.isSafeInteger(minTests) || minTests < 1) {
-      throw new Error(`Invalid --min-tests value: ${gateArgs.minTestsRaw}`);
-    }
-    const junitGate = evaluateJunitXml(path.resolve(targetRoot, gateArgs.junit), minTests);
-    gatePayload["junit"] = junitGate.summary;
-    findings.push(...junitGate.findings);
-  }
-
-  if (gateArgs.strykerReport !== undefined) {
-    const trimmedScore = gateArgs.strykerMinScoreRaw.trim();
-    if (!/^\d+(?:\.\d+)?$/.test(trimmedScore)) {
-      throw new Error(`Invalid --stryker-min-score value: ${gateArgs.strykerMinScoreRaw}`);
-    }
-    const minScore = Number.parseFloat(trimmedScore);
-    if (!Number.isFinite(minScore) || minScore <= 0 || minScore > 1) {
-      throw new Error(`Invalid --stryker-min-score value: ${gateArgs.strykerMinScoreRaw}`);
-    }
-    const discovered = discoverFilesOnDisk(targetRoot, config);
-    const strykerGate = evaluateStrykerReport(
-      path.resolve(targetRoot, gateArgs.strykerReport),
-      minScore,
-      config,
-      discovered.sourceTsFiles,
-      targetRoot,
-    );
-    gatePayload["stryker"] = strykerGate.summary;
-    findings.push(...strykerGate.findings);
-  }
-  return { gatePayload, findings };
 }
 
 function singleArgument(args: readonly string[]): string | undefined {
@@ -111,10 +57,10 @@ function runCheckCommand(argv: readonly string[]): number {
     allowPositionals: true,
     options: {
       base: { type: "string" },
-      junit: { type: "string" },
-      "min-tests": { type: "string", default: "1" },
-      "stryker-report": { type: "string" },
-      "stryker-min-score": { type: "string", default: "0.80" },
+      junit: { type: "string", multiple: true },
+      "min-tests": { type: "string", multiple: true },
+      "stryker-report": { type: "string", multiple: true },
+      "stryker-min-score": { type: "string", multiple: true },
       "protect-configs": { type: "boolean", default: false },
       "allow-config-changes": { type: "boolean", default: false },
       json: { type: "boolean", default: false },

@@ -4,7 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { normalizeRelPath, type SlopGuardConfig } from "./config.ts";
+import { type SlopGuardConfig } from "./config.ts";
 import { createFinding, type Finding } from "./findings.ts";
 import { validateDomainCoverage, type FileMutantTally } from "./gates-stryker-domain.ts";
 import { isRecord } from "./syntax.ts";
@@ -59,62 +59,54 @@ function strykerError(filePath: string, message: string): Finding {
 }
 
 function normalizeStrykerFileKey(rawKey: string, repoRoot: string | null): string {
-  const posixKey = rawKey.replaceAll("\\", "/");
-  if (repoRoot !== null) {
-    const absRoot = path.resolve(repoRoot).replaceAll("\\", "/").replace(/\/+$/, "");
-    if (posixKey.startsWith(`${absRoot}/`)) {
-      return normalizeRelPath(posixKey.slice(absRoot.length + 1));
-    }
-  }
-  return normalizeRelPath(posixKey);
+  const key = rawKey.replaceAll("\\", "/");
+  if (key.split("/").includes("..") || key.includes("\0")) return "..";
+  if (repoRoot === null) return path.posix.normalize(key);
+  return path.relative(repoRoot, path.resolve(repoRoot, key)).replaceAll("\\", "/");
 }
 
 function checkReportedSourceFreshness(
   normKey: string,
   fileEntry: Record<string, unknown>,
   repoRoot: string | null,
+  inventory: ReadonlySet<string>,
   findings: Finding[],
-): void {
-  if (normKey.split("/").includes("..")) {
+): boolean {
+  if (normKey.split("/").includes("..") || path.isAbsolute(normKey)) {
     findings.push(
-      strykerError(normKey, `Stryker report contains path traversal key '${normKey}'.`),
+      strykerError(normKey, "Stryker report contains path traversal key or external file."),
     );
-    return;
+    return false;
   }
-  if (repoRoot === null || typeof fileEntry["source"] !== "string") {
-    return;
-  }
-  const absRoot = path.resolve(repoRoot);
-  const absPath = path.resolve(absRoot, normKey);
-  if (absPath !== absRoot && !absPath.startsWith(`${absRoot}${path.sep}`)) {
-    findings.push(
-      strykerError(normKey, `Stryker report path '${normKey}' escapes repository root.`),
-    );
-    return;
-  }
-  if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+  if (repoRoot === null) return true;
+  const absPath = path.resolve(fs.realpathSync(repoRoot), normKey);
+  if (
+    !inventory.has(normKey) ||
+    !fs.lstatSync(absPath, { throwIfNoEntry: false })?.isFile() ||
+    fs.realpathSync(absPath) !== absPath
+  ) {
     findings.push(
       strykerError(
         normKey,
-        `Stryker report references non-existent working tree file '${normKey}'.`,
+        "Stryker report references a non-existent working tree file or untrusted path: " + normKey,
       ),
     );
-    return;
+    return false;
   }
-  if (fs.readFileSync(absPath, "utf8") !== fileEntry["source"]) {
-    findings.push(
-      strykerError(
-        normKey,
-        `Stryker report source snapshot for '${normKey}' does not match current working tree file.`,
-      ),
-    );
+  if (
+    typeof fileEntry["source"] !== "string" ||
+    fs.readFileSync(absPath, "utf8") !== fileEntry["source"]
+  ) {
+    findings.push(strykerError(normKey, "Missing or stale Stryker source snapshot: " + normKey));
+    return false;
   }
+  return true;
 }
 
 function tallyFileMutants(
   mutants: readonly unknown[],
   normKey: string,
-  reportPath: string,
+  ids: Set<string>,
   counts: Record<MutantBucket, number>,
   findings: Finding[],
 ): FileMutantTally {
@@ -124,16 +116,22 @@ function tallyFileMutants(
     if (!isRecord(mutant) || typeof mutant["status"] !== "string") {
       findings.push(
         strykerError(
-          reportPath,
+          normKey,
           `Malformed Stryker mutant record in '${normKey}': missing string \`status\`.`,
         ),
       );
       continue;
     }
+    const id = mutant["id"];
+    if (typeof id !== "string" || !id.trim() || ids.has(id.trim())) {
+      findings.push(strykerError(normKey, "Missing or duplicate Stryker mutant ID."));
+      continue;
+    }
+    ids.add(id.trim());
     const status = mutant["status"];
     if (!Object.hasOwn(STATUS_TO_BUCKET, status)) {
       findings.push(
-        strykerError(reportPath, `Unexpected Stryker mutant status '${status}' in '${normKey}'.`),
+        strykerError(normKey, `Unexpected Stryker mutant status '${status}' in '${normKey}'.`),
       );
       continue;
     }
@@ -151,13 +149,14 @@ function tallyFileMutants(
 
 function tallyStrykerFiles(
   filesMap: Record<string, unknown>,
-  reportPath: string,
+  inventory: ReadonlySet<string>,
   repoRoot: string | null,
   findings: Finding[],
 ): {
   readonly summary: StrykerSummary;
   readonly mutantCountsByFile: ReadonlyMap<string, FileMutantTally>;
 } {
+  const ids = new Set<string>();
   const counts: Record<MutantBucket, number> = { ...EMPTY_COUNTS };
   const mutantCountsByFile = new Map<string, FileMutantTally>();
 
@@ -166,14 +165,18 @@ function tallyStrykerFiles(
     if (!isRecord(fileEntry) || !Array.isArray(fileEntry["mutants"])) {
       findings.push(
         strykerError(
-          reportPath,
+          normKey,
           `Malformed Stryker entry for '${normKey}': expected object with \`mutants\` array.`,
         ),
       );
       continue;
     }
-    checkReportedSourceFreshness(normKey, fileEntry, repoRoot, findings);
-    const fileTally = tallyFileMutants(fileEntry["mutants"], normKey, reportPath, counts, findings);
+    if (mutantCountsByFile.has(normKey)) {
+      findings.push(strykerError(normKey, "Duplicate canonical Stryker file key."));
+      continue;
+    }
+    if (!checkReportedSourceFreshness(normKey, fileEntry, repoRoot, inventory, findings)) continue;
+    const fileTally = tallyFileMutants(fileEntry["mutants"], normKey, ids, counts, findings);
     mutantCountsByFile.set(normKey, fileTally);
   }
 
@@ -286,7 +289,7 @@ export function evaluateStrykerReport(
   const findings: Finding[] = [];
   const { summary, mutantCountsByFile } = tallyStrykerFiles(
     parsed["files"],
-    reportPath,
+    new Set(domainSourceFiles),
     repoRoot,
     findings,
   );

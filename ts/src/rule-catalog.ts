@@ -170,7 +170,7 @@ const DOMAIN_AND_GATE_RULES: readonly RuleTuple[] = [
   [
     "junit-gate-failed",
     "JUnit XML test report failed structural zero-skip or minimum-test-count gate.",
-    "Ensures CI actually executed the full suite with zero skipped or dropped tests.",
+    "Checks the reported cases and outcomes. CI must independently verify the runner exit and expected suite inventory.",
     "Fix skipped/failing tests or verify JUnit XML generation.",
     false,
   ],

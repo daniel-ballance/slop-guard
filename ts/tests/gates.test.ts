@@ -71,12 +71,13 @@ describe("structural JUnit XML and Stryker JSON gates", () => {
       JSON.stringify({
         files: {
           "src/domain/pricing.ts": {
+            source: "export const a=1;",
             mutants: [
-              { status: "Killed" },
-              { status: "Killed" },
-              { status: "Killed" },
-              { status: "Timeout" },
-              { status: "Survived" },
+              { id: "0", status: "Killed" },
+              { id: "1", status: "Killed" },
+              { id: "2", status: "Killed" },
+              { id: "3", status: "Timeout" },
+              { id: "4", status: "Survived" },
             ],
           },
         },
@@ -94,6 +95,7 @@ describe("structural JUnit XML and Stryker JSON gates", () => {
       "export interface Port { readonly run: () => void; }\n",
       "utf8",
     );
+    fs.writeFileSync(path.join(typeOnlyDir, "src/domain/pricing.ts"), "export const a=1;");
     const withTypeOnly = evaluateStrykerReport(
       goodPath,
       0.8,
@@ -108,11 +110,12 @@ describe("structural JUnit XML and Stryker JSON gates", () => {
       JSON.stringify({
         files: {
           "src/domain/pricing.ts": {
+            source: "export const a=1;",
             mutants: [
-              { status: "Killed" },
-              { status: "NoCoverage" },
-              { status: "Ignored" },
-              { status: "CompileError" },
+              { id: "5", status: "Killed" },
+              { id: "6", status: "NoCoverage" },
+              { id: "7", status: "Ignored" },
+              { id: "8", status: "CompileError" },
             ],
           },
         },

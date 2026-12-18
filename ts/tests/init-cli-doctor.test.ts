@@ -90,7 +90,12 @@ describe("CLI parity, workspaces, init idempotency, explain, and doctor uncovere
       "src/Legacy.svelte": "<p>hi</p>\n",
       "junit.xml": `<testsuites><testsuite name="u" tests="1"><testcase name="ok"/></testsuite></testsuites>`,
       "mutation.json": JSON.stringify({
-        files: { "src/index.ts": { mutants: [{ status: "Killed" }] } },
+        files: {
+          "src/index.ts": {
+            source: "export const value = 42;\n",
+            mutants: [{ id: "0", status: "Killed" }],
+          },
+        },
       }),
     });
 

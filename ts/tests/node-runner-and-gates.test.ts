@@ -150,17 +150,30 @@ describe("node:test integrity checks, JUnit Node runner parity, and Stryker anti
         files: {
           "src/domain/core.ts": {
             source: "export const add = (a: number, b: number): number => a + b;\n",
-            mutants: [{ status: "Killed" }, { status: "Survived" }, { status: "Survived" }],
+            mutants: [
+              { id: "0", status: "Killed" },
+              { id: "1", status: "Survived" },
+              { id: "2", status: "Survived" },
+            ],
           },
           "src/other.ts": {
             source: "export const id = (x: number): number => x;\n",
-            mutants: Array.from({ length: 20 }, () => ({ status: "Killed" })),
+            mutants: Array.from({ length: 20 }, (_, i) => ({
+              id: "extra" + String(i),
+              status: "Killed",
+            })),
           },
         },
       }),
       "utf8",
     );
-    const paddedRes = evaluateStrykerReport(paddedPath, 0.8, cfg, ["src/domain/core.ts"], dir);
+    const paddedRes = evaluateStrykerReport(
+      paddedPath,
+      0.8,
+      cfg,
+      ["src/domain/core.ts", "src/other.ts"],
+      dir,
+    );
     expect(paddedRes.findings.some((f) => f.message.includes("Domain-scoped mutation score"))).toBe(
       true,
     );
@@ -172,17 +185,23 @@ describe("node:test integrity checks, JUnit Node runner parity, and Stryker anti
         files: {
           "src/domain/core.ts": {
             source: "export const add = (a: number, b: number): number => a + b;\n",
-            mutants: [{ status: "Killed" }],
+            mutants: [{ id: "4", status: "Killed" }],
           },
           "src/ghost.ts": {
             source: "export const ghost = 1;\n",
-            mutants: [{ status: "Killed" }],
+            mutants: [{ id: "5", status: "Killed" }],
           },
         },
       }),
       "utf8",
     );
-    const ghostRes = evaluateStrykerReport(ghostPath, 0.8, cfg, ["src/domain/core.ts"], dir);
+    const ghostRes = evaluateStrykerReport(
+      ghostPath,
+      0.8,
+      cfg,
+      ["src/domain/core.ts", "src/other.ts"],
+      dir,
+    );
     expect(
       ghostRes.findings.some((f) => f.message.includes("non-existent working tree file")),
     ).toBe(true);
@@ -192,7 +211,7 @@ describe("node:test integrity checks, JUnit Node runner parity, and Stryker anti
       traversalPath,
       JSON.stringify({
         files: {
-          "../outside.ts": { mutants: [{ status: "Killed" }] },
+          "../outside.ts": { mutants: [{ id: "6", status: "Killed" }] },
         },
       }),
       "utf8",
