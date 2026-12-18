@@ -135,6 +135,7 @@ paths = [
 
 it.each([
   "[python]\npaths=[]",
+  "\ufeff" + python,
   python.replace("dir/b.json", "a.toml"),
   python.replace("z.lock", "z\\u007f"),
   python.replace("z.lock", "z\\t"),

@@ -74,6 +74,7 @@ it("reads UTF-8 bytes without newline translation and rejects unknown top-level 
   fs.writeFileSync(file, text.replaceAll("\n", "\r\n"));
   expect(readApproval(root, "ts")).toEqual(record);
   for (const input of [
+    "\ufeff" + text,
     text.replaceAll("\n", "\r"),
     Buffer.concat([Buffer.from([35, 255, 10]), Buffer.from(text)]),
     "extra=true\n" + text,
@@ -107,4 +108,22 @@ it("ignores a failed full diff but rejects a control character for explicit appr
     code: 2,
     stderr: expect.stringContaining("ASCII control"),
   });
+});
+
+it.each([0o077, 0o000])("sets record permissions independently of umask %i", (mask) => {
+  const root = repo("[ts]");
+  const file = path.join(root, APPROVAL_FILE);
+  fs.writeFileSync(path.join(root, "package.json"), "{}");
+  const previous = process.umask(mask);
+  try {
+    recordApproval(root);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o644);
+    for (const mode of [0o664, 0o444, 0o755]) {
+      fs.chmodSync(file, mode);
+      recordApproval(root);
+      expect(fs.statSync(file).mode & 0o777).toBe(mode);
+    }
+  } finally {
+    process.umask(previous);
+  }
 });

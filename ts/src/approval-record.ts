@@ -68,17 +68,26 @@ function sortedPaths(value: unknown): value is string[] {
   return value.every((file, i) => !i || comparePaths(value[i - 1] ?? "", file) < 0);
 }
 
-export function readApproval(root: string, engine: "python" | "ts"): Approval | null {
-  const file = path.join(root, APPROVAL_FILE);
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat) return null;
-  if (!stat.isFile()) throw new Error(`${APPROVAL_FILE} must be a regular file.`);
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(file));
+function parseRecord(file: string) {
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+    fs.readFileSync(file),
+  );
+  if (text.startsWith("\ufeff"))
+    throw new Error(APPROVAL_FILE + " must not begin with a byte order mark.");
   const parsed = parseToml(text);
   for (const key of Object.keys(parsed)) {
     if (key !== "python" && key !== "ts")
       throw new Error("Unexpected top-level key in " + APPROVAL_FILE + ": " + JSON.stringify(key));
   }
+  return parsed;
+}
+
+export function readApproval(root: string, engine: "python" | "ts"): Approval | null {
+  const file = path.join(root, APPROVAL_FILE);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isFile()) throw new Error(`${APPROVAL_FILE} must be a regular file.`);
+  const parsed = parseRecord(file);
   const table = parsed[engine];
   if (table === undefined) return null;
   if (
