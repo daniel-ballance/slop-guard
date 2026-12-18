@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
 from slop_guard.doctor import run_doctor
 from slop_guard.findings import RULE_CATALOG, Finding
 from slop_guard.gates import evaluate_junit_xml, evaluate_mutmut_output
-from slop_guard.git import GitTrustError
+from slop_guard.git import GitTrustError, git_top_level
 from slop_guard.init import apply_init
 from slop_guard.ratchet import ENGINE_VERSION, evaluate_check
 
@@ -71,10 +72,21 @@ def _run_optional_gates(
 
 
 def _root(path: str) -> Path:
-    root = Path(path)
-    if not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
-        msg = f"Expected a directory without a symlink: {path!r}"
+    cwd = Path.cwd()
+    logical = Path(os.environ.get("PWD", ""))
+    if logical.is_absolute() and logical.is_dir() and logical.samefile(cwd):
+        cwd = logical
+    root = cwd / path
+    if not root.is_dir():
+        msg = f"Expected a directory: {path!r}"
         raise ValueError(msg)
+    top = git_top_level(root)
+    for component in (root, *root.parents):
+        if component.is_symlink():
+            msg = f"Expected a directory without a symlink: {path!r}"
+            raise ValueError(msg)
+        if top is not None and component.resolve() == top:
+            break
     return root.resolve()
 
 

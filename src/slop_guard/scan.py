@@ -178,9 +178,9 @@ def _scan_one_source_file(
     return findings
 
 
-def _scan_tests(root: Path, config: SlopGuardConfig) -> list[Finding]:
+def _scan_tests(root: Path, config: SlopGuardConfig, conftests: list[Path]) -> list[Finding]:
     findings: list[Finding] = []
-    test_files: list[Path] = []
+    test_files = conftests.copy()
     walk_state = _WalkState(
         root=root,
         config=config,
@@ -188,7 +188,7 @@ def _scan_tests(root: Path, config: SlopGuardConfig) -> list[Finding]:
         files=test_files,
         symlink_findings=findings,
     )
-    for rel_root in config.test_roots:
+    for rel_root in dict.fromkeys((*config.test_roots, *config.implicit_test_roots)):
         if _has_symlink_component(root, rel_root):
             findings.append(
                 _symlink_finding(
@@ -249,7 +249,7 @@ def scan_repository(root: Path, config: SlopGuardConfig | None = None) -> list[F
     resolved = load_config(root) if config is None else config
     disabled = set(resolved.disabled_rules)
 
-    findings = check_shadow_configs(root, resolved)
+    findings, conftests = check_shadow_configs(root, resolved)
     findings.extend(check_tracked_gitignored_files(root))
     root_findings, src_files = _collect_source_files(root, resolved)
     findings.extend(root_findings)
@@ -290,5 +290,5 @@ def scan_repository(root: Path, config: SlopGuardConfig | None = None) -> list[F
         )
 
     findings.extend(check_duplication(py_texts, resolved))
-    findings.extend(_scan_tests(root, resolved))
+    findings.extend(_scan_tests(root, resolved, conftests))
     return [f for f in findings if f.blocking or f.rule not in disabled]

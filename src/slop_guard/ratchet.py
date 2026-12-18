@@ -41,7 +41,7 @@ def _check_required_version(required: str | None, policy_path: str | None) -> Fi
             line=1,
             blocking=True,
             message=(
-                f"Active slop-guard {ENGINE_VERSION} does not satisfy required_version {required!r}."
+                f"slop-guard {ENGINE_VERSION} does not satisfy required_version {required!r}."
             ),
         )
     return None

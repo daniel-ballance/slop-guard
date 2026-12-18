@@ -4,19 +4,31 @@ from __future__ import annotations
 
 import os
 import tomllib
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from slop_guard.config import SlopGuardConfig, is_path_excluded
+from slop_guard.config import SlopGuardConfig
 from slop_guard.findings import Finding
 from slop_guard.git import (
     git_diff_changed_paths,
     git_show_optional_at_commit,
+    ignored_untracked_directory,
     list_tracked_gitignored_files,
 )
 
 TOOL_CONFIG_FILENAMES = frozenset(
     {
         ".coveragerc",
+        ".ignore",
+        ".rgignore",
+        ".markdownlint.json",
+        ".markdownlint.jsonc",
+        ".markdownlint.yaml",
+        ".markdownlint.yml",
+        ".markdownlintrc",
+        ".flake8",
+        ".pre-commit-config.yml",
+        "pyrightconfig.json",
         ".mypy.ini",
         ".pre-commit-config.yaml",
         ".pytest.ini",
@@ -69,20 +81,54 @@ def _matches_prefix(rel_path: str, prefixes: tuple[str, ...]) -> bool:
     return False
 
 
-def _walk_configs_in_dir(
-    root: Path,
-    rel_dir: str,
-    config: SlopGuardConfig,
-    allowed: set[str],
-    findings: list[Finding],
-) -> None:
-    abs_dir = root if not rel_dir else root / rel_dir
+_PROTECTED_FILES = TOOL_CONFIG_FILENAMES | {"uv.lock", ".python-version", "conftest.py"}
+
+
+@dataclass(slots=True)
+class _TrustWalk:
+    root: Path
+    allowed: set[str]
+    findings: list[Finding] = field(default_factory=list)
+    conftests: list[Path] = field(default_factory=list)
+
+
+def _check_entry(state: _TrustWalk, entry: os.DirEntry[str], child_rel: str) -> None:
+    if entry.is_symlink() and (entry.name in _PROTECTED_FILES or entry.is_dir()):
+        state.findings.append(
+            Finding(
+                rule="escaping-symlink",
+                path=child_rel,
+                line=1,
+                blocking=True,
+                message=f"Replace linked directory or protected file {child_rel!r}.",
+            )
+        )
+    if entry.name in TOOL_CONFIG_FILENAMES and child_rel not in state.allowed:
+        state.findings.append(
+            Finding(
+                rule="no-shadow-tool-config",
+                path=child_rel,
+                line=1,
+                fingerprint=child_rel,
+                blocking=True,
+                message=(
+                    f"Unapproved tool configuration {child_rel!r}. Remove it or have owners "
+                    "review this exact path in allowed_tool_configs."
+                ),
+            )
+        )
+    if entry.name == "conftest.py" and entry.is_file(follow_symlinks=False):
+        state.conftests.append(Path(entry.path))
+
+
+def _walk_configs_in_dir(state: _TrustWalk, rel_dir: str) -> None:
+    abs_dir = state.root / rel_dir
     if rel_dir and (
         _is_embedded_git_dir(abs_dir)
         or (abs_dir / ".git").exists()
         or (abs_dir / ".git").is_symlink()
     ):
-        findings.append(
+        state.findings.append(
             Finding(
                 rule="no-embedded-git-repo",
                 path=rel_dir,
@@ -98,45 +144,23 @@ def _walk_configs_in_dir(
 
     for entry in entries:
         child_rel = entry.name if not rel_dir else f"{rel_dir}/{entry.name}"
-        if is_path_excluded(child_rel, config.exclude_paths):
+        if child_rel == ".git":
             continue
-        is_link = entry.is_symlink()
-        if is_link and entry.name in TOOL_CONFIG_FILENAMES | {"uv.lock", ".python-version"}:
-            findings.append(
-                Finding(
-                    rule="escaping-symlink",
-                    path=child_rel,
-                    line=1,
-                    blocking=True,
-                    message=f"Replace linked policy or lockfile {child_rel!r} with a regular file.",
-                )
-            )
-        if not is_link and entry.is_dir(follow_symlinks=False):
-            _walk_configs_in_dir(root, child_rel, config, allowed, findings)
-            continue
-        is_checkable = is_link or entry.is_file(follow_symlinks=False)
-        if is_checkable and entry.name in TOOL_CONFIG_FILENAMES and child_rel not in allowed:
-            findings.append(
-                Finding(
-                    rule="no-shadow-tool-config",
-                    path=child_rel,
-                    line=1,
-                    fingerprint=child_rel,
-                    blocking=True,
-                    message=(
-                        f"Unapproved tool configuration {child_rel!r}. Remove it or have owners "
-                        "review this exact path in allowed_tool_configs on the trusted base."
-                    ),
-                )
-            )
+        if entry.is_dir(follow_symlinks=False):
+            if entry.name in {".venv", "venv", "node_modules"} and ignored_untracked_directory(
+                state.root, child_rel
+            ):
+                continue
+            _walk_configs_in_dir(state, child_rel)
+        else:
+            _check_entry(state, entry, child_rel)
 
 
-def check_shadow_configs(root: Path, config: SlopGuardConfig) -> list[Finding]:
-    """Reject unallowlisted shadow tool configs (including symlinks) and embedded git repos."""
-    allowed = {item.strip().replace("\\", "/").strip("/") for item in config.allowed_tool_configs}
-    findings: list[Finding] = []
-    _walk_configs_in_dir(root, "", config, allowed, findings)
-    return findings
+def check_shadow_configs(root: Path, config: SlopGuardConfig) -> tuple[list[Finding], list[Path]]:
+    """Check the trust boundary and collect all pytest hooks, even outside test roots."""
+    state = _TrustWalk(root, set(config.allowed_tool_configs))
+    _walk_configs_in_dir(state, "")
+    return state.findings, state.conftests
 
 
 def check_tracked_gitignored_files(root: Path) -> list[Finding]:
@@ -159,7 +183,7 @@ def check_tracked_gitignored_files(root: Path) -> list[Finding]:
 
 def _is_protected(rel: str, config: SlopGuardConfig) -> bool:
     return (
-        Path(rel).name in {"uv.lock", "pyproject.toml", ".python-version"}
+        Path(rel).name in _PROTECTED_FILES
         or rel in config.allowed_tool_configs
         or _matches_prefix(rel, config.protected_paths)
     )

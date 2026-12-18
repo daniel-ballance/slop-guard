@@ -5,9 +5,9 @@ from __future__ import annotations
 import io
 import os
 import subprocess
-import tarfile
 from pathlib import Path
 
+_BATCH_FIELDS = 3
 HARDENED_GIT_FLAGS: tuple[str, ...] = (
     "-c",
     "core.fsmonitor=false",
@@ -39,10 +39,13 @@ def _run_git_text(root: Path, args: list[str]) -> subprocess.CompletedProcess[st
     )
 
 
-def _run_git_bytes(root: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+def _run_git_bytes(
+    root: Path, args: list[str], data: bytes | None = None
+) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
         ["git", *HARDENED_GIT_FLAGS, *args],
         cwd=root,
+        input=data,
         capture_output=True,
         check=False,
         env=_git_env(),
@@ -205,18 +208,59 @@ def git_diff_changed_paths(root: Path, base_sha: str) -> tuple[tuple[str, ...], 
     return tuple(sorted(scoped)), tuple(sorted(repo_wide))
 
 
-def export_git_tree(root: Path, commit_sha: str, dest: Path) -> None:
-    """Export the commit tree scoped to root into dest using safe tar extraction."""
-    prefix = _resolve_git_prefix(root).rstrip("/")
-    tree_spec = f"{commit_sha}:{prefix}" if prefix else commit_sha
+def git_top_level(root: Path) -> Path | None:
+    """Return the physical repository root for a working directory."""
     top = _run_git_text(root, ["rev-parse", "--show-toplevel"])
-    if top.returncode:
-        msg = f"Unable to locate git root: {top.stderr.strip()}"
-        raise GitTrustError(msg)
-    proc = _run_git_bytes(Path(top.stdout.rstrip("\n")), ["archive", "--format=tar", tree_spec])
-    if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", errors="replace").strip()
-        msg = f"Failed to export git tree {tree_spec}: {err}"
-        raise GitTrustError(msg)
-    with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as archive:
-        archive.extractall(path=dest, members=(m for m in archive if not m.issym()), filter="data")
+    return Path(top.stdout.rstrip("\n")).resolve() if top.returncode == 0 else None
+
+
+def ignored_untracked_directory(root: Path, path: str) -> bool:
+    """Require both Git ignore evidence and an empty index under this directory."""
+    ignored = _run_git_text(root, ["check-ignore", "-q", "--", f"{path}/"])
+    if ignored.returncode:
+        return False
+    tracked = _run_git_bytes(root, ["--literal-pathspecs", "ls-files", "-z", "--", path])
+    return tracked.returncode == 0 and not tracked.stdout
+
+
+def _regular_blobs(root: Path, commit: str) -> list[tuple[bytes, Path]]:
+    tree = _run_git_bytes(root, ["ls-tree", "-rz", commit, "--", "."])
+    if tree.returncode:
+        raise GitTrustError(tree.stderr.decode(errors="replace"))
+    blobs = []
+    for entry in tree.stdout.split(b"\0"):
+        if not entry:
+            continue
+        header, name = entry.split(b"\t", 1)
+        mode, kind, key = header.split()
+        if kind != b"blob" or mode not in {b"100644", b"100755"}:
+            continue
+        path = Path(os.fsdecode(name))
+        if path.is_absolute() or ".." in path.parts or ".git" in path.parts:
+            msg = f"Unsafe path in base tree: {name!r}"
+            raise GitTrustError(msg)
+        blobs.append((key, path))
+    return blobs
+
+
+def export_git_tree(root: Path, commit_sha: str, dest: Path) -> None:
+    """Read regular blobs verbatim, independent of export-ignore and export-subst."""
+    blobs = _regular_blobs(root, commit_sha)
+    request = b"".join(key + b"\n" for key, _ in blobs)
+    proc = _run_git_bytes(root, ["cat-file", "--batch"], request)
+    if proc.returncode:
+        raise GitTrustError(proc.stderr.decode(errors="replace"))
+    stream = io.BytesIO(proc.stdout)
+    for key, path in blobs:
+        header = stream.readline().split()
+        if len(header) != _BATCH_FIELDS or header[:2] != [key, b"blob"] or not header[2].isdigit():
+            msg = f"Cannot read base blob for {path}"
+            raise GitTrustError(msg)
+        data = stream.read(int(header[2]))
+        if stream.read(1) != b"\n":
+            msg = f"Truncated base blob for {path}"
+            raise GitTrustError(msg)
+        target = dest / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as out:
+            out.write(data)

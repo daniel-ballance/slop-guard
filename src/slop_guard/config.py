@@ -92,6 +92,7 @@ class SlopGuardConfig:
     lock_paths: tuple[str, ...] | None = None
     nested_projects: tuple[str, ...] = ()
     existing_test_roots: tuple[str, ...] = ()
+    implicit_test_roots: tuple[str, ...] = ()
 
 
 def _as_str_tuple(raw: object, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -100,13 +101,7 @@ def _as_str_tuple(raw: object, default: tuple[str, ...]) -> tuple[str, ...]:
     if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
         msg = f"Expected list of strings in slop-guard config, got {type(raw).__name__}"
         raise TypeError(msg)
-    if any(
-        not item.strip() or Path(item).is_absolute() or ".." in norm_rel(item).split("/")
-        for item in raw
-    ):
-        msg = "Expected nonempty repository-relative values without parent traversal"
-        raise ValueError(msg)
-    return tuple(norm_rel(item).removeprefix("./") for item in raw)
+    return tuple(norm_rel(item) for item in raw)
 
 
 def _as_int(raw: object, default: int, field_name: str) -> int:
@@ -144,9 +139,6 @@ def _parse_waivers(raw_toml: str) -> tuple[Waiver, ...]:
             msg = "Each waiver requires exactly rule, path, reason and expires"
             raise ValueError(msg)
         rule, path, reason = (_waiver_text(item[field]) for field in ("rule", "path", "reason"))
-        if Path(path).is_absolute() or ".." in norm_rel(path).split("/"):
-            msg = "Waiver path must be repository-relative"
-            raise ValueError(msg)
         raw_date = item["expires"]
         if not isinstance(raw_date, (date, str)):
             msg = "Waiver expires must be a date or an ISO date string"
@@ -196,18 +188,29 @@ def _parse_required_version(raw: object) -> str | None:
     return raw.strip()
 
 
-def _test_layout(
-    section: dict[str, object], ctx: ParseContext, layout: Layout
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    roots = _as_str_tuple(section.get("test_roots"), layout.tests)
-    if ctx.tree_files is None:
-        return roots, ()
-    if "test_roots" not in section:
-        defaults = ("tests", *(f"{p}/tests" for p in layout.projects))
-        roots = tuple(dict.fromkeys((*roots, *defaults)))
-    files = [p for p in ctx.tree_files if p.endswith(".py")]
-    existing = tuple(d for d in roots if any(p.startswith(f"{d}/") for p in files))
-    return roots, existing
+def _existing_tests(
+    roots: tuple[str, ...], ctx: ParseContext, excludes: tuple[str, ...]
+) -> tuple[str, ...]:
+    files = [
+        p for p in ctx.tree_files or () if p.endswith(".py") and not is_path_excluded(p, excludes)
+    ]
+    return tuple(d for d in roots if any(p.startswith(f"{d}/") for p in files))
+
+
+def _layout(
+    ctx: ParseContext, parsed_pyproject: dict[str, object], exclude_paths: tuple[str, ...]
+) -> tuple[Layout, tuple[str, ...]]:
+    files = ctx.tree_files
+    if files is None and ctx.repo_root is not None:
+        files = disk_files(ctx.repo_root, exclude_paths)
+    members = workspace_member_dirs_from_tree(files or (), parsed_pyproject, exclude_paths)
+    layout = discover_layout(files, members, exclude_paths)
+    return layout, (*DEFAULT_ALLOWED_TOOL_CONFIGS, *(f"{m}/pyproject.toml" for m in members))
+
+
+def _conventional_tests(layout: Layout) -> tuple[str, ...]:
+    """Check new conventional suites without declaring non-Python directories as roots."""
+    return ("tests", *(f"{p}/tests" for p in layout.projects))
 
 
 def parse_config_text(
@@ -220,23 +223,19 @@ def parse_config_text(
     """Parse `slop-guard.toml` `[python]` or `[tool.slop-guard]` and optional `waivers.toml`."""
     ctx = ParseContext() if context is None else context
     parsed_pyproject = tomllib.loads(pyproject_text or "")
-    parsed_sg = tomllib.loads(slop_guard_toml_text or "")
-    policy_path, section = _extract_policy_section(parsed_pyproject, parsed_sg)
+    policy_path, section = _extract_policy_section(parsed_pyproject, tomllib.loads(slop_guard_toml_text or ""))
     _validate_section_keys(section)
     exclude_paths = _as_str_tuple(section.get("exclude_paths"), DEFAULT_EXCLUDE_PATHS)
-    files = ctx.tree_files
-    if files is None and ctx.repo_root is not None:
-        files = disk_files(ctx.repo_root, exclude_paths)
-    members = workspace_member_dirs_from_tree(files or (), parsed_pyproject)
-    layout = discover_layout(files, members, exclude_paths)
-    test_roots, existing = _test_layout(section, ctx, layout)
-    default_configs = (*DEFAULT_ALLOWED_TOOL_CONFIGS, *(f"{m}/pyproject.toml" for m in members))
+    layout, default_configs = _layout(ctx, parsed_pyproject, exclude_paths)
+    test_roots = _as_str_tuple(section.get("test_roots"), layout.tests)
+    implicit = ctx.tree_files is not None and "test_roots" not in section
     return SlopGuardConfig(
         source_roots=_as_str_tuple(section.get("source_roots"), layout.sources),
         test_roots=test_roots,
-        existing_test_roots=existing,
+        existing_test_roots=_existing_tests(test_roots, ctx, exclude_paths),
+        implicit_test_roots=_conventional_tests(layout) if implicit else (),
         nested_projects=layout.projects,
-        lock_paths=layout.locks if files is not None else None,
+        lock_paths=layout.locks if context is not None else None,
         policy_path=policy_path,
         domain_paths=_as_str_tuple(section.get("domain_paths"), ()),
         shim_paths=_as_str_tuple(section.get("shim_paths"), ()),

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from slop_guard.config import SlopGuardConfig, load_config
 
+MIN_MINOR = 12
 WORKFLOW_FILENAME = ".github/workflows/slop-guard.yml"
 ACTION_REF = "daniel-ballance/slop-guard@abc26aaa577d0a17653c937bc291f396dab2623f"
 
@@ -70,9 +71,12 @@ def _render_section(root: Path, config: SlopGuardConfig, *, shared: bool) -> str
         for m in config.nested_projects
         if f"{m}/src" in sources and f"{m}/pyproject.toml" not in config.allowed_tool_configs
     ]
-    if projects:
-        allowed = (*config.allowed_tool_configs, *projects)
-        lines.append(f"allowed_tool_configs = {_toml_list(allowed)}")
+    allowed = [
+        name
+        for name in config.allowed_tool_configs
+        if name in {"slop-guard.toml", "waivers.toml"} or (root / name).is_file()
+    ]
+    lines.append(f"allowed_tool_configs = {_toml_list([*allowed, *projects])}")
     if domain_paths:
         lines.append(f"domain_paths = {_toml_list(domain_paths)}")
     if shim_paths:
@@ -92,7 +96,7 @@ def _render_section(root: Path, config: SlopGuardConfig, *, shared: bool) -> str
 
 
 def _workflow_python(root: Path, projects: tuple[str, ...]) -> str:
-    minors = [12]
+    minors = [MIN_MINOR]
     for project in (".", *projects):
         path = root / project / ".python-version"
         if path.is_symlink() or not path.is_file():
@@ -104,9 +108,6 @@ def _workflow_python(root: Path, projects: tuple[str, ...]) -> str:
 
 
 def _render_github_workflow(python_version: str) -> str:
-    if not re.fullmatch(r"3\.\d+(?:\.\d+)?", python_version):
-        msg = "Expected a numeric Python version such as 3.12"
-        raise ValueError(msg)
     ref_expr = (
         "${{ github.event.pull_request.base.sha || "
         "(!github.event.created && github.event.before) || '' }}"
@@ -146,6 +147,8 @@ def _render_codeowners_snippet() -> str:
         "pyproject.toml @maintainers\n"
         "/slop-guard.toml @maintainers\n"
         "scripts/check.sh @maintainers\n"
+        "scripts/check.py @maintainers\n"
+        "**/_shims/ @maintainers\n"
         "uv.lock @maintainers\n"
         ".python-version @maintainers\n"
         "/waivers.toml @maintainers\n"
@@ -162,6 +165,12 @@ def plan_init(
     python_version: str | None = None,
 ) -> list[PlannedAction]:
     """Compute idempotent init actions without modifying existing user configuration."""
+    if python_version is not None and (
+        not re.fullmatch(r"3\.[1-9]\d(?:\.\d+)?", python_version)
+        or int(python_version.split(".")[1]) < MIN_MINOR
+    ):
+        msg = "Expected a numeric Python version of 3.12 or later"
+        raise ValueError(msg)
     config = load_config(root)
     actions: list[PlannedAction] = []
     if config.policy_path is None:
