@@ -16,10 +16,17 @@ function quote(arg: string) {
   return /^[a-zA-Z0-9@._/+-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'";
 }
 
-function review(root: string, ref: string, files: readonly string[]) {
+function showReview(root: string, ref: string, rows: ReturnType<typeof changesToApprove>) {
+  for (const row of rows) {
+    const change = row.base === "-" ? "added" : row.head === "-" ? "deleted" : "modified";
+    console.log(`${change}  ${row.path}`);
+  }
   const dir = path.relative(process.cwd(), root);
   const git = dir ? "git -C " + quote(dir) : "git";
-  return `Review with: ${git} diff ${quote(ref)} -- ${files.map(quote).join(" ")}`;
+  const paths = rows.map((row) => quote(row.path)).join(" ");
+  console.log(`Review with: ${git} diff ${quote(ref)} -- ${paths}`);
+  if (rows.some((row) => row.base === "-"))
+    console.log("Read any untracked files directly. Git diff omits them.");
 }
 
 export function approve(
@@ -34,11 +41,7 @@ export function approve(
     return 0;
   }
   const record = approvalFor(rows);
-  for (const row of rows) {
-    const change = row.base === "-" ? "added" : row.head === "-" ? "deleted" : "modified";
-    console.log(`${change}  ${row.path}`);
-  }
-  console.log(review(root, ref, record.paths));
+  showReview(root, ref, rows);
   if (!terminal) {
     console.error("Approval must be recorded by a person at a terminal.");
     return 2;

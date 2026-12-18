@@ -89,6 +89,7 @@ it("lists each change and requires an exact confirmed reply at a terminal", () =
     expect.stringMatching(
       /Review with: git .*diff HEAD -- package.json slop-guard.toml waivers.toml$/,
     ),
+    "Read any untracked files directly. Git diff omits them.",
   ]);
   expect(fs.existsSync(path.join(root, APPROVAL_FILE))).toBe(false);
   expect(approve(root, "HEAD", true, prompt)).toBe(1);
@@ -351,4 +352,37 @@ it.each(["a\tb", "a\nb"])("reports ambiguous protected path %j as an operational
       stderr: expect.stringContaining("tabs or newlines"),
     });
   expect(fs.existsSync(path.join(root, APPROVAL_FILE))).toBe(false);
+});
+
+it("matches a different base commit with the same blobs and rejects changed base content", () => {
+  const root = repo("[ts]");
+  write(root, "src/a.ts", "export const a = 2;");
+  commit(root);
+  write(root, policy, "[ts]\nmax_file_loc=500");
+  commit(root);
+  write(root, policy, "[ts]\nmax_file_loc=400");
+  recordApproval(root, "HEAD^^");
+  expect(evaluateCheck(root, undefined, { baseRef: "HEAD^" })).toMatchObject({
+    policySource: "head",
+    configChangesAllowed: [policy],
+  });
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([
+    policy,
+    APPROVAL_FILE,
+  ]);
+});
+
+it("binds approval to what was displayed before prompting", () => {
+  const root = repo();
+  write(root, policy, "[ts]");
+  capture();
+  expect(
+    approve(root, "HEAD", true, () => {
+      write(root, policy, "[ts]\nmax_file_loc=900");
+      return "approve";
+    }),
+  ).toBe(0);
+  expect(evaluateCheck(root, undefined, options).policySource).toBe("base");
+  write(root, policy, "[ts]");
+  expect(evaluateCheck(root, undefined, options).policySource).toBe("head");
 });

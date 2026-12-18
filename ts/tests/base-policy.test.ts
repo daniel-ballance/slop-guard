@@ -294,10 +294,14 @@ it("refuses subdirectory defaults after removal of an enclosing base policy", ()
 it("returns a clean diagnostic for malformed or escaping compiler inheritance", () => {
   const root = repo("[ts]");
   const run = capture();
+  fs.writeFileSync(path.join(root, "tsconfig.json"), "{}");
+  recordApproval(root);
   for (const doc of ["{", '{"extends":"../outside"}']) {
     fs.writeFileSync(path.join(root, "tsconfig.json"), doc);
-    const result = run(["approve", root, "--base", "HEAD"]);
-    expect(result.code).toBe(2);
-    expect(result.stderr).not.toMatch(/\n\s+at /);
+    for (const args of [["approve"], ["check", "--protect-configs"]]) {
+      const result = run([...args, root, "--base", "HEAD"]);
+      expect(result.code).toBe(2);
+      expect(result.stderr).not.toMatch(/\n\s+at /);
+    }
   }
 });
