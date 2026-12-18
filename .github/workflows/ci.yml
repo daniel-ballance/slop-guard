@@ -70,13 +70,22 @@ jobs:
           pnpm run build
       - name: Enforce immutable base policy on ts/ and reference-ts/
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
           BIN="${RUNNER_TEMP}/slop-guard-ts-base/dist/cli.js"
+          MODE="--protect-configs"
+          if [ "${EVENT_NAME}" = "push" ] && [ "${REF}" = "refs/heads/main" ] && node "${BIN}" --version | grep -q ' 0\.2\.'; then
+            # Transition to 0.3.0 only: the scanner built from a 0.2 base cannot read approval
+            # records, so the push that lands 0.3.0 keeps the 0.2 owner-approval flag. Once the
+            # base is 0.3.0 this branch never runs again and can be deleted.
+            MODE="--allow-config-changes"
+          fi
           if [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
-            node "${BIN}" check ts --base "${BASE_SHA}" --protect-configs
-            node "${BIN}" check reference-ts --base "${BASE_SHA}" --protect-configs
+            node "${BIN}" check ts --base "${BASE_SHA}" "${MODE}"
+            node "${BIN}" check reference-ts --base "${BASE_SHA}" "${MODE}"
           else
             node "${BIN}" check ts
             node "${BIN}" check reference-ts
