@@ -136,6 +136,7 @@ jobs:
           path: .
           base-ref: \${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || '' }}
           protect-configs: \${{ github.event_name == 'pull_request' && 'true' || 'false' }}
+          allow-config-changes: \${{ github.event_name == 'push' && !github.event.created && 'true' || 'false' }}
 `;
 }
 
