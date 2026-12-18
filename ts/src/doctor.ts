@@ -14,6 +14,7 @@ import {
 } from "./config.ts";
 import { discoverFilesOnDisk } from "./files.ts";
 import { isGitRepo } from "./git.ts";
+import { loadLockfileFromDisk } from "./scan.ts";
 import { findUnscannedCodeFiles } from "./unscanned.ts";
 
 export interface DoctorReport {
@@ -61,49 +62,15 @@ function findExecutable(name: string, root: string): string | null {
   }
 }
 
-function detectAncestorWorkspaceLockfile(root: string): string | null {
-  let current = path.dirname(root);
-  for (let depth = 0; depth < 5; depth += 1) {
-    if (
-      fs.existsSync(path.join(current, "pnpm-workspace.yaml")) &&
-      fs.existsSync(path.join(current, "pnpm-lock.yaml"))
-    ) {
-      const rel = path.relative(root, path.join(current, "pnpm-lock.yaml"));
-      return `${rel} (parent pnpm workspace)`;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) {
-      break;
-    }
-    current = parent;
-  }
-  return null;
-}
-
 function detectLockfileKind(root: string, config: SlopGuardConfig): string {
-  const hasPnpm = fs.existsSync(path.join(root, "pnpm-lock.yaml"));
-  const hasNpm = fs.existsSync(path.join(root, "package-lock.json"));
-  if (hasPnpm && hasNpm) {
-    if (config.authoritativeLockfile !== null) {
-      const secondary =
-        config.authoritativeLockfile === "pnpm-lock.yaml" ? "package-lock.json" : "pnpm-lock.yaml";
-      return `${config.authoritativeLockfile} (authoritative; secondary ${secondary} present)`;
-    }
-    return "CONFLICT: both pnpm-lock.yaml and package-lock.json (set [ts].authoritative_lockfile if intentional)";
-  }
-  if (hasPnpm) {
-    return "pnpm-lock.yaml";
-  }
-  if (hasNpm) {
-    return "package-lock.json";
-  }
-  if (fs.existsSync(path.join(root, "yarn.lock"))) {
-    return "yarn.lock (unsupported)";
-  }
-  if (fs.existsSync(path.join(root, "bun.lock")) || fs.existsSync(path.join(root, "bun.lockb"))) {
-    return "bun.lock (unsupported)";
-  }
-  return detectAncestorWorkspaceLockfile(root) ?? "none";
+  const lock = loadLockfileFromDisk(root, config.authoritativeLockfile);
+  const error = lock.parseError ?? lock.secondary?.parseError;
+  if (error) return `CONFLICT: ${error}`;
+  if (lock.secondary)
+    return `${lock.filePath} (authoritative, secondary ${lock.secondary.filePath} present)`;
+  if (lock.importerPrefix)
+    return `${lock.filePath} (parent pnpm workspace, importer ${lock.importerPrefix})`;
+  return lock.filePath ?? "none";
 }
 
 function readOptional(filePath: string): string | null {

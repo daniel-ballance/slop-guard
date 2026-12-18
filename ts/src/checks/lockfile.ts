@@ -14,6 +14,7 @@ export interface LockfileSnapshot {
   readonly importerPrefix: string;
   readonly pnpmImporters: ReadonlyMap<string, ReadonlyMap<string, string>>;
   readonly npmPackagesByPath: ReadonlyMap<string, string>;
+  readonly secondary?: LockfileSnapshot;
   readonly parseError: string | null;
 }
 
@@ -21,6 +22,7 @@ export type VersionLookupResult =
   | { readonly status: "resolved"; readonly version: string; readonly importer: string }
   | { readonly status: "error"; readonly reason: string };
 
+const PNPM_VERSIONS = new Set<unknown>([9, "9.0"]);
 const DEP_GROUPS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 const CONFLICT_PREFIX = "__CONFLICT__:";
 
@@ -53,8 +55,9 @@ function extractImporterDeps(importerVal: Record<string, unknown>): ReadonlyMap<
   const deps = new Map<string, string>();
   for (const group of DEP_GROUPS) {
     const groupObj = importerVal[group];
+    if (groupObj === undefined) continue;
     if (!isRecord(groupObj)) {
-      continue;
+      throw new Error(`Expected ${group} mapping`);
     }
     for (const [pkgName, entry] of Object.entries(groupObj)) {
       const version =
@@ -63,8 +66,8 @@ function extractImporterDeps(importerVal: Record<string, unknown>): ReadonlyMap<
           : typeof entry === "string"
             ? entry
             : null;
-      if (version === null) {
-        continue;
+      if (!version?.trim()) {
+        throw new Error(`Missing version for ${pkgName}`);
       }
       const prev = deps.get(pkgName);
       if (prev !== undefined && prev !== version) {
@@ -80,71 +83,56 @@ function extractImporterDeps(importerVal: Record<string, unknown>): ReadonlyMap<
 function parsePnpmLock(text: string, importerPrefix: string): LockfileSnapshot {
   try {
     const parsed = parseYaml(text);
-    if (!isRecord(parsed)) {
-      return makeSnapshot(
-        "pnpm",
-        "pnpm-lock.yaml",
-        importerPrefix,
-        "pnpm-lock.yaml root is not a YAML mapping",
-      );
+    if (!isRecord(parsed) || !PNPM_VERSIONS.has(parsed["lockfileVersion"])) {
+      throw new Error("Expected lockfileVersion 9.0");
     }
     const importers = new Map<string, ReadonlyMap<string, string>>();
-    const rawImporters = parsed["importers"];
-    if (isRecord(rawImporters)) {
-      for (const [importerKey, importerVal] of Object.entries(rawImporters)) {
-        if (isRecord(importerVal)) {
-          const normKey = normalizeRelPath(importerKey === "." ? "" : importerKey);
-          importers.set(normKey, extractImporterDeps(importerVal));
-        }
-      }
+    const raw = parsed["importers"];
+    if (!isRecord(raw) || !Object.keys(raw).length)
+      throw new Error("Expected nonempty importers mapping");
+    for (const [key, value] of Object.entries(raw)) {
+      const normalized = key === "." ? "" : normalizeRelPath(key);
+      if (!isRecord(value) || !key || importers.has(normalized))
+        throw new Error(`Invalid importer '${key}'`);
+      importers.set(normalized, extractImporterDeps(value));
     }
     return {
       ...makeSnapshot("pnpm", "pnpm-lock.yaml", importerPrefix, null),
       pnpmImporters: importers,
     };
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return makeSnapshot(
-      "pnpm",
-      "pnpm-lock.yaml",
-      importerPrefix,
-      `Failed to parse pnpm-lock.yaml: ${msg}`,
-    );
+    return parseFailure("pnpm", "pnpm-lock.yaml", importerPrefix, error);
   }
+}
+
+function parseFailure(kind: "pnpm" | "npm", file: string, prefix: string, error: unknown) {
+  const msg = error instanceof Error ? error.message : String(error);
+  return makeSnapshot(kind, file, prefix, `Failed to parse ${file}: ${msg}`);
 }
 
 function parseNpmLock(text: string, importerPrefix: string): LockfileSnapshot {
   try {
     const parsed: unknown = JSON.parse(text);
-    if (!isRecord(parsed)) {
-      return makeSnapshot(
-        "npm",
-        "package-lock.json",
-        importerPrefix,
-        "package-lock.json root is not a JSON object",
-      );
+    if (!isRecord(parsed) || (parsed["lockfileVersion"] !== 2 && parsed["lockfileVersion"] !== 3)) {
+      throw new Error("Expected lockfileVersion 2 or 3");
     }
     const packagesByPath = new Map<string, string>();
-    const rawPackages = parsed["packages"];
-    if (isRecord(rawPackages)) {
-      for (const [pkgPath, entry] of Object.entries(rawPackages)) {
-        if (isRecord(entry) && typeof entry["version"] === "string") {
-          packagesByPath.set(normalizeRelPath(pkgPath), entry["version"]);
-        }
-      }
+    const raw = parsed["packages"];
+    if (!isRecord(raw)) throw new Error("Expected packages mapping");
+    for (const [key, entry] of Object.entries(raw)) {
+      if (!isRecord(entry)) throw new Error(`Invalid package entry '${key}'`);
+      const version = entry["version"];
+      if (version === undefined) continue;
+      if (typeof version !== "string" || !version.trim())
+        throw new Error(`Invalid version for '${key}'`);
+      packagesByPath.set(normalizeRelPath(key), version);
     }
     return {
       ...makeSnapshot("npm", "package-lock.json", importerPrefix, null),
       npmPackagesByPath: packagesByPath,
     };
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return makeSnapshot(
-      "npm",
-      "package-lock.json",
-      importerPrefix,
-      `Failed to parse package-lock.json: ${msg}`,
-    );
+    return parseFailure("npm", "package-lock.json", importerPrefix, error);
   }
 }
 
@@ -177,6 +165,13 @@ function parseExplicitAuthoritativeLock(
       importerPrefix,
       `Declared authoritative_lockfile '${authoritative}' is missing from repository root.`,
     );
+  }
+  if (inputs.pnpmLockText !== null && inputs.packageLockText !== null) {
+    const pnpm = parsePnpmLock(inputs.pnpmLockText, importerPrefix);
+    const npm = parseNpmLock(inputs.packageLockText, importerPrefix);
+    const [primary, secondary] =
+      authoritative === "pnpm-lock.yaml" ? ([pnpm, npm] as const) : ([npm, pnpm] as const);
+    return { ...primary, secondary };
   }
   return authoritative === "pnpm-lock.yaml"
     ? parsePnpmLock(text, importerPrefix)

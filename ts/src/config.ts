@@ -164,6 +164,7 @@ function buildPathAndRuleConfig(ts: Record<string, unknown>, defaults: ResolvedD
       [],
       "guardrails_test_exempt_paths",
     ),
+    explicitToolConfigs: [...(ts["allowed_tool_configs"] ? baseAllowed : []), ...extraAllowed],
     allowedToolConfigs: [...new Set([...baseAllowed, ...extraAllowed])],
     excludePaths: asStrArray(ts["exclude_paths"], DEFAULT_EXCLUDE_PATHS, "exclude_paths"),
     domainAllowedImports: asRawStrArray(
@@ -219,6 +220,13 @@ export function parseConfigText(
   const defaultTestRoots =
     repoRoot !== null ? detectTestRoots(repoRoot, members, treePaths) : ["tests"];
   const memberConfigs = members.flatMap((m) => [`${m}/package.json`, `${m}/tsconfig.json`]);
+  const memberLocks = members
+    .map((member) => `${member}/package-lock.json`)
+    .filter((file) =>
+      treePaths !== null
+        ? treePaths.includes(file)
+        : repoRoot !== null && fs.existsSync(path.join(repoRoot, file)),
+    );
   const memberProtected = members.flatMap((m) => [
     `${m}/package.json`,
     `${m}/tsconfig.json`,
@@ -230,7 +238,7 @@ export function parseConfigText(
     ...buildPathAndRuleConfig(tsSection, {
       sourceRoots: defaultSourceRoots,
       testRoots: defaultTestRoots,
-      allowedConfigs: [...DEFAULT_ALLOWED_TOOL_CONFIGS, ...memberConfigs],
+      allowedConfigs: [...DEFAULT_ALLOWED_TOOL_CONFIGS, ...memberConfigs, ...memberLocks],
       protectedPaths: [...DEFAULT_PROTECTED_PATHS, ...memberProtected],
     }),
     ...buildNumericAndFlagConfig(tsSection),

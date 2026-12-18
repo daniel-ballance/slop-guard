@@ -77,19 +77,14 @@ function loadAncestorPnpmLockFromDisk(root: string): LockfileSnapshot | null {
   return null;
 }
 
-function loadLockfileFromDisk(
+export function loadLockfileFromDisk(
   root: string,
   authoritativeLockfile: AuthoritativeLockfile | null,
 ): LockfileSnapshot {
   const pnpmLockText = readOptionalDisk(path.join(root, "pnpm-lock.yaml"));
   const packageLockText = readOptionalDisk(path.join(root, "package-lock.json"));
-  const unsupported = fs.existsSync(path.join(root, "yarn.lock"))
-    ? "yarn.lock"
-    : fs.existsSync(path.join(root, "bun.lock"))
-      ? "bun.lock"
-      : fs.existsSync(path.join(root, "bun.lockb"))
-        ? "bun.lockb"
-        : null;
+  const unsupported =
+    UNSUPPORTED_LOCKS.find((name) => fs.existsSync(path.join(root, name))) ?? null;
   if (
     authoritativeLockfile === null &&
     pnpmLockText === null &&
@@ -109,8 +104,10 @@ function loadLockfileFromDisk(
   });
 }
 
+const UNSUPPORTED_LOCKS = ["npm-shrinkwrap.json", "yarn.lock", "bun.lock", "bun.lockb"];
+
 function detectUnsupportedLockInSet(pathSet: ReadonlySet<string>): string | null {
-  for (const name of ["yarn.lock", "bun.lock", "bun.lockb"]) {
+  for (const name of UNSUPPORTED_LOCKS) {
     if (pathSet.has(name)) {
       return name;
     }
@@ -212,16 +209,15 @@ function filterDisabledRules(
 function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
   const { discovered, readText, config, lockfile, initialFindings, todayIso } = input;
   const findings: Finding[] = [...initialFindings, ...discovered.findings];
-  if (lockfile.kind === "conflict") {
+  for (const lock of [lockfile, lockfile.secondary]) {
+    if (!lock?.parseError) continue;
     findings.push(
       createFinding({
         rule: "conflicting-lockfiles",
-        path: lockfile.filePath ?? config.authoritativeLockfile ?? "pnpm-lock.yaml",
+        path: lock.filePath ?? ".",
         line: 1,
         blocking: true,
-        message:
-          lockfile.parseError ??
-          "Both pnpm-lock.yaml and package-lock.json exist in the same root; keep a single authoritative lockfile.",
+        message: lock.parseError,
       }),
     );
   }

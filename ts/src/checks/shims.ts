@@ -112,7 +112,17 @@ function evaluatePackageRemoveWhen(ctx: PackageRemoveContext): Finding | null {
       message: `Invalid semver target '${rawVer}' in Remove when clause.`,
     });
   }
-  const lookup = resolveInstalledPackageVersion(lockfile, parsed.relPath, targetPkg);
+  const locks = lockfile.secondary ? [lockfile, lockfile.secondary] : [lockfile];
+  const results = locks.map((lock) =>
+    resolveInstalledPackageVersion(lock, parsed.relPath, targetPkg),
+  );
+  const lookup =
+    results.find(
+      (result) =>
+        result.status === "resolved" &&
+        semver.satisfies(result.version, operator + targetVer.version, { includePrerelease: true }),
+    ) ?? results.find((result) => result.status === "error");
+  if (!lookup) return null;
   if (lookup.status === "error") {
     return createFinding({
       rule: "shim-unknown-package",
@@ -123,21 +133,14 @@ function evaluatePackageRemoveWhen(ctx: PackageRemoveContext): Finding | null {
       message: lookup.reason,
     });
   }
-  const triggered =
-    operator === ">="
-      ? semver.gte(lookup.version, targetVer.version)
-      : semver.gt(lookup.version, targetVer.version);
-  if (triggered) {
-    return createFinding({
-      rule: "shim-retirement-due",
-      path: parsed.relPath,
-      line: 1,
-      blocking: true,
-      symbol: targetPkg,
-      message: `Shim for '${targetPkg}' is due for retirement: lockfile has ${lookup.version} (trigger ${operator} ${targetVer.version}).`,
-    });
-  }
-  return null;
+  return createFinding({
+    rule: "shim-retirement-due",
+    path: parsed.relPath,
+    line: 1,
+    blocking: true,
+    symbol: targetPkg,
+    message: `Shim for '${targetPkg}' is due for retirement: lockfile has ${lookup.version} (trigger ${operator} ${targetVer.version}).`,
+  });
 }
 
 function evaluateReviewDate(

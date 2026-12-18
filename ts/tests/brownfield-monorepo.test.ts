@@ -175,7 +175,7 @@ describe("monorepo workspace discovery, co-located tests, dual lockfiles, and ba
       { repoRoot: dualRoot },
     );
     const npmAuthReport = scanWorkingTree(dualRoot, npmAuthCfg);
-    expect(npmAuthReport.findings).toHaveLength(0);
+    expect(npmAuthReport.findings.map((f) => f.rule)).toContain("shim-retirement-due");
 
     fs.writeFileSync(path.join(dualRoot, "package-lock.json"), "{}\n", "utf8");
     const secEdit = evaluateCheck(dualRoot, dualCfg, { baseRef: dualBase, protectConfigs: true });

@@ -51,7 +51,7 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
     "protected-config-modified",
     "PR diff modifies a protected rubric, config, or workflow file without approval.",
     "Agents must not weaken configs or thresholds in the same PR they are trying to pass.",
-    "Revert rubric changes, or for human-reviewed rubric or first-adoption updates pass `--allow-config-changes` (never auto-granted in untrusted runs).",
+    "Revert the change or obtain owner review of the entire diff. With --base, --allow-config-changes puts the approved head policy in effect for both scans.",
     false,
   ],
   [
@@ -77,9 +77,9 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
   ],
   [
     "conflicting-lockfiles",
-    "Multiple competing lockfiles (`pnpm-lock.yaml` and `package-lock.json`) found without an authoritative declaration.",
+    "Unsupported, malformed or competing locks, or a missing declared authoritative lockfile.",
     "A decoy lockfile can mask installed dependency versions and hide expired shims.",
-    'Keep a single lockfile, or declare `[ts].authoritative_lockfile = "pnpm-lock.yaml"` (or `"package-lock.json"`) in base `slop-guard.toml` for intentional dual-lockfile repos.',
+    "Use pnpm v9 or npm v2/v3 lock format. Restore missing locks and remove unsupported inputs including npm-shrinkwrap.json. Declare [ts].authoritative_lockfile for dual installs. Both locks enforce shim retirement.",
     false,
   ],
   [
@@ -168,7 +168,7 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
   ],
   [
     "no-dynamic-eval-outside-shims",
-    "Dynamic code execution (`eval`, `Function`, `require`, `node:vm`) outside shims.",
+    "Dynamic code execution (`eval`, `Function`, `require`, `createRequire`, `node:vm`) outside shims.",
     "Dynamic execution bypasses type checking, bundling, and boundary policies.",
     "Use static imports. A node:module createRequire loader may only call .resolve(...) directly or through a nonescaping const.",
     true,
@@ -198,7 +198,7 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
     "no-ambient-escape-outside-shims",
     "Ambient `.d.ts` or `declare module`/`declare global` used outside shims.",
     "Ambient declarations let agents fabricate untyped shims anywhere in source files.",
-    "Move upstream declaration workarounds into canonical `shim_paths`.",
+    "Use `shim_paths` or `allowed_ambient_paths` for declaration files. Non-ambient overload signatures and nominal `declare const` unique symbol brands are permitted.",
     true,
   ],
 ];

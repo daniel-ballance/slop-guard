@@ -7,6 +7,7 @@ import path from "node:path";
 import { GLOBAL_EXCLUDED_SEGMENTS } from "../config-defaults.ts";
 import { isUnderAny, normalizeRelPath, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
+import { isRecord } from "../syntax.ts";
 import { gitDiffChangedPaths, listGitTreeFiles, listTrackedGitignoredFiles } from "../git.ts";
 
 const SHADOW_CONFIG_PATTERNS: readonly RegExp[] = [
@@ -41,7 +42,14 @@ const SHADOW_CONFIG_PATTERNS: readonly RegExp[] = [
   /^package\.json$/i,
 ];
 
-function isShadowConfigName(fileName: string): boolean {
+function isShadowConfigName(fileName: string, rel: string): boolean {
+  if (
+    rel.includes("/") &&
+    /^(?:pnpm-(?:workspace|lock)\.yaml|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|bun\.lockb?)$/i.test(
+      fileName,
+    )
+  )
+    return true;
   return SHADOW_CONFIG_PATTERNS.some((pattern) => pattern.test(fileName));
 }
 
@@ -92,6 +100,19 @@ interface ConfigWalkContext {
   readonly findings: Finding[];
 }
 
+function hasUnapprovedOverrides(ctx: ConfigWalkContext, rel: string, entry: fs.Dirent): boolean {
+  if (
+    !rel.endsWith("/package.json") ||
+    !entry.isFile() ||
+    ctx.config.explicitToolConfigs.includes(rel)
+  )
+    return false;
+  const pkg: unknown = JSON.parse(fs.readFileSync(path.join(ctx.root, rel), "utf8"));
+  return (
+    isRecord(pkg) && ("overrides" in pkg || (isRecord(pkg["pnpm"]) && "overrides" in pkg["pnpm"]))
+  );
+}
+
 function handleConfigEntry(ctx: ConfigWalkContext, relDir: string, entry: fs.Dirent): void {
   const childRel = relDir.length === 0 ? entry.name : normalizeRelPath(`${relDir}/${entry.name}`);
   if (isExcludedConfigPath(childRel, ctx.config.excludePaths)) {
@@ -102,7 +123,11 @@ function handleConfigEntry(ctx: ConfigWalkContext, relDir: string, entry: fs.Dir
     return;
   }
   const isCheckable = entry.isFile() || entry.isSymbolicLink();
-  if (isCheckable && isShadowConfigName(entry.name) && !ctx.allowedSet.has(childRel)) {
+  if (
+    isCheckable &&
+    isShadowConfigName(entry.name, childRel) &&
+    (!ctx.allowedSet.has(childRel) || hasUnapprovedOverrides(ctx, childRel, entry))
+  ) {
     pushShadowFinding(ctx.findings, childRel);
   }
 }
@@ -209,7 +234,7 @@ export function checkShadowToolConfigsInTree(
       continue;
     }
     const baseName = path.posix.basename(relPath);
-    if (isShadowConfigName(baseName) && !allowedSet.has(relPath)) {
+    if (isShadowConfigName(baseName, relPath) && !allowedSet.has(relPath)) {
       pushShadowFinding(findings, relPath);
     }
   }

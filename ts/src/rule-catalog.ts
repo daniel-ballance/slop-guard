@@ -143,7 +143,7 @@ const DOMAIN_AND_GATE_RULES: readonly RuleTuple[] = [
     "no-unapproved-test-skip",
     "Unapproved skip, focus, todo, fails, or empty `.each([])` found in tests.",
     "Agents can silence failing tests instead of fixing the underlying defect.",
-    "Fix the failing test or record a dated waiver in `waivers.toml`.",
+    "Fix the failing test or record a dated waiver in `waivers.toml` scoped to this rule and path. Static waivers do not excuse skipped tests in the separate JUnit XML gate.",
     true,
   ],
   [

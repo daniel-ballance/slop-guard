@@ -29,6 +29,7 @@ export interface SlopGuardConfig {
   readonly allowedAmbientPaths: readonly string[];
   readonly allowedJsPaths: readonly string[];
   readonly guardrailsTestExemptPaths: readonly string[];
+  readonly explicitToolConfigs: readonly string[];
   readonly allowedToolConfigs: readonly string[];
   readonly excludePaths: readonly string[];
   readonly domainAllowedImports: readonly string[];
