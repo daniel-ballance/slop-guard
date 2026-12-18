@@ -193,6 +193,8 @@ function planConfigAction(
  * Plan and optionally apply idempotent `slop-guard-ts init` file creations or polyglot `[ts]` appends.
  */
 export function applyInit(root: string, options: InitOptions = {}): readonly InitAction[] {
+  if (fs.realpathSync(root) !== path.resolve(root))
+    throw new Error(`Refusing to initialize through a symlink in '${root}'.`);
   const dryRun = options.dryRun ?? false;
   const includeGithub = options.includeGithub ?? false;
   const wfRel = ".github/workflows/slop-guard-ts.yml";

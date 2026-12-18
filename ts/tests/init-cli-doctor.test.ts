@@ -205,3 +205,13 @@ it("atomically replaces a regular polyglot policy without mutating hard links", 
   expect(fs.readFileSync(path.join(root, "original"), "utf8")).toBe("[python]\n");
   expect(fs.readFileSync(path.join(root, "slop-guard.toml"), "utf8")).toContain("[ts]");
 });
+
+it("rejects init targets below a symlinked parent", () => {
+  const outer = makeTempRepo({});
+  const real = makeTempRepo({ "nested/src/a.ts": "export {};" });
+  fs.symlinkSync(real, path.join(outer, "link"));
+  expect(() => applyInit(path.join(outer, "link/nested"), { includeGithub: true })).toThrow(
+    /symlink/,
+  );
+  expect(fs.readdirSync(path.join(real, "nested"))).toEqual(["src"]);
+});
