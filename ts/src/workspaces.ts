@@ -117,7 +117,7 @@ export function detectWorkspaceMembers(
 
 const TEST_DIR_CANDIDATES: readonly string[] = ["tests", "test", "__tests__"];
 
-function dirExists(
+export function dirExists(
   root: string,
   rel: string,
   treePaths: readonly string[] | null,

@@ -26,8 +26,11 @@ it.each(switches)("selects policy for %o", ({ basePolicy, headPolicy, base, prot
   const invalid = !base && protect;
   const sha = expect.stringMatching(/^[a-f0-9]{40}$/);
   const different = basePolicy || headPolicy;
-  const paths = [...(different ? ["slop-guard.toml"] : []), ...(basePolicy ? [] : ["src/"])];
-  const approved = base && allow;
+  const paths = [
+    ...(different ? ["slop-guard.toml"] : []),
+    ...(!basePolicy && headPolicy ? ["src/"] : []),
+  ];
+  const approved = base && allow && different;
   const blocked = base && different && !allow;
   const explicitAny = !headPolicy || (base && !approved);
   expect(result.code).toBe(invalid ? 2 : blocked || explicitAny ? 1 : 0);
@@ -271,7 +274,7 @@ it("discloses approved head-only extends targets on stderr and in JSON", () => {
   const result = capture()(["check", root, "--base", "HEAD", "--protect-configs", "--json"]);
   expect(result.stderr).toContain("rules.json");
   expect(result.json).toMatchObject({
-    config_changes_allowed: ["rules.json", "src/", "tsconfig.json"],
+    config_changes_allowed: ["rules.json", "tsconfig.json"],
   });
 });
 

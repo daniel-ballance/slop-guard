@@ -17,6 +17,7 @@ import {
   loadWorkingConfig,
   type SlopGuardConfig,
 } from "./config.ts";
+import { dirExists } from "./workspaces.ts";
 import { findUnscannedCodeFiles } from "./unscanned.ts";
 import { createFinding, type Finding } from "./findings.ts";
 import {
@@ -106,10 +107,11 @@ function loadBase(root: string, ref: string) {
 type Base = ReturnType<typeof loadBase>;
 
 function rootRows(base: SlopGuardConfig, config: SlopGuardConfig) {
+  const firstAdoption = !base.hasTsPolicy && config.hasTsPolicy;
   const added = new Set<string>();
   const removed = new Set<string>();
   function compare(current: readonly string[], previous: readonly string[]) {
-    const before = new Set(base.hasTsPolicy ? previous : []);
+    const before = new Set(firstAdoption ? [] : previous);
     const after = new Set(current);
     for (const dir of after) if (!before.has(dir)) added.add(dir);
     for (const dir of before) if (!after.has(dir)) removed.add(dir);
@@ -157,7 +159,7 @@ function approvedConfig(root: string, base: SlopGuardConfig, submodules: Readonl
   if (head.hasExplicitSourceRoots || base.hasExplicitSourceRoots) return head;
   const modules = [...submodules];
   const retained = base.sourceRoots.filter(
-    (dir) => !isUnderAny(dir, modules) && fs.existsSync(path.join(root, dir)),
+    (dir) => !isUnderAny(dir, modules) && dirExists(root, dir, null),
   );
   return { ...head, sourceRoots: [...new Set([...retained, ...head.sourceRoots])].toSorted() };
 }

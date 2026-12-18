@@ -225,3 +225,47 @@ it("lists a path moving between root kinds once as a new root", () => {
   expect(readApproval(root, "ts")?.paths).toEqual(["slop-guard.toml", "tests/"]);
   expect(evaluateCheck(root, undefined, options)).toMatchObject({ ok: true, policySource: "head" });
 });
+
+it.each([undefined, "[python]"])(
+  "uses base inference without a TypeScript policy (%s)",
+  (policy) => {
+    const root = repo(policy);
+    const run = capture();
+    expect(run(["approve", root, "--base", "HEAD"])).toMatchObject({
+      code: 0,
+      stdout: "No protected changes to approve.",
+      stderr: "",
+    });
+    expect(readApproval(root, "ts")).toBeNull();
+    add(root, "tests/a.ts");
+    recordApproval(root);
+    expect(readApproval(root, "ts")?.paths).toEqual(["tests/"]);
+    expect(evaluateCheck(root, undefined, options)).toMatchObject({
+      ok: true,
+      policySource: "head",
+      configChangesAllowed: ["tests/"],
+    });
+  },
+);
+
+it("drops a base-inferred source directory replaced by a regular file after approval", () => {
+  const root = workspace();
+  add(root, ".editorconfig", "root = true");
+  recordApproval(root);
+  expect(evaluateCheck(root, undefined, options).policySource).toBe("head");
+  fs.rmSync(path.join(root, "src"), { recursive: true });
+  add(root, "src", "regular file");
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: false,
+    policySource: "base",
+    configChangesAllowed: [],
+    violations: [{ path: ".editorconfig" }, { path: "slop-guard.approval" }],
+  });
+  recordApproval(root);
+  expect(readApproval(root, "ts")?.paths).toEqual([".editorconfig", "src/"]);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    config: { sourceRoots: ["packages/a/src"] },
+  });
+});

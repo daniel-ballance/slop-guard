@@ -291,7 +291,7 @@ it("protects newly discovered workspace configs even without a change to a base 
   const root = repo({ "package.json": '{"workspaces":["packages/*"]}' });
   put(root, { "packages/new/package.json": "{}", "packages/new/src/b.ts": "export {};" });
   recordApproval(root);
-  const paths = ["packages/new/package.json", "packages/new/src/", "src/"];
+  const paths = ["packages/new/package.json", "packages/new/src/"];
   expect(readApproval(root, "ts")?.paths).toEqual(paths);
   const options = { baseRef: "HEAD", protectConfigs: true };
   expect(evaluateCheck(root, undefined, options)).toMatchObject({
@@ -406,7 +406,7 @@ it("discloses a head extends target with no filename extension", () => {
   recordApproval(root);
   expect(
     evaluateCheck(root, undefined, { baseRef: "HEAD", protectConfigs: true }).configChangesAllowed,
-  ).toEqual(["rules", "src/", "tsconfig.json"]);
+  ).toEqual(["rules", "tsconfig.json"]);
 });
 
 it("refuses production re-exports reaching sibling test modules from a member", () => {
@@ -493,10 +493,7 @@ it("protects ignore files in tracked directories and refuses untrusted shadow ex
       .toSorted(),
   ).toEqual(["no-any-outside-shims", "no-shadow-tool-config", "protected-config-modified"]);
   recordApproval(root);
-  expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual([
-    "src/",
-    "src/.gitignore",
-  ]);
+  expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual(["src/.gitignore"]);
 });
 it("does not let an edited trusted ignore file hide new code", () => {
   const root = repo({ ".gitignore": "old/\n" });
@@ -577,9 +574,14 @@ it.each([false, true])("keeps undisclosed ignore rules untrusted with base polic
       baseRef: "HEAD",
       protectConfigs: true,
     });
-    const approved = attemptApproval && !policy;
-    expect(result.policySource).toBe(approved ? "head" : "base");
-    expect(result.configChangesAllowed).toEqual(approved ? ["src/"] : []);
+    expect(result.policySource).toBe("base");
+    expect(result.configChangesAllowed).toEqual([]);
     expect(result.violations.map((f) => f.path)).toEqual(["work/hidden/tsconfig.json"]);
   }
+  put(root, { ".editorconfig": "root = true" });
+  recordApproval(root);
+  const approved = evaluateCheck(root, undefined, { baseRef: "HEAD", protectConfigs: true });
+  expect(approved.policySource).toBe("head");
+  expect(approved.configChangesAllowed).toEqual([".editorconfig"]);
+  expect(approved.violations.map((f) => f.path)).toEqual(["work/hidden/tsconfig.json"]);
 });
