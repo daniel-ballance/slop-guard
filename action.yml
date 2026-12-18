@@ -6,6 +6,10 @@ inputs:
     description: "Target Python interpreter version used to parse the repository."
     required: false
     default: "3.12"
+  uv-version:
+    description: "Pinned uv version installed by setup-uv."
+    required: false
+    default: "0.13.15"
   slop-guard-spec:
     description: "Optional pinned slop-guard package spec; defaults to the pinned action checkout."
     required: false
@@ -34,6 +38,22 @@ inputs:
     description: "Minimum test count floor when junit-path is provided."
     required: false
     default: "1"
+  junit-paths:
+    description: "Optional newline-separated JUnit XML report paths for multi-suite gating."
+    required: false
+    default: ""
+  junit-min-tests:
+    description: "Optional newline-separated minimum test count floors matching junit-paths in order."
+    required: false
+    default: ""
+  mutmut-results:
+    description: "Optional path to a `mutmut results --all true` output file."
+    required: false
+    default: ""
+  mutmut-min-score:
+    description: "Minimum total-denominator mutation score when mutmut-results is supplied."
+    required: false
+    default: "0.80"
 
 runs:
   using: "composite"
@@ -41,7 +61,7 @@ runs:
     - name: Install uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
       with:
-        version: "0.11.17"
+        version: ${{ inputs.uv-version }}
 
     - name: Run isolated slop-guard check
       shell: bash
@@ -55,6 +75,10 @@ runs:
         SG_ALLOW_CONFIG: ${{ inputs.allow-config-changes }}
         SG_JUNIT: ${{ inputs.junit-path }}
         SG_MIN_TESTS: ${{ inputs.min-tests }}
+        SG_JUNIT_PATHS: ${{ inputs.junit-paths }}
+        SG_JUNIT_MIN_TESTS: ${{ inputs.junit-min-tests }}
+        SG_MUTMUT_RESULTS: ${{ inputs.mutmut-results }}
+        SG_MUTMUT_MIN_SCORE: ${{ inputs.mutmut-min-score }}
       run: |
         set -euo pipefail
         spec="${SG_SPEC:-$SG_ACTION_PATH}"
@@ -68,7 +92,49 @@ runs:
         if [ "$SG_ALLOW_CONFIG" = "true" ]; then
           args+=(--allow-config-changes)
         fi
+        junit_paths=()
+        while IFS= read -r line || [ -n "$line" ]; do
+          line="${line%$'\r'}"
+          if [[ -n "${line//[[:space:]]/}" ]]; then
+            junit_paths+=("$line")
+          fi
+        done <<< "$SG_JUNIT_PATHS"
+        junit_floors=()
+        while IFS= read -r line || [ -n "$line" ]; do
+          line="${line%$'\r'}"
+          line="${line#"${line%%[![:space:]]*}"}"
+          line="${line%"${line##*[![:space:]]}"}"
+          if [ -n "$line" ]; then
+            junit_floors+=("$line")
+          fi
+        done <<< "$SG_JUNIT_MIN_TESTS"
+        if [ -n "$SG_JUNIT" ] && [ "${#junit_paths[@]}" -gt 0 ]; then
+          echo "::error::Set either junit-path or junit-paths, not both." >&2
+          exit 2
+        fi
         if [ -n "$SG_JUNIT" ]; then
+          if [ "${#junit_floors[@]}" -gt 0 ]; then
+            echo "::error::Use min-tests with junit-path, or junit-min-tests with junit-paths." >&2
+            exit 2
+          fi
           args+=(--junit "$SG_JUNIT" --min-tests "$SG_MIN_TESTS")
+        elif [ "${#junit_paths[@]}" -gt 0 ]; then
+          if [ "${#junit_floors[@]}" -eq 0 ] && [ "$SG_MIN_TESTS" != "1" ]; then
+            echo "::error::Use junit-min-tests with junit-paths." >&2
+            exit 2
+          fi
+          for report in "${junit_paths[@]}"; do
+            args+=(--junit "$report")
+          done
+          for floor in "${junit_floors[@]}"; do
+            args+=(--min-tests "$floor")
+          done
+        elif [ "${#junit_floors[@]}" -gt 0 ]; then
+          for floor in "${junit_floors[@]}"; do
+            args+=(--min-tests "$floor")
+          done
+        fi
+        if [ -n "$SG_MUTMUT_RESULTS" ]; then
+          args+=(--mutmut-results "$SG_MUTMUT_RESULTS" --mutmut-min-score "$SG_MUTMUT_MIN_SCORE")
         fi
         uvx --python "$SG_PY" --from "$spec" slop-guard "${args[@]}"
