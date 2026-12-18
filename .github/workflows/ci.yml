@@ -46,7 +46,9 @@ jobs:
       - name: Checkout immutable base-commit scanner into isolated directory
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          # The scanner comes from the commit the change is compared with: the pull request base,
+          # or the previous tip on a push. A newly created branch has no previous tip.
+          ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || github.sha }}
           path: .trusted-guard
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
