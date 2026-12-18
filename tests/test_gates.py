@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from slop_guard.cli import main
 from slop_guard.gates import evaluate_junit_xml, evaluate_mutmut_output
 
 
@@ -59,3 +60,47 @@ def test_mutmut_gate_counts_no_tests_and_rejects_timeouts():
 
     _, zero_findings = evaluate_mutmut_output("", min_score=0.80)
     assert zero_findings[0].rule == "mutmut-zero-mutants"
+
+
+def test_mutmut_identity_ignores_padding():
+    summary, findings = evaluate_mutmut_output("x__mutmut_1: killed\nx__mutmut_1 : killed")
+    assert summary.killed == 1
+    assert "mutmut-other" in {f.rule for f in findings}
+
+
+def test_junit_duplicate_across_suites(tmp_path):
+    path = tmp_path / "report.xml"
+    suite = '<testsuite><testcase classname="x" name="y"/></testsuite>'
+    path.write_text(f"<testsuites>{suite}{suite}</testsuites>")
+    assert "junit-inconsistent-counts" in {f.rule for f in evaluate_junit_xml(path)[1]}
+
+
+def test_junit_disabled_and_skipped_suites(tmp_path):
+    path = tmp_path / "report.xml"
+    for attrs in ('disabled="5"', 'status="skipped"'):
+        path.write_text(f'<testsuite {attrs}><testcase name="ok"/></testsuite>')
+        assert "junit-skipped-tests" in {f.rule for f in evaluate_junit_xml(path)[1]}
+
+
+def test_junit_cdata_is_text(tmp_path):
+    path = tmp_path / "report.xml"
+    path.write_text(
+        '<testsuite><testcase name="ok"><system-out><![CDATA[<!DOCTYPE html>]]>'
+        "</system-out></testcase></testsuite>"
+    )
+    assert evaluate_junit_xml(path)[1] == []
+
+
+def test_report_io_errors_and_hardlinks(tmp_path):
+    report = tmp_path / "report.xml"
+    duplicate = tmp_path / "hardlink.xml"
+    report.write_text('<testsuite><testcase name="ok"/></testsuite>')
+    duplicate.hardlink_to(report)
+    for args in (
+        ["--junit", ""],
+        ["--junit", str(tmp_path / "gone")],
+        ["--mutmut-results", ""],
+        ["--mutmut-results", str(tmp_path / "gone")],
+        ["--junit", str(report), "--junit", str(duplicate)],
+    ):
+        assert main(["check", str(tmp_path), *args]) == 2

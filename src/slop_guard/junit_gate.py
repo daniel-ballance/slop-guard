@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
 from slop_guard.findings import Finding
 
-DOCTYPE_ENTITY_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 SKIPPED_STATUSES = frozenset({"skipped", "notrun", "disabled", "ignored"})
 FAILED_STATUSES = frozenset({"failed", "failure"})
 ERROR_STATUSES = frozenset({"error", "errored"})
@@ -95,9 +93,9 @@ def _tally_direct_testcases(
     suite: ET.Element,
     xml_name: str,
     findings: list[Finding],
+    seen_ids: set[tuple[str, str]],
 ) -> _SubtreeCounts:
     counts = _SubtreeCounts()
-    seen_ids: set[str] = set()
     for child in suite:
         if _local_tag(child.tag) != "testcase":
             continue
@@ -113,13 +111,13 @@ def _tally_direct_testcases(
                 )
             )
         else:
-            identity = f"{tc_class}::{tc_name}"
+            identity = (tc_class, tc_name)
             if identity in seen_ids:
                 findings.append(
                     _junit_finding(
                         "junit-inconsistent-counts",
                         xml_name,
-                        f"Duplicate JUnit <testcase> identity {identity!r} within the same suite.",
+                        f"Duplicate JUnit <testcase> identity {identity!r} in this report.",
                     )
                 )
             seen_ids.add(identity)
@@ -184,8 +182,18 @@ def _evaluate_suite(
     elem: ET.Element,
     xml_name: str,
     findings: list[Finding],
+    seen_ids: set[tuple[str, str]],
 ) -> _SubtreeCounts:
-    totals = _tally_direct_testcases(elem, xml_name, findings)
+    totals = _tally_direct_testcases(elem, xml_name, findings, seen_ids)
+    disabled = _parse_header_attr(elem, "disabled", xml_name, findings)
+    status = elem.attrib.get("status", "").strip().lower()
+    if status in SKIPPED_STATUSES:
+        totals.skipped += 1
+    elif status in FAILED_STATUSES:
+        totals.failures += 1
+    elif status in ERROR_STATUSES:
+        totals.errors += 1
+    totals.skipped += disabled or 0
     for child in elem:
         local = _local_tag(child.tag)
         if local == "skipped":
@@ -195,31 +203,21 @@ def _evaluate_suite(
         elif local in FAILURE_TAGS:
             totals.failures += 1
         elif local in {"testsuite", "testsuites"}:
-            totals.add(_evaluate_suite(child, xml_name, findings))
+            totals.add(_evaluate_suite(child, xml_name, findings, seen_ids))
     _check_declared_headers(elem, totals, _local_tag(elem.tag), xml_name, findings)
     return totals
 
 
+class _ReportBuilder(ET.TreeBuilder):
+    def doctype(self, _name: str, _pubid: str | None, _system: str | None) -> None:
+        msg = "JUnit XML must not contain a document type declaration"
+        raise ET.ParseError(msg)
+
+
 def _load_junit_root(junit_path: Path) -> tuple[ET.Element | None, list[Finding]]:
-    if not junit_path.is_file():
-        return None, [
-            _junit_finding(
-                "junit-malformed-xml",
-                junit_path.name,
-                f"JUnit XML file not found: {junit_path!s}.",
-            )
-        ]
     xml_text = junit_path.read_text(encoding="utf-8")
-    if DOCTYPE_ENTITY_RE.search(xml_text):
-        return None, [
-            _junit_finding(
-                "junit-malformed-xml",
-                junit_path.name,
-                "JUnit XML contains forbidden DOCTYPE or ENTITY declaration.",
-            )
-        ]
     try:
-        root = ET.fromstring(xml_text)
+        root = ET.fromstring(xml_text, parser=ET.XMLParser(target=_ReportBuilder()))
     except ET.ParseError as exc:
         return None, [
             _junit_finding(
@@ -285,7 +283,7 @@ def evaluate_junit_xml(
         return JUnitSummary(tests=0, skipped=0, failures=0, errors=0), load_errors
 
     findings: list[Finding] = []
-    totals = _evaluate_suite(root, junit_path.name, findings)
+    totals = _evaluate_suite(root, junit_path.name, findings, set())
     summary = JUnitSummary(
         tests=totals.tests,
         skipped=totals.skipped,

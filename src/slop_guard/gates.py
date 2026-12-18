@@ -49,6 +49,7 @@ def _parse_mutmut_counts(results_stdout: str) -> dict[str, int]:
         if not line:
             continue
         mutant, _, outcome = line.partition(": ")
+        mutant = mutant.strip()
         if not mutant or mutant in seen:
             counts["other"] += 1
             continue

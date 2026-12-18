@@ -17,6 +17,15 @@ from slop_guard.init import apply_init
 from slop_guard.ratchet import ENGINE_VERSION, evaluate_check
 
 
+def _report_identity(path: str) -> tuple[int, int]:
+    report = Path(path)
+    if not report.is_file():
+        msg = f"Expected a regular report file, got {path!r}"
+        raise ValueError(msg)
+    info = report.stat()
+    return info.st_dev, info.st_ino
+
+
 def _validate_check_bounds(args: argparse.Namespace) -> None:
     reports = args.junit
     if args.min_tests is not None and len(args.min_tests) != len(reports):
@@ -27,7 +36,7 @@ def _validate_check_bounds(args: argparse.Namespace) -> None:
         raise ValueError(msg)
     if args.min_tests is None:
         args.min_tests = [1] * len(reports)
-    if len({Path(path).resolve() for path in reports}) != len(reports):
+    if len({_report_identity(path) for path in reports}) != len(reports):
         msg = "Repeated --junit reports must use distinct files"
         raise ValueError(msg)
     if len(args.mutmut_results or []) > 1 or len(args.mutmut_min_score or []) > 1:
@@ -35,6 +44,8 @@ def _validate_check_bounds(args: argparse.Namespace) -> None:
         raise ValueError(msg)
     args.mutmut_min_score = (args.mutmut_min_score or [0.80])[0]
     args.mutmut_results = (args.mutmut_results or [None])[0]
+    if args.mutmut_results is not None:
+        _report_identity(args.mutmut_results)
     if any(n < 1 for n in args.min_tests):
         msg = f"--min-tests must be >= 1, got {args.min_tests}"
         raise ValueError(msg)
