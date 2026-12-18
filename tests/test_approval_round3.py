@@ -464,7 +464,10 @@ def test_a25_failed_w_nonempty_n_matches_no_record_while_malformed_and_mismatch_
     (repo / "slop-guard.toml").write_text("[python]\nmax_file_loc = 300\n", encoding="utf-8")
     assert main(["check", str(repo), "--base", "main", "--protect-configs", "--json"]) == 1
     mismatch = {v["path"]: v for v in json.loads(capsys.readouterr().out)["violations"]}
-    assert "covers different changes" in mismatch["slop-guard.approval"]["message"]
+    assert (
+        "records approval of a different set of changes"
+        in mismatch["slop-guard.approval"]["message"]
+    )
 
     (repo / "slop-guard.approval").write_text("[python]\nbad = true\n", encoding="utf-8")
     assert main(["check", str(repo), "--base", "main", "--protect-configs", "--json"]) == 1

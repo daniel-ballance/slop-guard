@@ -224,9 +224,10 @@ def _record_finding(reason: str, *, malformed: bool) -> Finding:
         )
     else:
         message = (
-            f"Approval record `{APPROVAL_FILENAME}` covers different changes. "
-            "An owner must review the protected diff, re-run `slop-guard approve --base <ref>` "
-            f"at a terminal, and commit `{APPROVAL_FILENAME}`."
+            f"`{APPROVAL_FILENAME}` records approval of a different set of changes. "
+            "It may be left over from an earlier change or predate a later edit. "
+            "An owner must review the listed paths, run `slop-guard approve --base <ref>` "
+            f"at a terminal to replace it, and commit `{APPROVAL_FILENAME}`."
         )
     return Finding(
         rule="protected-config-modified",

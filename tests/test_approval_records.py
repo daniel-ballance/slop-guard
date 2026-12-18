@@ -265,7 +265,7 @@ def test_valid_record_survives_unprotected_edits_and_fails_on_protected_drift_or
     by_path = {item["path"]: item for item in findings}
     assert set(by_path) == {"slop-guard.toml", "uv.lock", "slop-guard.approval"}
     record_msg = by_path["slop-guard.approval"]["message"]
-    assert "covers different changes" in record_msg
+    assert "records approval of a different set of changes" in record_msg
     assert "slop-guard approve" in record_msg
     assert expected_digest not in record_msg
 
