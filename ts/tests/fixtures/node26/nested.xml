@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="outer" time="0.000722" disabled="0" errors="0" tests="1" failures="0" skipped="0" timestamp="2026-12-18T01:46:12.249Z" hostname="localhost">
+		<testsuite name="inner" time="0.000570" disabled="0" errors="0" tests="1" failures="0" skipped="0" timestamp="2026-12-18T01:46:12.249Z" hostname="localhost">
+			<testcase name="leaf" time="0.000231" classname="outer.inner" file="/repo/nested.test.mjs"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 1 -->
+	<!-- suites 2 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 29.445446 -->
+</testsuites>

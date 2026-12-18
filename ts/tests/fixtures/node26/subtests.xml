@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="parent" time="0.000589" disabled="0" errors="0" tests="1" failures="0" skipped="0" timestamp="2026-12-18T01:46:12.298Z" hostname="localhost">
+		<testcase name="leaf" time="0.000236" classname="parent" file="/repo/subtests.test.mjs"/>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 29.82537 -->
+</testsuites>

@@ -2,6 +2,7 @@ import {
   getNodeArrayProp,
   getNodeProp,
   staticStringValue,
+  staticMemberName,
   unwrapExpr,
   type AstNode,
 } from "../syntax.ts";
@@ -81,6 +82,8 @@ function contextParam(fn: AstNode) {
 
 export class RunnerBindings {
   readonly contexts = new Set<AstNode>();
+  readonly nodeRunners = new Set<AstNode>();
+  readonly nodeContexts = new Set<AstNode>();
   readonly identities = new Map<AstNode, string[]>();
   readonly bindings: Bindings;
   constructor(b: Bindings) {
@@ -134,12 +137,16 @@ export class RunnerBindings {
     let current: AstNode | null | string = callee;
     while (current && typeof current !== "string" && !seen.has(current)) {
       seen.add(current);
-      current = this.step(unwrapExpr(current), parts);
+      const expr = unwrapExpr(current);
+      const id = this.bindings.binding(expr);
+      if (id && (this.nodeContexts.has(id) || this.bindings.imported(expr, ["test"])))
+        this.nodeRunners.add(callee);
+      current = this.step(expr, parts);
     }
     return typeof current === "string" ? modifier([current, ...parts]) : null;
   }
 
-  register(node: AstNode, parsedText: string) {
+  register(node: AstNode, parsedText: string, callee: AstNode) {
     const args = getNodeArrayProp(node, "arguments");
     const last = args.at(-1);
     if (!last) return;
@@ -147,6 +154,7 @@ export class RunnerBindings {
     if (!CALLBACKS.has(fn.type)) return;
     const param = contextParam(fn);
     if (param) this.contexts.add(param);
+    if (param && this.nodeRunners.has(callee)) this.nodeContexts.add(param);
     const first = args[0];
     if (!first) return;
     const names = this.identities.get(fn) ?? [];
@@ -216,21 +224,61 @@ function stringName(v: AstNode, b: Bindings) {
   );
 }
 
-function optionCandidates(args: readonly AstNode[], b: Bindings) {
-  return args
-    .slice(0, 2)
-    .map((arg) => b.value(arg))
-    .filter(
-      (v, i) =>
-        v.type === "ObjectExpression" ||
-        (!CALLBACKS.has(v.type) &&
-          ((i === 1 && args.length > 2) || (i === 0 && args.length === 2 && !stringName(v, b)))),
-    );
+function loopName(id: AstNode, b: Bindings) {
+  const parent = b.parent.get(id);
+  const tuple = parent?.type === "ArrayPattern";
+  const decl = tuple ? b.parent.get(parent) : parent;
+  const statement = decl && b.parent.get(decl);
+  const loop = statement && b.parent.get(statement);
+  if (!loop || loop["left"] !== statement) return false;
+  if (loop.type === "ForInStatement") return !tuple;
+  const right = getNodeProp(loop, "right");
+  if (loop.type !== "ForOfStatement" || !right) return false;
+  return stringElements(b.value(right), tuple ? parent : null, id, b);
+}
+function stringElements(source: AstNode, parent: AstNode | null, id: AstNode, b: Bindings) {
+  const tuple = parent !== null;
+  if (source.type === "ArrayExpression")
+    return !tuple && getNodeArrayProp(source, "elements").every((e) => stringName(b.value(e), b));
+  const fn = getNodeProp(source, "callee");
+  const obj = fn && getNodeProp(fn, "object");
+  if (!fn || !obj || nameOf(obj) !== "Object" || b.binding(obj)) return false;
+  return tuple
+    ? staticMemberName(fn) === "entries" &&
+        Array.isArray(parent["elements"]) &&
+        parent["elements"][0] === id
+    : staticMemberName(fn) === "keys";
 }
 
-export function options(args: readonly AstNode[], b: Bindings): [string, AstNode][] {
+function named(arg: AstNode, b: Bindings) {
+  const id = b.binding(unwrapExpr(arg));
+  const type = id && getNodeProp(id, "typeAnnotation");
+  if (type && getNodeProp(type, "typeAnnotation")?.type === "TSStringKeyword") return true;
+  return (id && loopName(id, b)) || stringName(b.value(arg), b);
+}
+
+function optionCandidates(args: readonly AstNode[], b: Bindings, nodeRunner: boolean) {
+  const result: AstNode[] = [];
+  for (const [i, arg] of args.slice(0, 2).entries()) {
+    const value = b.value(arg);
+    if (value.type === "ObjectExpression") result.push(value);
+    else if (
+      nodeRunner &&
+      !CALLBACKS.has(value.type) &&
+      (i === 1 ? args.length > 2 : args.length === 2 && !named(arg, b))
+    )
+      result.push(value);
+  }
+  return result;
+}
+
+export function options(
+  args: readonly AstNode[],
+  b: Bindings,
+  nodeRunner: boolean,
+): [string, AstNode][] {
   const hits: [string, AstNode][] = [];
-  const todo = optionCandidates(args, b);
+  const todo = optionCandidates(args, b, nodeRunner);
   const seen = new Set<AstNode>();
   while (todo.length) {
     const obj = todo.pop();

@@ -10,6 +10,7 @@ export interface ReportContext {
   readonly findings: Finding[];
   readonly inventory: TestInventory | undefined;
   readonly node: boolean;
+  totalSuites: number;
   readonly identities: Set<string>;
 }
 
@@ -99,11 +100,7 @@ export function checkOutcome(node: Record<string, unknown>, suite: boolean, ctx:
   }
 }
 
-export function nodeSummary(
-  comments: readonly unknown[],
-  xmlPath: string,
-  findings: Finding[],
-): number | undefined {
+export function nodeSummary(comments: readonly unknown[], xmlPath: string, findings: Finding[]) {
   const counts = new Map<string, number>();
   for (const comment of comments) {
     if (typeof comment !== "string") continue;
@@ -126,5 +123,16 @@ export function nodeSummary(
   const tests = counts.get("tests");
   const pass = counts.get("pass");
   if (tests !== pass) findings.push(junitError(xmlPath, "Node pass count must equal tests."));
-  return tests ?? pass;
+  const suites = counts.get("suites");
+  if (!["tests", "suites"].some((k) => counts.has(k))) return undefined;
+  return (cases: number, actualSuites: number) => {
+    if (
+      tests === undefined ||
+      tests < cases ||
+      (suites === undefined
+        ? tests !== cases
+        : suites > actualSuites || tests + suites !== cases + actualSuites)
+    )
+      findings.push(junitError(xmlPath, "Node summary disagrees with counted cases and suites."));
+  };
 }

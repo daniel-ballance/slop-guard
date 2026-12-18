@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="parent with subtests" time="0.000810" disabled="0" errors="0" tests="2" failures="0" skipped="0" timestamp="2026-12-18T01:46:12.348Z" hostname="localhost">
+		<testcase name="sub 1" time="0.000243" classname="parent with subtests" file="/repo/deep.test.mjs"/>
+		<testsuite name="sub 2" time="0.000140" disabled="0" errors="0" tests="1" failures="0" skipped="0" timestamp="2026-12-18T01:46:12.348Z" hostname="localhost">
+			<testcase name="deep sub" time="0.000044" classname="parent with subtests.sub 2" file="/repo/deep.test.mjs"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 4 -->
+	<!-- suites 0 -->
+	<!-- pass 4 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 30.104635 -->
+</testsuites>

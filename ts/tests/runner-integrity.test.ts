@@ -155,3 +155,34 @@ it("keeps a production directory sharing a test root basename in scope", () => {
     ),
   ).toEqual(["no-source-scraping-tests"]);
 });
+
+it.each(["vitest", "@jest/globals", "bun:test"])(
+  "allows two-argument names imported from %s",
+  (source) => {
+    const parsed = parseSource(
+      "tests/a.ts",
+      `import {it as check,describe as group} from "${source}"; group(label,()=>check(name,fn))`,
+    );
+    expect(checkTestIntegrity(parsed, config)).toEqual([]);
+  },
+);
+it("distinguishes string names from opaque options in Node bindings", () => {
+  const parsed = parseSource(
+    "tests/a.ts",
+    [
+      'import { it as check } from "node:test";',
+      "const alias=check; function wrapper(name:string){alias(name,fn)}",
+      "const name:string=produce(); check(name,fn);",
+      "for(const key in obj) check(key,fn);",
+      "for(const key of Object.keys(obj)) check(key,fn);",
+      "for(const [key] of Object.entries(obj)) check(key,fn);",
+      'const labels=["a","b"]; for(const key of labels) check(key,fn);',
+      "for(const [,value] of Object.entries(obj)) check(value,fn);",
+      'for(const key of ["a",{skip:true}]) check(key,fn);',
+      "alias(opaque,fn);",
+      'check("sub", t=>t.test(opaque,fn));',
+    ].join("\n"),
+  );
+  expect(parsed.errors).toEqual([]);
+  expect(checkTestIntegrity(parsed, config).map((f) => f.line)).toEqual([8, 9, 10, 11]);
+});

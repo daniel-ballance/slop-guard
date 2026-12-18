@@ -220,3 +220,35 @@ describe("node:test integrity checks, JUnit Node runner parity, and Stryker anti
     expect(traversalRes.findings.some((f) => f.message.includes("path traversal"))).toBe(true);
   });
 });
+
+it.each(["flat", "nested", "concurrent", "subtests", "deep", "mixed"])(
+  "accepts genuine Node 26 %s reports",
+  (name) => {
+    expect(
+      evaluateJunitXml(path.join(import.meta.dirname, "fixtures/node26", name + ".xml"), 1)
+        .findings,
+    ).toEqual([]);
+  },
+);
+it.each(["skip", "todo", "failure", "load", "empty"])(
+  "rejects genuine Node 26 %s reports",
+  (name) => {
+    expect(
+      evaluateJunitXml(path.join(import.meta.dirname, "fixtures/node26", name + ".xml"), 1).findings
+        .length,
+    ).toBeGreaterThan(0);
+  },
+);
+it("rejects contradictory Node test and suite totals", () => {
+  const dir = makeTempDir("sg-ts-suite-");
+  for (const [tests, suites] of [
+    [1, 1],
+    [2, 0],
+    [0, 1],
+  ]) {
+    writeFiles(dir, {
+      "counts.xml": `<testsuites><testcase name="one"/><!-- tests ${tests} --><!-- suites ${suites} --><!-- pass ${tests} --></testsuites>`,
+    });
+    expect(evaluateJunitXml(path.join(dir, "counts.xml"), 1).findings.length).toBeGreaterThan(0);
+  }
+});

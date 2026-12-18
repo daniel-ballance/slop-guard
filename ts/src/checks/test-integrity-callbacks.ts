@@ -66,6 +66,7 @@ function emptyTable(node: AstNode, b: Bindings) {
 function checkMethod(
   node: AstNode,
   method: string,
+  callee: AstNode,
   ctx: RunnerBindings,
   parsed: ParsedSource,
 ): Finding[] {
@@ -74,7 +75,7 @@ function checkMethod(
   const first = args[0] ?? null;
   const runner = normalized(getNodeProp(node, "callee") ?? getNodeProp(node, "tag"), b);
   if (method === "runner" || method === "run") {
-    return options(args, b).map(([key, expr]) =>
+    return options(args, b, ctx.nodeRunners.has(callee)).map(([key, expr]) =>
       skip(parsed, node, key, [
         runner,
         ctx.identity(node),
@@ -123,12 +124,12 @@ export function runnerChecks(parsed: ParsedSource, b: Bindings): Finding[] {
     for (const { node, callee } of calls) {
       if (registered.has(node) || ctx.method(callee) !== "runner") continue;
       registered.add(node);
-      ctx.register(node, parsed.text);
+      ctx.register(node, parsed.text, callee);
     }
   } while (ctx.contexts.size > size);
   for (const { node, callee } of calls) {
     const method = ctx.method(callee);
-    if (method) findings.push(...checkMethod(node, method, ctx, parsed));
+    if (method) findings.push(...checkMethod(node, method, callee, ctx, parsed));
   }
   return findings;
 }

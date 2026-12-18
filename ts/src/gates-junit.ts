@@ -209,6 +209,7 @@ function evaluateSuiteNode(
     for (const child of collectMatchingChildren(node, tag)) {
       direct++;
       if (!isRecord(child)) continue;
+      if (tag === "testsuite") ctx.totalSuites++;
       const sub = evaluateSuiteNode(child, tag, ancestry, ctx);
       totals.totalCases += sub.totalCases;
       totals.skippedCases += sub.skippedCases;
@@ -323,15 +324,16 @@ function evaluateRoot(
     };
   }
   const node = nodeSummary(toArray(root["#comment"]), xmlPath, findings);
-  const totals = evaluateSuiteNode(root, localTagName(tag), [], {
+  const ctx: ReportContext = {
+    totalSuites: 0,
     xmlPath,
     findings,
     inventory,
     node: node !== undefined,
     identities: new Set(),
-  });
-  if (node !== undefined && node !== totals.totalCases)
-    findings.push(junitError(xmlPath, "Node tests summary disagrees with counted testcases."));
+  };
+  const totals = evaluateSuiteNode(root, localTagName(tag), [], ctx);
+  node?.(totals.totalCases, ctx.totalSuites);
   const summary: JunitSummary = {
     ...totals,
     executedCases: Math.max(0, totals.totalCases - totals.skippedCases),
