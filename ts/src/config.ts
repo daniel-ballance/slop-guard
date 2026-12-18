@@ -268,6 +268,7 @@ export function parseConfigText(
     readonly policySha?: string | null;
     readonly policyTreePaths?: readonly string[] | null;
     readonly submodules?: ReadonlySet<string>;
+    readonly workspaceLogLevel?: "error" | "warn";
   } = {},
 ): SlopGuardConfig {
   const table = extractTsSection(configText);
@@ -281,7 +282,7 @@ export function parseConfigText(
           options.workspaceYamlText ?? null,
           options.packageJsonText ?? null,
           treePaths,
-          options.submodules,
+          options,
         )
       : [];
   return {
@@ -317,9 +318,14 @@ export function loadConfig(root: string, baseRef?: string | null): SlopGuardConf
   return loadWorkingConfig(root);
 }
 
-export function loadWorkingConfig(root: string, submodules: ReadonlySet<string> = new Set()) {
+export function loadWorkingConfig(
+  root: string,
+  submodules: ReadonlySet<string> = new Set(),
+  workspaceLogLevel: "error" | "warn" = "warn",
+) {
   return parseConfigText(readOptionalFile(path.join(root, "slop-guard.toml")), {
     submodules,
+    workspaceLogLevel,
     waiversText: readOptionalFile(path.join(root, "waivers.toml")),
     repoRoot: root,
     workspaceYamlText: readOptionalFile(path.join(root, "pnpm-workspace.yaml")),

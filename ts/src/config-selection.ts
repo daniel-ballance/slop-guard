@@ -131,8 +131,12 @@ function rootRows(base: SlopGuardConfig, config: SlopGuardConfig) {
   return rows;
 }
 
-function fullDiff(root: string, { base, commit, visibility, objects }: Base) {
-  const config = approvedConfig(root, base, objects.submodules);
+function fullDiff(
+  root: string,
+  { base, commit, visibility, objects }: Base,
+  mode: "check" | "approve",
+) {
+  const config = approvedConfig(root, base, objects.submodules, mode);
   const { rows } = checkProtectedConfigChanges(root, commit, base, {
     protectConfigs: true,
     visibility,
@@ -147,7 +151,7 @@ function fullDiff(root: string, { base, commit, visibility, objects }: Base) {
 
 export function changesToApprove(root: string, ref: string) {
   checkLocalRoot(root);
-  return fullDiff(root, loadBase(root, ref)).changes;
+  return fullDiff(root, loadBase(root, ref), "approve").changes;
 }
 
 function recordFinding(message: string) {
@@ -160,14 +164,32 @@ function recordFinding(message: string) {
   });
 }
 
-function approvedConfig(root: string, base: SlopGuardConfig, submodules: ReadonlySet<string>) {
-  const head = loadWorkingConfig(root, submodules);
+function approvedConfig(
+  root: string,
+  base: SlopGuardConfig,
+  submodules: ReadonlySet<string>,
+  mode: "check" | "approve",
+) {
+  const head = loadWorkingConfig(root, submodules, mode === "check" ? "error" : "warn");
   if (head.hasExplicitSourceRoots || base.hasExplicitSourceRoots) return head;
   const modules = [...submodules];
   const retained = base.sourceRoots.filter(
     (dir) => !isUnderAny(dir, modules) && dirExists(root, dir, null),
   );
   return { ...head, sourceRoots: [...new Set([...retained, ...head.sourceRoots])].toSorted() };
+}
+
+function verificationDiff(root: string, context: Base) {
+  const { LOG_STREAM, LOG_TOKENS, NODE_DEBUG } = process.env;
+  if (!LOG_STREAM && !LOG_TOKENS && !/\bsemver\b/i.test(NODE_DEBUG ?? ""))
+    return fullDiff(root, context, "check");
+  const { log, dir, error } = console;
+  try {
+    console.log = console.dir = console.error = () => {};
+    return fullDiff(root, context, "check");
+  } finally {
+    Object.assign(console, { log, dir, error });
+  }
 }
 
 function checkApproval(root: string, context: Base, changes: readonly Finding[]) {
@@ -187,7 +209,7 @@ function checkApproval(root: string, context: Base, changes: readonly Finding[])
   const mismatch =
     "The record covers different changes. An owner must re-run slop-guard-ts approve --base <ref> at a terminal and commit slop-guard.approval.";
   try {
-    const { config, changes: rows } = fullDiff(root, context);
+    const { config, changes: rows } = verificationDiff(root, context);
     const expected = approvalFor(rows);
     const required = changes.map((change) => change.path);
     if (!matchesApproval(record, expected, required)) return denied(mismatch);

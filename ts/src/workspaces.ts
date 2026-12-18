@@ -71,9 +71,10 @@ function expandPatternInTree(files: readonly string[], parts: readonly string[])
 function extractWorkspacePatterns(
   workspaceYamlText: string | null,
   packageJsonText: string | null,
+  logLevel: "error" | "warn",
 ): readonly string[] {
   if (workspaceYamlText !== null) {
-    const parsed = parseYaml(workspaceYamlText);
+    const parsed = parseYaml(workspaceYamlText, { logLevel });
     const pkgs = isRecord(parsed) ? parsed["packages"] : null;
     if (Array.isArray(pkgs)) {
       return pkgs.filter((item): item is string => typeof item === "string");
@@ -98,16 +99,23 @@ export function detectWorkspaceMembers(
   workspaceYamlText: string | null,
   packageJsonText: string | null,
   treePaths: readonly string[] | null = null,
-  submodules?: ReadonlySet<string>,
+  options: {
+    readonly submodules?: ReadonlySet<string>;
+    readonly workspaceLogLevel?: "error" | "warn";
+  } = {},
 ): readonly string[] {
-  const patterns = extractWorkspacePatterns(workspaceYamlText, packageJsonText);
+  const patterns = extractWorkspacePatterns(
+    workspaceYamlText,
+    packageJsonText,
+    options.workspaceLogLevel ?? "warn",
+  );
   const resolved = new Set<string>();
   for (const pat of patterns) {
     const clean = workspaceSegments(pat);
     const matched =
       treePaths !== null
         ? expandPatternInTree(treePaths, clean)
-        : expandPatternOnDisk(root, clean, submodules);
+        : expandPatternOnDisk(root, clean, options.submodules);
     for (const member of matched) {
       resolved.add(member);
     }
