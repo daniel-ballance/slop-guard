@@ -8,7 +8,7 @@ Deterministic structural guardrails, anti-gaming checks, and a zero-baseline git
 
 - **Plain vs. base-anchored checks (`--base <ref>`):** Without `--base`, `check` scans the working tree under its local policy. With `--base <ref>`, policy (`slop-guard.toml`, `pyproject.toml`, `waivers.toml`), waivers, manifests, and inferred source/test root discovery are read from that commit; structural debt is compared against the merge base under that single policy so legacy debt may stay flat or shrink while new violations and metric regressions fail immediately.
 - **Protected policy and configs (`--protect-configs`):** With `--base`, any addition, edit, or deletion of policy or waiver files always blocks. Adding `--protect-configs` extends protection to lockfiles, tool configurations, `conftest.py`, ignore files, and declared protected paths (including `scripts/check.sh`, `scripts/check.py`, and `.github` by default).
-- **Owner approval (`--allow-config-changes`) and first adoption:** `--allow-config-changes` is an owner's approval of the diff being checked (which automation must bind to the exact head commit). When protected paths differ, it computes the full protected diff as if `--protect-configs` were set, prints every differing protected path to stderr and `config_changes_allowed` (plus any newly inferred roots in `inferred_roots_added` for Python), and applies head policy to both scans so existing debt is grandfathered under the new policy. First adoption uses this same flow: an unapproved `--base` run blocks with a first-adoption guidance message until an owner reviews the new policy and re-runs with `--allow-config-changes`.
+- **Owner approval (`slop-guard approve`) and first adoption:** An owner approves protected changes by running `slop-guard approve --base <ref>` at a terminal. It lists every protected path that differs from the base, asks for a typed confirmation, and writes `slop-guard.approval`, a small file committed with the change and tied to the exact contents of those paths. `check` reads it: with a matching record the change passes, the approved paths are printed to stderr and `config_changes_allowed`, and head policy applies to both scans so existing debt is grandfathered under the new policy. Any further edit to a protected file invalidates the record; edits elsewhere do not. First adoption uses the same flow. The record makes approval visible and bound to what was reviewed; it does not stop someone who deliberately forges the file, so agent instructions must say agents never run `approve` or edit the record.
 - **Fail-closed trust invariants:** Parse errors, shadow tool configs, escaping or in-repo symlinks, embedded git directories, tracked gitignored files, expired waivers, expired shims, and test-collection tampering (`allowed_pytest_hooks` is how Python repositories with existing pytest hooks adopt) are **never** grandfathered or waived.
 - **Verification gates:** Static detection of test tampering is best-effort defence in depth; the backstops are entity-disabled JUnit XML gates (repeat `--junit` with matching `--min-tests` floors for zero skips and count reconciliation) and total-denominator mutation gates (`--mutmut-results` for Python, `--stryker-report` for TypeScript).
 - **Polyglot support:** A single root `slop-guard.toml` can configure both `[python]` and `[ts]` in mixed monorepos.
@@ -37,8 +37,12 @@ uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c796
 # Blocks on first adoption with guidance and the list of changed protected paths
 uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard check . --base origin/main --protect-configs
 
-# After an owner reviews the new policy and protected diff, approve the diff
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard check . --base origin/main --protect-configs --allow-config-changes
+# An owner reviews the listed paths, records approval at a terminal, and commits the record
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard approve . --base origin/main
+git add slop-guard.approval
+
+# The same check now passes and lists the approved paths
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard check . --base origin/main --protect-configs
 
 # List rules or explain one rule in detail
 uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard explain
@@ -58,8 +62,12 @@ node dist/cli.js init /path/to/target --github
 # Blocks on first adoption with guidance and the list of changed protected paths
 node dist/cli.js check /path/to/target --base origin/main --protect-configs
 
-# After an owner reviews slop-guard.toml and the protected diff, approve the diff
-node dist/cli.js check /path/to/target --base origin/main --protect-configs --allow-config-changes
+# An owner reviews the listed paths, records approval at a terminal, and commits the record
+node dist/cli.js approve /path/to/target --base origin/main
+git -C /path/to/target add slop-guard.approval
+
+# The same check now passes and lists the approved paths
+node dist/cli.js check /path/to/target --base origin/main --protect-configs
 
 # List rules or explain one rule in detail
 node dist/cli.js explain
@@ -103,7 +111,7 @@ Pin both composite actions to an immutable 40-character commit SHA of `daniel-ba
     protect-configs: "true"
 ```
 
-The workflows written by `init --github` also run on pushes to `main`. There they pass `allow-config-changes: "true"`, because a commit that reached `main` through branch protection and `CODEOWNERS` review is owner-approved; the run log lists every protected path that changed. A pull request that edits policy or a protected file stays blocked until an owner merges it. Without branch protection on `main` this approval is automatic, so protect the branch first.
+The workflows written by `init --github` need no approval input. A pull request that edits policy or a protected file is blocked until an owner runs `slop-guard approve` and the resulting `slop-guard.approval` is committed to it; the check then passes on the pull request and again on the push to `main`, and the run log lists every approved path. A push to `main` that combines several separately approved changes matches no single record and is reported there.
 
 ### Running Locally Without GitHub Actions
 
@@ -112,7 +120,7 @@ Repositories that use a local verification script as their merge gate can enforc
 1. **Build both engines from one pinned commit outside the checkout:** A wrapper script (such as `scripts/slop-guard.sh`) fetches a single reviewed `slop-guard` commit SHA into a cache directory outside the target repository (for example `${XDG_CACHE_HOME:-$HOME/.cache}/slop-guard/<commit>`), after unsetting `git rev-parse --local-env-vars` so Git hooks do not redirect the fetch. Build `ts/` with `pnpm install --frozen-lockfile --ignore-scripts && pnpm run build` under sanitized npm config (`NPM_CONFIG_USERCONFIG=/dev/null` and `NPM_CONFIG_GLOBALCONFIG=/dev/null`), and create the Python environment in place with `uv sync --project <tool-dir> --locked --no-dev --python <version>` using a Python interpreter at least as new as the repository's syntax. Because both engines live outside the checkout, the diff under review cannot alter the scanner judging it.
 2. **Compare against the merge base:** Resolve the base commit with `git merge-base HEAD origin/main` (overridable via an environment variable such as `SLOP_GUARD_BASE`) and run both engines with `check <repo> --base "$base" --protect-configs`.
 3. **Feed fresh JUnit and mutation reports with floors:** Have the repository's check script write JUnit XML reports to a temporary directory outside the checkout and pass repeated `--junit <file> --min-tests <floor>` arguments to each engine, and run an opt-in mutation script that writes `mutmut results --all true` and Stryker JSON reports and checks them with `--mutmut-results` / `--mutmut-min-score` and `--stryker-report` / `--stryker-min-score`. Protect the gate scripts in `protected_paths` / `extra_protected_paths` so lowering floors or editing the harness blocks.
-4. **Gate policy edits on an owner-only approval variable:** Append `--allow-config-changes` only when an owner explicitly sets an environment variable (such as `SLOP_GUARD_ALLOW_CONFIG_CHANGES=1`) after reviewing the listed protected paths, and state in `AGENTS.md` that agents must ask for that approval and never set the variable themselves.
+4. **Leave approval to the owner:** Give the wrapper an `approve` subcommand that runs each engine's `approve <repo> --base "$base"`, and state in `AGENTS.md` that an agent shows the owner the blocked paths and asks them to run it, and never runs it or edits `slop-guard.approval` itself. The gate needs no approval flag or environment variable.
 
 ## Local Development Verification
 
