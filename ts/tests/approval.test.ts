@@ -438,7 +438,7 @@ it("drops deleted inferred source roots after approved workspace removal", () =>
   recordApproval(root);
   expect(log.mock.calls.flat().slice(0, 4)).toEqual([
     "deleted  packages/b/package.json",
-    "removed root  packages/b/src/",
+    "removed root  packages/b/src/ (source)",
     expect.stringMatching(/ HEAD -- packages\/b\/package.json$/),
     "Read any untracked files directly. Git diff omits them.",
   ]);

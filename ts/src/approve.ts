@@ -17,11 +17,17 @@ function quote(arg: string) {
   return /^[a-zA-Z0-9@._/+-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'";
 }
 
+function rootChange(file: string, base: string, head: string) {
+  if (base === "-") return `new root  ${file} (${head})`;
+  if (head === "-") return `removed root  ${file} (${base})`;
+  return `changed root  ${file} (${base} -> ${head})`;
+}
+
 function showReview(root: string, ref: string, rows: ReturnType<typeof changesToApprove>) {
   const paths: string[] = [];
   for (const { path: file, base, head } of rows) {
-    if (head === "root" || base === "root") {
-      console.log((head === "root" ? "new root  " : "removed root  ") + file);
+    if (file.endsWith("/")) {
+      console.log(rootChange(file, base, head));
       continue;
     }
     const change = base === "-" ? "added" : head === "-" ? "deleted" : "modified";

@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { approvalFor, readApproval } from "../src/approval-record.ts";
 import { approve } from "../src/approve.ts";
+import { changesToApprove } from "../src/config-selection.ts";
 import { evaluateCheck } from "../src/index.ts";
 import { capture, commit, recordApproval, repo } from "./policy-repo.ts";
 
@@ -59,9 +60,9 @@ it("invalidates unrelated approval when inferred test and manifest-less member r
   expect(prompt).toHaveBeenCalledWith('Type "approve" to record approval of these 4 path(s): ');
   expect(log.mock.calls.flat().slice(0, 5)).toEqual([
     "added  .editorconfig",
-    "new root  packages/sneaky/",
-    "new root  packages/sneaky/tests/",
-    "new root  tests/",
+    "new root  packages/sneaky/ (source)",
+    "new root  packages/sneaky/tests/ (test)",
+    "new root  tests/ (test)",
     expect.stringMatching(/ diff --no-relative --ignore-submodules=none HEAD -- \.editorconfig$/),
   ]);
   const paths = [".editorconfig", "packages/sneaky/", "packages/sneaky/tests/", "tests/"];
@@ -76,36 +77,36 @@ it("invalidates unrelated approval when inferred test and manifest-less member r
   });
 });
 
-it.each(["tests", "packages/new/src"])(
-  "approves only a new root %s until another appears",
-  (dir) => {
-    const root = workspace();
-    add(root, dir + "/one.ts");
-    expect(evaluateCheck(root, undefined, options).violations).toMatchObject([
-      { path: dir + "/one.ts", rule: "missing-src-tree" },
-    ]);
-    const out = vi.spyOn(console, "log").mockImplementation(() => {});
-    recordApproval(root);
-    expect(out).toHaveBeenCalledWith("new root  " + dir + "/");
-    expect(out.mock.calls.flat()).toEqual([
-      "new root  " + dir + "/",
-      expect.stringContaining("Commit slop-guard.approval"),
-    ]);
-    expect(readApproval(root, "ts")).toEqual(
-      approvalFor([{ path: dir + "/", base: "-", head: "root" }]),
-    );
-    add(root, dir + "/two.ts");
-    expect(evaluateCheck(root, undefined, options)).toMatchObject({
-      ok: true,
-      policySource: "head",
-      configChangesAllowed: [dir + "/"],
-    });
-    add(root, "test/another.ts");
-    const stale = evaluateCheck(root, undefined, options);
-    expect(stale).toMatchObject({ ok: false, policySource: "base", configChangesAllowed: [] });
-    expect(stale.violations.map((v) => v.rule)).toEqual(Array<string>(3).fill("missing-src-tree"));
-  },
-);
+it.each([
+  ["tests", "test"],
+  ["packages/new/src", "source"],
+] as const)("approves only a new root %s until another appears", (dir, kind) => {
+  const root = workspace();
+  add(root, dir + "/one.ts");
+  expect(evaluateCheck(root, undefined, options).violations).toMatchObject([
+    { path: dir + "/one.ts", rule: "missing-src-tree" },
+  ]);
+  const out = vi.spyOn(console, "log").mockImplementation(() => {});
+  recordApproval(root);
+  expect(out).toHaveBeenCalledWith(`new root  ${dir}/ (${kind})`);
+  expect(out.mock.calls.flat()).toEqual([
+    `new root  ${dir}/ (${kind})`,
+    expect.stringContaining("Commit slop-guard.approval"),
+  ]);
+  expect(readApproval(root, "ts")).toEqual(
+    approvalFor([{ path: dir + "/", base: "-", head: kind }]),
+  );
+  add(root, dir + "/two.ts");
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    configChangesAllowed: [dir + "/"],
+  });
+  add(root, "test/another.ts");
+  const stale = evaluateCheck(root, undefined, options);
+  expect(stale).toMatchObject({ ok: false, policySource: "base", configChangesAllowed: [] });
+  expect(stale.violations.map((v) => v.rule)).toEqual(Array<string>(3).fill("missing-src-tree"));
+});
 
 it.each([
   ["", ["slop-guard.toml", "src/", "tests/"]],
@@ -132,6 +133,10 @@ it("compares root kinds separately and lists a shared inferred path once", () =>
   commit(root);
   add(root, "slop-guard.toml", "[ts]");
   add(root, "test/new.ts");
+  expect(changesToApprove(root, "HEAD").slice(1)).toEqual([
+    { path: "test/", base: "-", head: "source+test" },
+    { path: "tests/", base: "source", head: "source+test" },
+  ]);
   recordApproval(root);
   expect(readApproval(root, "ts")?.paths).toEqual(["slop-guard.toml", "test/", "tests/"]);
   expect(evaluateCheck(root, undefined, options).policySource).toBe("head");
@@ -188,7 +193,10 @@ it("falls back to the base policy when an inferred source root disappears after 
   expect(run(args)).toEqual(stale);
 });
 
-it.each(["src", "tests"])("approves just the removal of an inferred %s root", (dir) => {
+it.each([
+  ["src", "source"],
+  ["tests", "test"],
+] as const)("approves just the removal of an inferred %s root", (dir, kind) => {
   const root = workspace();
   add(root, "tests/a.ts");
   commit(root);
@@ -197,10 +205,10 @@ it.each(["src", "tests"])("approves just the removal of an inferred %s root", (d
   recordApproval(root);
   const file = dir + "/";
   expect(log.mock.calls.flat()).toEqual([
-    "removed root  " + file,
+    `removed root  ${file} (${kind})`,
     expect.stringContaining("Commit slop-guard.approval"),
   ]);
-  expect(readApproval(root, "ts")).toEqual(approvalFor([{ path: file, base: "root", head: "-" }]));
+  expect(readApproval(root, "ts")).toEqual(approvalFor([{ path: file, base: kind, head: "-" }]));
   const run = capture();
   expect(run(["check", root, "--base", "HEAD", "--protect-configs", "--json"])).toMatchObject({
     code: 0,
@@ -210,7 +218,7 @@ it.each(["src", "tests"])("approves just the removal of an inferred %s root", (d
   });
 });
 
-it("lists a path moving between root kinds once as a new root", () => {
+it("lists a path moving between root kinds once as a changed root", () => {
   const root = repo('[ts]\nsource_roots=["src","tests"]\ntest_roots=[]');
   add(root, "tests/unit.ts");
   commit(root);
@@ -219,7 +227,7 @@ it("lists a path moving between root kinds once as a new root", () => {
   recordApproval(root);
   expect(log.mock.calls.flat().slice(0, 3)).toEqual([
     "modified  slop-guard.toml",
-    "new root  tests/",
+    "changed root  tests/ (source -> test)",
     expect.stringMatching(/ HEAD -- slop-guard.toml$/),
   ]);
   expect(readApproval(root, "ts")?.paths).toEqual(["slop-guard.toml", "tests/"]);
@@ -268,4 +276,93 @@ it("drops a base-inferred source directory replaced by a regular file after appr
     policySource: "head",
     config: { sourceRoots: ["packages/a/src"] },
   });
+});
+
+it("invalidates unrelated approval when a test workspace gains the source kind", () => {
+  const root = repo("[ts]");
+  add(root, "package.json", '{"workspaces":["tests"]}');
+  add(root, "tests/src/a.ts");
+  add(root, "tests/unit.ts");
+  commit(root);
+  add(root, ".editorconfig", "root = true");
+  recordApproval(root);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    configChangesAllowed: [".editorconfig"],
+    config: { sourceRoots: ["src", "tests/src"], testRoots: ["tests"] },
+  });
+  fs.rmSync(path.join(root, "tests/src"), { recursive: true });
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: false,
+    policySource: "base",
+    configChangesAllowed: [],
+    violations: [{ path: ".editorconfig" }, { path: "slop-guard.approval" }, { path: "tests/src" }],
+  });
+  expect(changesToApprove(root, "HEAD").slice(1)).toEqual([
+    { path: "tests/", base: "test", head: "source+test" },
+    { path: "tests/src/", base: "source", head: "-" },
+  ]);
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  recordApproval(root);
+  expect(log.mock.calls.flat().slice(1, 3)).toEqual([
+    "changed root  tests/ (test -> source+test)",
+    "removed root  tests/src/ (source)",
+  ]);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    configChangesAllowed: [".editorconfig", "tests/", "tests/src/"],
+    config: { sourceRoots: ["src", "tests"], testRoots: ["tests"] },
+  });
+});
+
+it("rejects a new test root's approval when a new base makes it a source root too", () => {
+  const root = repo("[ts]");
+  add(root, "tests/unit.ts");
+  recordApproval(root);
+  const before = readApproval(root, "ts");
+  expect(changesToApprove(root, "HEAD")).toEqual([{ path: "tests/", base: "-", head: "test" }]);
+  expect(before).toEqual({
+    paths: ["tests/"],
+    digest: "sha256:3e67b802bd8bad1b57aa049e4b5eb7bba95b2c7f9788e87aef1aee750de1ddf5",
+  });
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    config: { sourceRoots: ["src"], testRoots: ["tests"] },
+  });
+  fs.rmSync(path.join(root, "tests"), { recursive: true });
+  add(root, "package.json", '{"workspaces":["tests"]}');
+  commit(root);
+  add(root, "tests/unit.ts");
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: false,
+    policySource: "base",
+    configChangesAllowed: [],
+    violations: [{ path: "tests/unit.ts", rule: "missing-src-tree" }],
+  });
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  recordApproval(root);
+  expect(log).toHaveBeenCalledWith("new root  tests/ (source+test)");
+  const after = readApproval(root, "ts");
+  expect(after?.paths).toEqual(before?.paths);
+  expect(after?.digest).not.toBe(before?.digest);
+  expect(after).toEqual(approvalFor([{ path: "tests/", base: "-", head: "source+test" }]));
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    config: { sourceRoots: ["src", "tests"], testRoots: ["tests"] },
+  });
+});
+
+it.each([
+  ["[ts]", "source+test", "test"],
+  ['[ts]\ntest_roots=["tests"]', "source", "-"],
+] as const)("compares only kinds left to inference by %s", (policy, base, head) => {
+  const root = repo('[ts]\nsource_roots=["src","tests"]\ntest_roots=["tests"]');
+  add(root, "tests/unit.ts");
+  commit(root);
+  add(root, "slop-guard.toml", policy);
+  expect(changesToApprove(root, "HEAD").slice(1)).toEqual([{ path: "tests/", base, head }]);
 });

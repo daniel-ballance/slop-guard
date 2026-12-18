@@ -106,23 +106,29 @@ function loadBase(root: string, ref: string) {
 
 type Base = ReturnType<typeof loadBase>;
 
-function rootRows(base: SlopGuardConfig, config: SlopGuardConfig) {
-  const firstAdoption = !base.hasTsPolicy && config.hasTsPolicy;
-  const added = new Set<string>();
-  const removed = new Set<string>();
-  function compare(current: readonly string[], previous: readonly string[]) {
-    const before = new Set(firstAdoption ? [] : previous);
-    const after = new Set(current);
-    for (const dir of after) if (!before.has(dir)) added.add(dir);
-    for (const dir of before) if (!after.has(dir)) removed.add(dir);
+function rootKinds(side: SlopGuardConfig, head: SlopGuardConfig) {
+  const kinds = new Map<string, "source" | "test" | "source+test">();
+  if (!side.hasTsPolicy && head.hasTsPolicy) return kinds;
+  if (!head.hasExplicitSourceRoots) {
+    for (const dir of side.sourceRoots) kinds.set(dir, "source");
   }
-  if (!config.hasExplicitSourceRoots) compare(config.sourceRoots, base.sourceRoots);
-  if (!config.hasExplicitTestRoots) compare(config.testRoots, base.testRoots);
-  for (const dir of added) removed.delete(dir);
-  return [
-    ...[...added].map((dir) => ({ path: dir + "/", base: "-", head: "root" })),
-    ...[...removed].map((dir) => ({ path: dir + "/", base: "root", head: "-" })),
-  ];
+  if (!head.hasExplicitTestRoots) {
+    for (const dir of new Set(side.testRoots))
+      kinds.set(dir, kinds.has(dir) ? "source+test" : "test");
+  }
+  return kinds;
+}
+
+function rootRows(base: SlopGuardConfig, config: SlopGuardConfig) {
+  const before = rootKinds(base, config);
+  const after = rootKinds(config, config);
+  const rows = [];
+  for (const dir of new Set([...before.keys(), ...after.keys()])) {
+    const previous = before.get(dir) ?? "-";
+    const current = after.get(dir) ?? "-";
+    if (previous !== current) rows.push({ path: dir + "/", base: previous, head: current });
+  }
+  return rows;
 }
 
 function fullDiff(root: string, { base, commit, visibility, objects }: Base) {
