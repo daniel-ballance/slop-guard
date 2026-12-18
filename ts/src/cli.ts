@@ -205,6 +205,12 @@ const SUBCOMMANDS: Readonly<Record<string, (argv: readonly string[]) => number>>
  * Main CLI entrypoint returning process exit code (0 pass, 1 violations, 2 CLI/config/git error).
  */
 export function main(argv: readonly string[] = process.argv.slice(2)): number {
+  if (argv.some((arg) => arg === "--policy-ref" || arg.startsWith("--policy-ref="))) {
+    console.error(
+      "slop-guard-ts error: --policy-ref was removed. The policy is now read from --base.",
+    );
+    return 2;
+  }
   const first = argv[0];
   if (first === "--version" || first === "-V") {
     console.log(`slop-guard-ts ${VERSION}`);
@@ -224,9 +230,6 @@ function dispatch(first: string, argv: readonly string[]): number {
     return 2;
   }
   try {
-    if (argv.some((arg) => arg === "--policy-ref" || arg.startsWith("--policy-ref="))) {
-      throw new Error("--policy-ref was removed. The policy is now read from --base.");
-    }
     if (argv.includes("-h") || argv.includes("--help")) {
       console.log(`Usage: slop-guard-ts ${first} ${USAGE[first]} [--json]`);
       return 0;

@@ -123,6 +123,7 @@ it("rejects invalid dispatch, extra positionals and empty bases and gives comman
     }
   }
   expect(run(["check", "--base="]).code).toBe(2);
+  expect(run(["--policy-ref", "HEAD"]).stderr).toContain("policy is now read from --base");
   expect(run(["check", "--policy-ref=HEAD"])).toMatchObject({
     code: 2,
     stderr: expect.stringContaining("policy is now read from --base"),
@@ -177,4 +178,30 @@ it("does not lose a protected change when the Git index suppresses the diff", ()
   expect(capture()(["check", root, "--base", "HEAD"]).stdout).toContain(
     "protected-config-modified",
   );
+});
+
+it("discloses changed files covered by the approved policy as well as the base", () => {
+  const root = repo('[ts]\nextra_protected_paths=["old/"]');
+  fs.mkdirSync(path.join(root, "old"));
+  fs.writeFileSync(path.join(root, "old/gate.sh"), "exit 0");
+  fs.writeFileSync(path.join(root, "new.sh"), "exit 0");
+  fs.writeFileSync(path.join(root, "slop-guard.toml"), '[ts]\nextra_protected_paths=["new.sh"]');
+  const result = capture()(["check", root, "--base", "HEAD", "--allow-config-changes", "--json"]);
+  expect(result.json).toMatchObject({
+    ok: true,
+    config_changes_allowed: ["new.sh", "old/gate.sh", "slop-guard.toml"],
+  });
+  expect(result.stderr).toContain("new.sh");
+});
+
+it.each([
+  ["conflicting-lockfiles", "npm-shrinkwrap.json"],
+  ["no-dynamic-eval-outside-shims", "createRequire"],
+  ["no-ambient-escape-outside-shims", "module-local"],
+  ["no-unapproved-test-skip", "JUnit XML"],
+] as const)("explains the boundaries of %s", (rule, text) => {
+  expect(capture()(["explain", rule])).toMatchObject({
+    code: 0,
+    stdout: expect.stringContaining(text),
+  });
 });

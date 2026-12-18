@@ -53,18 +53,30 @@ function selectBase(root: string, ref: string, options: CheckOptions) {
     Boolean(options.protectConfigs || options.allowConfigChanges),
   );
   const approved = options.allowConfigChanges === true && changes.length > 0;
+  const config = approved ? loadConfig(root) : base;
+  const allowed = new Set(approved ? changes.map((change) => change.path) : []);
+  if (approved && config.protectedPaths.some((file) => !base.protectedPaths.includes(file))) {
+    for (const change of checkProtectedConfigChanges(root, commit, config, true))
+      allowed.add(change.path);
+  }
   const policy: PolicySelection = {
-    config: approved ? loadConfig(root) : base,
+    config,
     baseSha,
     policySha: approved ? null : commit,
     policySource: approved ? "head" : "base",
-    configChangesAllowed: approved ? changes.map((change) => change.path) : [],
+    configChangesAllowed: [...allowed].toSorted(),
     basePolicyMissing: !base.hasTsPolicy,
   };
   const blocking = approved ? [] : [...changes];
+  blocking.push(...uncoveredChanges(root, baseSha, config));
+  return { policy, blocking };
+}
+
+function uncoveredChanges(root: string, baseSha: string, config: SlopGuardConfig) {
+  const blocking = [];
   const changed = new Set(gitDiffChangedPaths(root, baseSha).scoped);
   const tracked = new Set(listGitTreeFiles(root, baseSha));
-  for (const file of findUnscannedCodeFiles(root, policy.config)) {
+  for (const file of findUnscannedCodeFiles(root, config)) {
     if (!changed.has(file) && tracked.has(file)) continue;
     blocking.push(
       createFinding({
@@ -76,5 +88,5 @@ function selectBase(root: string, ref: string, options: CheckOptions) {
       }),
     );
   }
-  return { policy, blocking };
+  return blocking;
 }
