@@ -5,7 +5,7 @@ description: Progressively adopt slop-guard-ts in a greenfield or brownfield Typ
 
 # Adopting `slop-guard-ts`
 
-Follow this staged workflow so the first PR stays green with zero legacy code rewrites. Never add `slop-guard-ts` to the target repository's `package.json` or lockfile; build it from a separate pinned checkout of `daniel-ballance/slop-guard` at `7c7963d6b0a7476f79369c5b6d3826ffcd48ec43`:
+Follow this staged workflow so the first PR stays green with zero legacy code rewrites. Never add `slop-guard-ts` to the target repository's `package.json` or lockfile; build it from a separate pinned checkout of `daniel-ballance/slop-guard` at `8772c6d4ec6c654a7471944244cf9d927808fcd1`:
 
 ```bash
 (cd "$SLOP_GUARD_DIR/ts" && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)

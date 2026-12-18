@@ -14,7 +14,7 @@ Choose a `--python` interpreter at least as new as the syntax used by the reposi
 1. **Inspect before editing** (isolated execution from a pinned commit):
 
    ```bash
-   SPEC="git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43"
+   SPEC="git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1"
    uvx --python 3.12 --from "$SPEC" slop-guard doctor .
    uvx --python 3.12 --from "$SPEC" slop-guard init . --dry-run --github
    ```

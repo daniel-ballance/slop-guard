@@ -30,22 +30,22 @@ Deterministic structural guardrails, anti-gaming checks, and a zero-baseline git
 
 ```bash
 # Inspect layout and preview configuration
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard doctor .
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard init . --dry-run --github
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard init . --github
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard doctor .
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard init . --dry-run --github
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard init . --github
 
 # Blocks on first adoption with guidance and the list of changed protected paths
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard check . --base origin/main --protect-configs
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard check . --base origin/main --protect-configs
 
 # An owner reviews the listed paths and records approval at a terminal; commit the record with the change
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard approve . --base origin/main
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard approve . --base origin/main
 git add slop-guard.approval
 
 # The protected changes no longer block, and the check lists the approved paths
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard check . --base origin/main --protect-configs
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard check . --base origin/main --protect-configs
 
 # List rules or explain one rule in detail
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard explain
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard explain
 ```
 
 ### TypeScript / React / Svelte (`slop-guard-ts`)
