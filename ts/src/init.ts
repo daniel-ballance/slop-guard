@@ -127,7 +127,7 @@ jobs:
         with:
           node-version: "${nodeVersion}"
       - name: Run isolated slop-guard-ts against immutable base policy
-        uses: daniel-ballance/slop-guard/ts@abc26aaa577d0a17653c937bc291f396dab2623f
+        uses: daniel-ballance/slop-guard/ts@3a9b32b761138f60f3251fe4bc2f2210d2cb1edb
         with:
           path: .
           base-ref: \${{ github.event.pull_request.base.sha || github.event.before }}

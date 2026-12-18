@@ -52,6 +52,13 @@ describe("CLI parity, workspaces, init idempotency, explain, and doctor uncovere
 
     const realActions = applyInit(repo, { includeGithub: true });
     expect(realActions).toHaveLength(2);
+    const workflow = fs.readFileSync(
+      path.join(repo, ".github/workflows/slop-guard-ts.yml"),
+      "utf8",
+    );
+    expect(workflow).toMatch(/slop-guard\/ts@[0-9a-f]{40}\s/);
+    expect(workflow).toContain("base-ref:");
+    expect(workflow).not.toContain("policy-ref:");
     const toml = fs.readFileSync(path.join(repo, "slop-guard.toml"), "utf8");
     expect(toml).toContain("react = true");
     expect(toml).toContain("src/renderer");
