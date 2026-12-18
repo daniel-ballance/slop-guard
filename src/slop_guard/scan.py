@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from packaging.version import Version
@@ -254,6 +254,10 @@ def scan_repository(root: Path, config: SlopGuardConfig | None = None) -> list[F
     root_findings, src_files = _collect_source_files(root, resolved)
     findings.extend(root_findings)
 
+    packages = {path.parent for path in src_files if path.stem == "__init__"}
+    resolved = replace(
+        resolved, package_roots=tuple(r for r in resolved.source_roots if root / r in packages)
+    )
     locks: dict[Path, tuple[bool, dict[str, list[Version]]]] = {}
     py_texts: dict[str, str] = {}
     shim_count = 0

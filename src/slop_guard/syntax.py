@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import hashlib
-from pathlib import Path
 
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 NESTING_BLOCKS = (
@@ -146,17 +145,3 @@ def symbol_at_line(tree: ast.Module, line: int) -> str:
                 best_span = span
                 best = sym_map.get(id(node), node.name)
     return best
-
-
-def package_root_name(rel_path: str, source_roots: tuple[str, ...]) -> str:
-    """Extract top-level Python package name for a source file relative path."""
-    parts = Path(rel_path).parts
-    if not parts:
-        return ""
-    for src_root in source_roots:
-        root_parts = Path(src_root).parts
-        if parts[: len(root_parts)] == root_parts:
-            if len(parts) > len(root_parts):
-                return parts[len(root_parts)]
-            return root_parts[-1]
-    return parts[0]

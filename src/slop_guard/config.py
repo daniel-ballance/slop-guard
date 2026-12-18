@@ -91,6 +91,7 @@ class SlopGuardConfig:
     policy_path: str | None = None
     lock_paths: tuple[str, ...] | None = None
     nested_projects: tuple[str, ...] = ()
+    package_roots: tuple[str, ...] = ()
     existing_test_roots: tuple[str, ...] = ()
     implicit_test_roots: tuple[str, ...] = ()
 

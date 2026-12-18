@@ -209,9 +209,9 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "shim-init-exports-only": RuleDoc(
         rule="shim-init-exports-only",
-        summary="Shim package `__init__.py` contains logic instead of pure re-exports.",
+        summary="Shim initializer or stub contains logic.",
         why="Every shim must live in its own tagged module with an explicit retirement trigger.",
-        fix="Keep `__init__.py` to imports + `__all__` and put shim logic in a named module.",
+        fix="Use only imports and unannotated literal `__all__` assignments.",
     ),
     "shim-missing-tag": RuleDoc(
         rule="shim-missing-tag",
@@ -230,6 +230,13 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         summary="Shim lacks a machine-verifiable `Remove when:` condition.",
         why="Unverifiable prose shims live forever.",
         fix="Specify `Remove when: <pkg> >= <version>` or `Remove when: review-by: YYYY-MM-DD`.",
+    ),
+    "shim-invalid-threshold": RuleDoc(
+        "shim-invalid-threshold",
+        "Shim retirement version cannot be verified.",
+        "An invalid version could defer retirement forever.",
+        "Use a valid PEP 440 version or a dated review.",
+        grandfatherable=False,
     ),
     "shim-unknown-package": RuleDoc(
         rule="shim-unknown-package",
@@ -320,11 +327,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
 }
 
 for _rule, _summary, _fix in (
-    (
-        "mutmut-zero-mutants",
-        "No mutants were reported.",
-        "Check source_paths and run mutmut results --all true.",
-    ),
+    ("mutmut-zero-mutants", "No mutants reported.", "Check source_paths and run mutmut again."),
     ("mutmut-no-tests", "Untested mutants.", "Cover untested code and rerun mutmut."),
     ("mutmut-timeout", "Mutants timed out.", "Investigate hangs before rerunning."),
     (

@@ -171,7 +171,10 @@ def check_escapes_and_monkey_patches(
     config: SlopGuardConfig,
 ) -> list[Finding]:
     """Reject type/immutability escapes and runtime monkey-patches outside shims."""
-    if path_matches_prefix(rel, config.shim_paths) and Path(rel).name != "__init__.py":
+    if path_matches_prefix(rel, config.shim_paths) and Path(rel).name not in {
+        "__init__.py",
+        "__init__.pyi",
+    }:
         return []
 
     ctx = _FileEscapeContext(

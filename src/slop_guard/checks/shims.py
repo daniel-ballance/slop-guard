@@ -16,17 +16,19 @@ from slop_guard.findings import Finding
 from slop_guard.syntax import docstring_expr_ids, path_matches_prefix
 
 SHIM_TAG_RE = re.compile(r"\bSHIM\((?P<pkg>[A-Za-z0-9][A-Za-z0-9._-]*)\):[ \t]*(?P<reason>.*)")
-REMOVE_WHEN_RE = re.compile(r"\bRemove when:[ \t]*(?P<cond>.*)", re.IGNORECASE)
+REMOVE_WHEN_RE = re.compile(
+    r"\bRemove when:[ \t]*(?P<cond>.*?)(?=\bRemove when:|$)", re.IGNORECASE | re.MULTILINE
+)
 PLACEHOLDER_RE = re.compile(
     r"^(?:never|todo|tbd|later|eventually|someday|unknown|n/?a|none|fixme|permanent|\?+)[\s.!?]*$"
     r"|^.*>=\s*(?:x(?:\.y)?|tbd|todo|\?+)\s*$",
     re.IGNORECASE,
 )
 NUMERIC_THRESHOLD_RE = re.compile(
-    r"^(?P<pkg>[A-Za-z0-9][A-Za-z0-9._-]*)\s*>=\s*(?P<ver>[0-9][0-9A-Za-z.+-]*)(?:\s+.*)?$",
+    r"^(?P<pkg>[A-Za-z0-9][A-Za-z0-9._-]*)\s*>=\s*(?P<ver>[0-9]\S*)(?:\s+.*)?$",
     re.IGNORECASE,
 )
-REVIEW_BY_RE = re.compile(r"^review-by:\s*(?P<iso>\d{4}-\d{2}-\d{2})(?:\s+.*)?$", re.IGNORECASE)
+REVIEW_BY_RE = re.compile(r"^review-by:\s*(?P<iso>\d{4}-\d{2}-\d{2})\.?(?:\s+.*)?$", re.IGNORECASE)
 
 
 def _normalize_pkg(name: str) -> str:
@@ -55,19 +57,14 @@ def load_locked_versions(lock_path: Path) -> tuple[bool, dict[str, list[Version]
 
 
 def _is_all_export_assign(stmt: ast.stmt) -> bool:
-    if not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or not isinstance(
-        stmt.value, (ast.Tuple, ast.List)
-    ):
-        return False
-    if not all(isinstance(v, ast.Constant) and isinstance(v.value, str) for v in stmt.value.elts):
-        return False
-    if isinstance(stmt, ast.Assign):
-        return (
-            len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], ast.Name)
-            and stmt.targets[0].id == "__all__"
-        )
-    return isinstance(stmt.target, ast.Name) and stmt.target.id == "__all__"
+    return (
+        isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name)
+        and stmt.targets[0].id == "__all__"
+        and isinstance(stmt.value, (ast.Tuple, ast.List))
+        and all(isinstance(v, ast.Constant) and isinstance(v.value, str) for v in stmt.value.elts)
+    )
 
 
 def _check_shim_init(rel: str, tree: ast.Module) -> list[Finding]:
@@ -79,7 +76,7 @@ def _check_shim_init(rel: str, tree: ast.Module) -> list[Finding]:
             line=stmt.lineno,
             fingerprint=type(stmt).__name__,
             message=(
-                "_shims/__init__.py may only re-export symbols via imports and `__all__`; "
+                "Shim initializers may only use imports and unannotated `__all__`. "
                 "place shim code in a named module with SHIM(pkg): + Remove when:."
             ),
         )
@@ -102,18 +99,6 @@ def _check_threshold(
 ) -> list[Finding]:
     cond = threshold.group(0)
     t_pkg = _normalize_pkg(threshold.group("pkg"))
-    try:
-        t_ver = Version(threshold.group("ver"))
-    except InvalidVersion:
-        return [
-            Finding(
-                rule="shim-missing-remove-when",
-                path=rel,
-                line=1,
-                fingerprint=f"{pkg}:{cond}",
-                message=f"SHIM({pkg}) has invalid PEP 440 version in `{cond}`.",
-            )
-        ]
     if not has_lock or t_pkg not in locked_versions:
         return [
             Finding(
@@ -123,6 +108,19 @@ def _check_threshold(
                 fingerprint=t_pkg,
                 blocking=True,
                 message=f"Missing {t_pkg!r} in uv.lock. Restore it or use a dated review.",
+            )
+        ]
+    try:
+        t_ver = Version(threshold.group("ver").removesuffix("."))
+    except InvalidVersion:
+        return [
+            Finding(
+                rule="shim-invalid-threshold",
+                blocking=True,
+                path=rel,
+                line=1,
+                fingerprint=f"{pkg}:{cond}",
+                message=f"SHIM({pkg}) has invalid PEP 440 version in `{cond}`.",
             )
         ]
     installed = locked_versions.get(t_pkg, [])
