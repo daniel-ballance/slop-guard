@@ -4,7 +4,7 @@
 
 import path from "node:path";
 import semver from "semver";
-import { isUnderAny, isValidIsoDate, normalizeRelPath, type SlopGuardConfig } from "../config.ts";
+import { isUnderAny, isValidIsoDate, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import {
   getNodeArrayProp,
@@ -13,7 +13,7 @@ import {
   staticStringValue,
   type ParsedSource,
 } from "../syntax.ts";
-import { expandTsTargetCandidates } from "./imports.ts";
+import type { LocalImports } from "./local-imports.ts";
 import { resolveInstalledPackageVersion, type LockfileSnapshot } from "./lockfile.ts";
 
 import {
@@ -27,9 +27,13 @@ import {
 const PLACEHOLDER_RE = /\b(?:tbd|todo|later|fixme|soon|idk|n\/a|temp|temporary)\b|^\?+$|^\.+$/i;
 const MAX_REVIEW_HORIZON_DAYS = 365;
 
-function checkShimBarrelIndex(parsed: ParsedSource, config: SlopGuardConfig): readonly Finding[] {
+function checkShimBarrelIndex(
+  parsed: ParsedSource,
+  config: SlopGuardConfig,
+  resolver: LocalImports,
+): readonly Finding[] {
   const findings: Finding[] = [];
-  const barrelDir = path.posix.dirname(normalizeRelPath(parsed.relPath));
+
   for (const stmt of getNodeArrayProp(parsed.program, "body")) {
     const line = offsetToLine(parsed.lineStarts, stmt.start ?? 0);
     if (stmt.type !== "ExportNamedDeclaration" && stmt.type !== "ExportAllDeclaration") {
@@ -45,15 +49,8 @@ function checkShimBarrelIndex(parsed: ParsedSource, config: SlopGuardConfig): re
       continue;
     }
     const spec = staticStringValue(getNodeProp(stmt, "source"));
-    const resolved =
-      spec !== null && spec.startsWith("./")
-        ? normalizeRelPath(path.posix.normalize(path.posix.join(barrelDir, spec)))
-        : null;
-    const inShims =
-      resolved !== null &&
-      expandTsTargetCandidates(resolved).some((candidate) =>
-        isUnderAny(candidate, config.shimPaths),
-      );
+    const targets = spec?.startsWith("./") ? resolver.resolve(parsed.relPath, spec).targets : [];
+    const inShims = targets.length > 0 && targets.every((p) => isUnderAny(p, config.shimPaths));
     if (!inShims) {
       findings.push(
         createFinding({
@@ -282,6 +279,7 @@ export function checkShims(
   config: SlopGuardConfig,
   lockfile: LockfileSnapshot,
   todayIso: string,
+  resolver: LocalImports,
 ): readonly Finding[] {
   const findings: Finding[] = [];
   let shimModuleCount = 0;
@@ -305,7 +303,7 @@ export function checkShims(
     }
 
     if (/^index\.[cm]?ts$/i.test(path.posix.basename(parsed.relPath))) {
-      findings.push(...checkShimBarrelIndex(parsed, config));
+      findings.push(...checkShimBarrelIndex(parsed, config, resolver));
       continue;
     }
     shimModuleCount += 1;

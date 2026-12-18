@@ -32,7 +32,10 @@ import {
 } from "./git.ts";
 import { compilerChecked } from "./checks/checked-js.ts";
 import { manifests, scriptFilters } from "./checks/manifests.ts";
-import { parseSource, type ParsedSource } from "./syntax.ts";
+import type { ParsedSource } from "./syntax.ts";
+import { JS_EXTENSIONS } from "./file-classify.ts";
+import { findUnscannedCodeFiles } from "./unscanned.ts";
+import { productionGraph } from "./checks/production-graph.ts";
 
 export interface ScanReport {
   readonly findings: readonly Finding[];
@@ -42,6 +45,8 @@ export interface ScanReport {
 }
 
 interface ScanExecutionInput {
+  readonly inventory: readonly string[];
+  readonly policyRead: (file: string) => string | null;
   readonly baseFiles?: ReadonlySet<string> | undefined;
   readonly discovered: DiscoveredFiles;
   readonly readText: (relPath: string) => string | null;
@@ -169,35 +174,6 @@ function loadLockfileFromCommit(
   });
 }
 
-function parseFileMap(
-  relPaths: readonly string[],
-  readText: (relPath: string) => string | null,
-  findings: Finding[],
-): readonly ParsedSource[] {
-  const parsed: ParsedSource[] = [];
-  for (const relPath of relPaths) {
-    const text = readText(relPath);
-    if (text === null) {
-      continue;
-    }
-    const result = parseSource(relPath, text);
-    if (result.errors.length > 0) {
-      findings.push(
-        createFinding({
-          rule: "syntax-error",
-          path: relPath,
-          line: 1,
-          blocking: true,
-          message: `oxc-parser failed: ${result.errors[0] ?? "syntax error"}`,
-        }),
-      );
-      continue;
-    }
-    parsed.push(result);
-  }
-  return parsed;
-}
-
 function filterDisabledRules(
   findings: readonly Finding[],
   disabledRules: readonly string[],
@@ -224,31 +200,37 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
       }),
     );
   }
-  findings.push(...scriptFilters(manifests(config, readText)));
-
-  const scannableSources = [
-    ...discovered.sourceTsFiles,
-    ...discovered.allowedJsFiles,
-    ...discovered.sourceJsFiles,
-  ];
-  const parsedSources = parseFileMap(scannableSources, readText, findings);
+  const list = manifests(config, readText);
+  findings.push(...scriptFilters(list));
+  const policy = input.policyRead === readText ? [] : manifests(config, input.policyRead);
+  const {
+    resolver,
+    production,
+    sources: parsedSources,
+    tests: parsedTests,
+    all,
+  } = productionGraph(input, [...list, ...policy], findings);
   findings.push(...untypedFindings(input, parsedSources));
-  const parsedTests = parseFileMap(discovered.testFiles, readText, findings);
 
   for (const parsed of parsedSources) {
     findings.push(...checkComments(parsed, config));
     findings.push(...checkFileStructure(parsed, config, false));
     findings.push(...checkEscapes(parsed, config));
-    findings.push(...checkImportsAndLayers(parsed, config));
+    findings.push(...checkImportsAndLayers(parsed, config, resolver));
     findings.push(...checkProdTestDetection(parsed));
   }
 
   findings.push(...checkDuplicateBlocks(parsedSources, config));
-  findings.push(...checkShims(parsedSources, config, lockfile, todayIso));
+  findings.push(...checkShims(all, config, lockfile, todayIso, resolver));
   findings.push(...checkReactGuardrails(parsedSources, config));
 
   for (const parsed of parsedTests) {
-    findings.push(...checkFileStructure(parsed, config, true));
+    if (!production.has(parsed.relPath)) {
+      findings.push(...checkFileStructure(parsed, config, true));
+      findings.push(
+        ...checkEscapes(parsed, config).filter((f) => f.rule === "no-ambient-escape-outside-shims"),
+      );
+    }
     findings.push(...checkTestIntegrity(parsed, config));
   }
 
@@ -258,7 +240,7 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
 
   return {
     findings: filtered,
-    sourceFileCount: scannableSources.length,
+    sourceFileCount: production.size,
     testFileCount: discovered.testFiles.length,
     unsupportedFiles: discovered.unsupportedFiles,
   };
@@ -273,10 +255,14 @@ export function scanWorkingTree(
   todayIso: string = new Date().toISOString().slice(0, 10),
   baseSha?: string | null,
 ): ScanReport {
+  const readText = (relPath: string) => readOptionalDisk(path.join(root, relPath));
+  const policy = config.policySha;
   return runChecksOnDiscovered({
+    policyRead: policy ? (file) => gitShowOptionalAtCommit(root, policy, file) : readText,
+    inventory: findUnscannedCodeFiles(root, config),
     baseFiles: baseSha ? new Set(listGitTreeFiles(root, baseSha)) : undefined,
     discovered: discoverFilesOnDisk(root, config),
-    readText: (relPath) => readOptionalDisk(path.join(root, relPath)),
+    readText,
     config,
     lockfile: loadLockfileFromDisk(root, config.authoritativeLockfile),
     initialFindings: [
@@ -299,7 +285,15 @@ export function scanGitCommit(
   const treePaths = listGitTreeFiles(root, commitSha);
   const readCommitText = (relPath: string): string | null =>
     gitShowOptionalAtCommit(root, commitSha, relPath);
+  const policy = config.policySha;
   return runChecksOnDiscovered({
+    inventory: treePaths,
+    policyRead:
+      policy === commitSha
+        ? readCommitText
+        : policy
+          ? (file) => gitShowOptionalAtCommit(root, policy, file)
+          : (file) => readOptionalDisk(path.join(root, file)),
     discovered: partitionTreeFiles(treePaths, config, readCommitText),
     readText: readCommitText,
     config,
@@ -313,10 +307,17 @@ function untypedFindings(input: ScanExecutionInput, parsedSources: readonly Pars
   const { config, discovered } = input;
   const untyped = new Set(discovered.sourceJsFiles);
   for (const file of parsedSources) {
+    if (!JS_EXTENSIONS.has(path.extname(file.relPath).toLowerCase())) continue;
+    if (
+      !config.allowedJsPaths.some((p) =>
+        p.endsWith("/") ? file.relPath.startsWith(p) : p === file.relPath,
+      )
+    )
+      untyped.add(file.relPath);
     if (
       input.baseFiles &&
       !input.baseFiles.has(file.relPath) &&
-      discovered.allowedJsFiles.includes(file.relPath) &&
+      !untyped.has(file.relPath) &&
       !config.allowedJsPaths.includes(file.relPath) &&
       !compilerChecked(file)
     )

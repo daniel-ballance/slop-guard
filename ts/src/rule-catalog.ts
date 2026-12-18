@@ -22,9 +22,9 @@ const DOMAIN_AND_GATE_RULES: readonly RuleTuple[] = [
   ],
   [
     "layer-boundary-violation",
-    "Module imported across a forbidden architectural layer boundary.",
-    "Crossing layer boundaries creates spaghetti coupling and breaks separation.",
-    "Depend on allowed inner layers or invert dependencies through interfaces.",
+    "Forbidden layer import or production path into a test or unscanned module.",
+    "Test names and scan boundaries cannot exempt shipped or reachable code.",
+    "Move shipped code into production roots and ensure all resolved targets respect layer rules.",
     true,
   ],
   [
