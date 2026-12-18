@@ -88,6 +88,20 @@ def test_a21_matches_approval_requires_w_to_cover_n_and_blocks_flaky_filter(tmp_
     }
 
 
+def _assert_identical_without_record(
+    repo: Path, args: list[str], saved: str, capsys, *, expected_rc: int
+) -> dict[str, object]:
+    assert main(args) == expected_rc
+    with_rec = capsys.readouterr()
+    (repo / "slop-guard.approval").unlink()
+    assert main(args) == expected_rc
+    without_rec = capsys.readouterr()
+    assert with_rec.out == without_rec.out
+    assert with_rec.err == without_rec.err
+    (repo / "slop-guard.approval").write_text(saved, encoding="utf-8")
+    return json.loads(with_rec.out)
+
+
 def test_a16_a23_deep_nesting_embedded_nul_and_unreadable_w_only_file(tmp_path: Path, capsys):
     repo = _make_repo(tmp_path, policy='[python]\nsource_roots = ["src"]\n')
     _commit(repo)
@@ -114,21 +128,18 @@ def test_a16_a23_deep_nesting_embedded_nul_and_unreadable_w_only_file(tmp_path: 
     rc, _, _ = _approve(repo, "main")
     assert rc == 0
 
-    (repo / "slop-guard.toml").write_text(f"[python]\nprotected_paths={deep}\n", encoding="utf-8")
-    for args in (wide, narrow):
-        assert main(args) == 1
-        data = json.loads(capsys.readouterr().out)
-        assert data["policy_source"] == "base"
-        assert "slop-guard.approval" in {v["path"] for v in data["violations"]}
-
-    (repo / "slop-guard.toml").write_text(
-        '[python]\nprotected_paths=["x\\u0000z"]\n', encoding="utf-8"
-    )
-    for args in (wide, narrow):
-        assert main(args) == 1
-        data = json.loads(capsys.readouterr().out)
-        assert data["policy_source"] == "base"
-        assert "slop-guard.approval" in {v["path"] for v in data["violations"]}
+    saved_valid = (repo / "slop-guard.approval").read_text(encoding="utf-8")
+    for broken_policy in (
+        f"[python]\nprotected_paths={deep}\n",
+        '[python]\nprotected_paths=["x\\u0000z"]\n',
+    ):
+        (repo / "slop-guard.toml").write_text(broken_policy, encoding="utf-8")
+        for args in (wide, narrow):
+            data = _assert_identical_without_record(repo, args, saved_valid, capsys, expected_rc=1)
+            assert data["policy_source"] == "base"
+            violations = data["violations"]
+            assert isinstance(violations, list)
+            assert "slop-guard.approval" not in {v["path"] for v in violations}
 
     _git(repo, "checkout", "--", "slop-guard.toml")
     (repo / ".github/a").unlink()
@@ -136,16 +147,7 @@ def test_a16_a23_deep_nesting_embedded_nul_and_unreadable_w_only_file(tmp_path: 
     unreadable.write_text("secret\n", encoding="utf-8")
     unreadable.chmod(0o000)
     try:
-        rc_with = main(narrow)
-        out_with = capsys.readouterr()
-        saved = (repo / "slop-guard.approval").read_text(encoding="utf-8")
-        (repo / "slop-guard.approval").unlink()
-        rc_without = main(narrow)
-        out_without = capsys.readouterr()
-        assert rc_with == rc_without == 0
-        assert out_with.out == out_without.out
-        assert out_with.err == out_without.err
-        (repo / "slop-guard.approval").write_text(saved, encoding="utf-8")
+        _assert_identical_without_record(repo, narrow, saved_valid, capsys, expected_rc=0)
     finally:
         unreadable.chmod(0o644)
         unreadable.unlink()
@@ -211,8 +213,8 @@ def test_a17_first_adoption_and_new_root_after_unrelated_approval(tmp_path: Path
     (adopt_repo / "slop-guard.toml").write_text("[python]\nmax_file_loc = 350\n", encoding="utf-8")
     rc, out, _ = _approve(adopt_repo, "main")
     assert rc == 0
-    assert "new root  src/" in out
-    assert "new root  tests/" in out
+    assert "new root  src/ (source)" in out
+    assert "new root  tests/ (test)" in out
     review_line = next(line for line in out.splitlines() if line.startswith("Review with: "))
     assert review_line.endswith(" -- slop-guard.toml")
     record = tomllib.loads((adopt_repo / "slop-guard.approval").read_text(encoding="utf-8"))
@@ -261,7 +263,7 @@ def test_a17_root_only_approval_and_second_new_root_blocks(tmp_path: Path, capsy
 
     rc_r, out_r, _ = _approve(empty_base, "main")
     assert rc_r == 0
-    assert "new root  src/" in out_r
+    assert "new root  src/ (source)" in out_r
     assert "Review with:" not in out_r
     assert main(narrow_empty) == 0
     ok_data = json.loads(capsys.readouterr().out)
@@ -308,7 +310,7 @@ def test_a22_deleting_inferred_root_after_approval_invalidates_and_can_be_approv
 
     rc2, out2, _ = _approve(repo, "main")
     assert rc2 == 0
-    assert "removed root  g/src/" in out2
+    assert "removed root  g/src/ (source)" in out2
     review_line = next(line for line in out2.splitlines() if line.startswith("Review with: "))
     assert review_line.endswith(" -- .github/a")
     assert main(narrow) == 0
@@ -346,3 +348,4 @@ def test_a17_explicit_roots_add_no_root_rows_and_deep_policy_toml_never_crashes(
         data = json.loads(capsys.readouterr().out)
         assert data["policy_source"] == "base"
         assert "pyproject.toml" in {v["path"] for v in data["violations"]}
+        assert "slop-guard.approval" not in {v["path"] for v in data["violations"]}

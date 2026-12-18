@@ -200,21 +200,20 @@ def test_invalid_head_cannot_replace_or_break_the_base_scan(repo, capsys):
     saved_record = (repo / "slop-guard.approval").read_text(encoding="utf-8")
     for change in ("[tool.slop-guard]\nmax_file_loc=true", "not toml"):
         policy.write_text(change)
-        (repo / "slop-guard.approval").unlink(missing_ok=True)
-        args = ["check", str(repo), "--base", "HEAD", "--json"]
-        assert main(args) == 1
-        result = json.loads(capsys.readouterr().out)
-        assert result["policy_source"] == "base"
-        assert result["grandfathered_count"] == 1
-        assert [v["path"] for v in result["violations"]] == [policy.name]
-        (repo / "slop-guard.approval").write_text(saved_record, encoding="utf-8")
-        assert main(args) == 1
-        mismatch = json.loads(capsys.readouterr().out)
-        assert mismatch["policy_source"] == "base"
-        assert {v["path"] for v in mismatch["violations"]} == {
-            policy.name,
-            "slop-guard.approval",
-        }
+        for extra in ([], ["--protect-configs"]):
+            args = ["check", str(repo), "--base", "HEAD", *extra, "--json"]
+            (repo / "slop-guard.approval").unlink(missing_ok=True)
+            assert main(args) == 1
+            without_record = capsys.readouterr()
+            result = json.loads(without_record.out)
+            assert result["policy_source"] == "base"
+            assert result["grandfathered_count"] == 1
+            assert [v["path"] for v in result["violations"]] == [policy.name]
+            (repo / "slop-guard.approval").write_text(saved_record, encoding="utf-8")
+            assert main(args) == 1
+            with_record = capsys.readouterr()
+            assert with_record.out == without_record.out
+            assert with_record.err == without_record.err
 
 
 def test_approval_reports_only_protected_changes_in_order(repo: Path, capsys):
