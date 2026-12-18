@@ -3,6 +3,7 @@
  */
 
 import { parseCopies } from "./checks/generated-copies.ts";
+import { APPROVAL_FILE } from "./approval-record.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -137,6 +138,8 @@ function buildPathAndRuleConfig(
 ) {
   return {
     ...buildToolConfig(ts, defaults, tree),
+    hasExplicitSourceRoots: ts["source_roots"] !== undefined,
+    hasExplicitTestRoots: ts["test_roots"] !== undefined,
     sourceRoots: asStrArray(ts["source_roots"], defaults.sourceRoots, "source_roots"),
     testRoots: asStrArray(ts["test_roots"], defaults.testRoots, "test_roots"),
     domainPaths: asStrArray(ts["domain_paths"], [], "domain_paths"),
@@ -204,52 +207,32 @@ function buildToolConfig(
     tree,
   );
   const extraProtected = asStrArray(ts["extra_protected_paths"], [], "extra_protected_paths", tree);
+  const protectedPaths = new Set([
+    ...defaults.protectedPaths,
+    ...baseProtected,
+    ...baseAllowed,
+    ...extraAllowed,
+    ...extraProtected,
+  ]);
+  const protectRepoApproval = protectedPaths.delete(APPROVAL_FILE);
   return {
     explicitToolConfigs: [...(ts["allowed_tool_configs"] ? baseAllowed : []), ...extraAllowed],
     allowedToolConfigs: [...new Set([...baseAllowed, ...extraAllowed])],
-    protectedPaths: [
-      ...new Set([
-        ...defaults.protectedPaths,
-        ...baseProtected,
-        ...baseAllowed,
-        ...extraAllowed,
-        ...extraProtected,
-      ]),
-    ],
+    protectedPaths: [...protectedPaths],
+    protectRepoApproval,
   };
 }
 
-/**
- * Parse `slop-guard.toml` and optional `waivers.toml` into an immutable SlopGuardConfig.
- */
-export function parseConfigText(
-  configText: string | null,
-  options: {
-    readonly waiversText?: string | null;
-    readonly repoRoot?: string | null;
-    readonly workspaceYamlText?: string | null;
-    readonly packageJsonText?: string | null;
-    readonly policySha?: string | null;
-    readonly policyTreePaths?: readonly string[] | null;
-  } = {},
-): SlopGuardConfig {
-  const table = extractTsSection(configText);
-  const tsSection = table ?? {};
-  const repoRoot = options.repoRoot ?? null;
-  const treePaths = options.policyTreePaths ?? null;
-  const members =
-    repoRoot !== null
-      ? detectWorkspaceMembers(
-          repoRoot,
-          options.workspaceYamlText ?? null,
-          options.packageJsonText ?? null,
-          treePaths,
-        )
-      : [];
+function workspaceDefaults(
+  repoRoot: string | null,
+  members: readonly string[],
+  treePaths: readonly string[] | null,
+  submodules?: ReadonlySet<string>,
+): ResolvedDefaults {
   const defaultSourceRoots =
-    repoRoot !== null ? detectSourceRoots(repoRoot, members, treePaths) : ["src"];
+    repoRoot !== null ? detectSourceRoots(repoRoot, members, treePaths, submodules) : ["src"];
   const defaultTestRoots =
-    repoRoot !== null ? detectTestRoots(repoRoot, members, treePaths) : ["tests"];
+    repoRoot !== null ? detectTestRoots(repoRoot, members, treePaths, submodules) : ["tests"];
   const memberConfigs = members.flatMap((m) => [`${m}/package.json`, `${m}/tsconfig.json`]);
   const memberLocks = members
     .map((member) => `${member}/package-lock.json`)
@@ -265,14 +248,46 @@ export function parseConfigText(
   ]);
 
   return {
+    sourceRoots: defaultSourceRoots,
+    testRoots: defaultTestRoots,
+    allowedConfigs: [...DEFAULT_ALLOWED_TOOL_CONFIGS, ...memberConfigs, ...memberLocks],
+    protectedPaths: [...DEFAULT_PROTECTED_PATHS, ...memberProtected],
+  };
+}
+
+/**
+ * Parse `slop-guard.toml` and optional `waivers.toml` into an immutable SlopGuardConfig.
+ */
+export function parseConfigText(
+  configText: string | null,
+  options: {
+    readonly waiversText?: string | null;
+    readonly repoRoot?: string | null;
+    readonly workspaceYamlText?: string | null;
+    readonly packageJsonText?: string | null;
+    readonly policySha?: string | null;
+    readonly policyTreePaths?: readonly string[] | null;
+    readonly submodules?: ReadonlySet<string>;
+  } = {},
+): SlopGuardConfig {
+  const table = extractTsSection(configText);
+  const tsSection = table ?? {};
+  const repoRoot = options.repoRoot ?? null;
+  const treePaths = options.policyTreePaths ?? null;
+  const members =
+    repoRoot !== null
+      ? detectWorkspaceMembers(
+          repoRoot,
+          options.workspaceYamlText ?? null,
+          options.packageJsonText ?? null,
+          treePaths,
+          options.submodules,
+        )
+      : [];
+  return {
     ...buildPathAndRuleConfig(
       tsSection,
-      {
-        sourceRoots: defaultSourceRoots,
-        testRoots: defaultTestRoots,
-        allowedConfigs: [...DEFAULT_ALLOWED_TOOL_CONFIGS, ...memberConfigs, ...memberLocks],
-        protectedPaths: [...DEFAULT_PROTECTED_PATHS, ...memberProtected],
-      },
+      workspaceDefaults(repoRoot, members, treePaths, options.submodules),
       repoRoot === null ? undefined : { root: repoRoot, files: treePaths },
     ),
     ...buildNumericAndFlagConfig(tsSection),
@@ -299,7 +314,12 @@ export function loadConfig(root: string, baseRef?: string | null): SlopGuardConf
       policyTreePaths: treePaths,
     });
   }
+  return loadWorkingConfig(root);
+}
+
+export function loadWorkingConfig(root: string, submodules: ReadonlySet<string> = new Set()) {
   return parseConfigText(readOptionalFile(path.join(root, "slop-guard.toml")), {
+    submodules,
     waiversText: readOptionalFile(path.join(root, "waivers.toml")),
     repoRoot: root,
     workspaceYamlText: readOptionalFile(path.join(root, "pnpm-workspace.yaml")),

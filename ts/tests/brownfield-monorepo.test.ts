@@ -369,7 +369,7 @@ describe("monorepo workspace discovery, co-located tests, dual lockfiles, and ba
     const bootstrapExit = main(["check", root, "--base", baseSha, "--protect-configs"]);
     expect(bootstrapExit).toBe(1);
     expect(out.join("\n")).toContain("looks like first adoption");
-    expect(out.join("\n")).toContain("--allow-config-changes");
+    expect(out.join("\n")).toContain("slop-guard-ts approve --base <ref>");
 
     out.length = 0;
     expect(main(["check", root, "--base", baseSha, "--protect-configs", "--json"])).toBe(1);

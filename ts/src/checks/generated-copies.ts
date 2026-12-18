@@ -10,6 +10,7 @@ export interface GeneratedCopy {
 function sourcePath(item: unknown): item is string {
   return (
     typeof item === "string" &&
+    !item.includes("\0") &&
     !item.includes("\\") &&
     !item.split("/").some((p) => !p || p === "." || p === "..") &&
     /\.[cm]?[jt]sx?$/.test(item)

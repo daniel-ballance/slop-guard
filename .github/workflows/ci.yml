@@ -70,20 +70,11 @@ jobs:
           pnpm run build
       - name: Enforce immutable base policy on ts/ and reference-ts/
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF: ${{ github.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
           BIN="${RUNNER_TEMP}/slop-guard-ts-base/dist/cli.js"
-          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_SHA}" ]; then
-            node "${BIN}" check ts --base "${BASE_SHA}" --protect-configs
-            node "${BIN}" check reference-ts --base "${BASE_SHA}" --protect-configs
-          elif [ "${EVENT_NAME}" = "push" ] && [ "${REF}" = "refs/heads/main" ] && [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
-            # Commits that reached main are owner-approved; disclose any protected diff in the log.
-            node "${BIN}" check ts --base "${BASE_SHA}" --allow-config-changes
-            node "${BIN}" check reference-ts --base "${BASE_SHA}" --allow-config-changes
-          elif [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
+          if [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
             node "${BIN}" check ts --base "${BASE_SHA}" --protect-configs
             node "${BIN}" check reference-ts --base "${BASE_SHA}" --protect-configs
           else

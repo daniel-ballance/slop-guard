@@ -2,6 +2,7 @@
  * Git-base differential ratchet, rename tracking, 1-to-1 per-entity metric ceilings, and waiver expiry.
  */
 
+import fs from "node:fs";
 import { selectPolicy, type PolicySelection } from "./config-selection.ts";
 import { isUnderAny, type SlopGuardConfig, type Waiver } from "./config.ts";
 import {
@@ -19,7 +20,6 @@ export interface CheckOptions {
   readonly baseRef?: string | null;
   readonly todayIso?: string;
   readonly protectConfigs?: boolean;
-  readonly allowConfigChanges?: boolean;
 }
 
 export interface CheckResult extends PolicySelection {
@@ -211,10 +211,11 @@ function diffFindingsAgainstBase(
  * Evaluate working tree against policy, waivers, optional protected-config diff, and `--base` ratchet.
  */
 export function evaluateCheck(
-  root: string,
+  target: string,
   localConfig?: SlopGuardConfig,
   options: CheckOptions = {},
 ): CheckResult {
+  const root = fs.realpathSync(target);
   const todayIso = options.todayIso ?? new Date().toISOString().slice(0, 10);
   const { policy, blocking: extraBlocking, visibility } = selectPolicy(root, localConfig, options);
   const { config, baseSha } = policy;
