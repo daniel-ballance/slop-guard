@@ -56,7 +56,7 @@ Choose a `--python` interpreter at least as new as the syntax used by the reposi
    uvx --python 3.12 --from "$SPEC" slop-guard check . --base origin/main --protect-configs
    ```
 
-   `check` reads `slop-guard.approval`, prints every approved protected row to stderr (and any newly inferred source roots when both policies infer sources), and evaluates both base and head under the new policy so legacy debt is grandfathered while new violations fail. Any further change that alters the approved protected entries or inferred roots invalidates the record until the owner re-runs `approve` (other blocking checks still apply).
+   `check` reads `slop-guard.approval`, prints every approved protected row to stderr (and any newly inferred source roots when both policies infer sources), and evaluates both base and head under the new policy so legacy debt is grandfathered while new violations fail. Any change that alters a protected entry (including mode changes) or changes an inferred root or its kinds (`source`/`test`)—such as adding an unprotected file that creates a new inferred root or adds a kind to an existing root—causes the record to stop matching until the approved content is restored or the owner re-runs `approve` (other blocking checks still apply).
 
 5. **Add JUnit and mutation gates:**
 
