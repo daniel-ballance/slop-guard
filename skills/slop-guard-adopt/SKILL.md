@@ -11,7 +11,7 @@ Choose a `--python` interpreter at least as new as the syntax used by the reposi
 
 ## Procedure
 
-1. **Inspect before editing** (isolated execution from a pinned 0.2.0 commit):
+1. **Inspect before editing** (isolated execution from a pinned commit):
 
    ```bash
    SPEC="git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43"
@@ -42,13 +42,21 @@ Choose a `--python` interpreter at least as new as the syntax used by the reposi
 
 4. **Request owner approval for the protected diff:**
 
-   **Never pass `--allow-config-changes` on your own authority.** Show the owner the full list of changed protected paths from step 3 (plus any `allowed_pytest_hooks` and `allowed_tool_configs` entries) and ask the owner to review and run (or explicitly approve running):
+   **Never run `slop-guard approve` yourself and never create or edit `slop-guard.approval`.** Show the owner the full list of blocked protected paths from step 3 (plus any `allowed_pytest_hooks` and `allowed_tool_configs` entries) and ask the owner to review them, run:
 
    ```bash
-   uvx --python 3.12 --from "$SPEC" slop-guard check . --base origin/main --protect-configs --allow-config-changes
+   uvx --python 3.12 --from "$SPEC" slop-guard approve . --base origin/main
    ```
 
-   Approval prints every differing protected path to stderr (and any newly inferred source roots) and evaluates both base and head under the new policy so legacy debt is grandfathered while new violations fail.
+   at an interactive terminal, and commit `slop-guard.approval`.
+
+   `slop-guard.approval` is a visible, content-bound seatbelt that ties owner review to the exact protected changes (it is not a lock against deliberate forgery). Once the owner has written and committed `slop-guard.approval`, re-run the same check from step 3:
+
+   ```bash
+   uvx --python 3.12 --from "$SPEC" slop-guard check . --base origin/main --protect-configs
+   ```
+
+   `check` reads `slop-guard.approval`, prints every approved protected path to stderr (and any newly inferred source roots), and evaluates both base and head under the new policy so legacy debt is grandfathered while new violations fail. Any further edit to a protected file invalidates the record until the owner re-runs `approve`.
 
 5. **Add JUnit and mutation gates:**
 
