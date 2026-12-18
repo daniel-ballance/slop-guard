@@ -2,6 +2,7 @@
  * Configuration and waiver loading for slop-guard-ts (including immutable base reads).
  */
 
+import { parseCopies } from "./checks/generated-copies.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -149,6 +150,7 @@ function buildPathAndRuleConfig(
       "allowed_ambient_paths",
       tree,
     ),
+    generatedCopies: parseCopies(ts["generated_copies"]),
     allowedJsPaths: asStrArray(ts["allowed_js_paths"], [], "allowed_js_paths", tree),
     guardrailsTestExemptPaths: asStrArray(
       ts["guardrails_test_exempt_paths"],

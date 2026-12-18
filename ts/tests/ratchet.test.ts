@@ -192,3 +192,68 @@ it("catches test pattern filters in package scripts", () => {
   );
   expect(evaluateCheck(repo).violations.map((f) => f.rule)).toContain("no-unapproved-test-skip");
 });
+
+it("always parses JS, requires explicit directory grants and checks new JSDoc with tsc", () => {
+  const repo = initGitRepo({
+    "slop-guard.toml": '[ts]\nallowed_js_paths=["src/exact","src/tool/","src/ok.cjs"]',
+    "src/a.ts": "export {};",
+    "src/ok.cjs": "module.exports=1;",
+    "src/exact/a.ts": "export {};",
+    "src/legacy.js": "export const x=1;",
+    "src/tool/existing.js": "export const x=1;",
+  });
+  const check = () => evaluateCheck(repo, undefined, { baseRef: "HEAD" }).violations;
+  const write = (f: string, body: string) => {
+    const dest = path.join(repo, "src", f);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, body);
+  };
+  write("legacy.js", "const ;");
+  expect(check().map((f) => f.rule)).toContain("syntax-error");
+  write("legacy.js", "eval('bad')");
+  write("ok.cjs", "module.exports=1;");
+  write("exact/nested.js", "export const x=1;");
+  write("tool/new.js", "export const x=1;");
+  const results = check();
+  expect(
+    results
+      .filter((f) => f.rule === "no-untyped-js-in-src")
+      .map((f) => f.path)
+      .toSorted(),
+  ).toEqual(["src/exact/nested.js", "src/tool/new.js"]);
+  expect(results.map((f) => f.rule)).toContain("no-dynamic-eval-outside-shims");
+  const typed = "// @ts-check\n/** @type {number} */\nexport const v=";
+  write("tool/new.js", typed + '"bad";');
+  expect(
+    check().some((f) => f.path === "src/tool/new.js" && f.rule === "no-untyped-js-in-src"),
+  ).toBe(true);
+  write("tool/new.js", typed + "1;");
+  expect(check().filter((f) => f.path === "src/tool/new.js")).toEqual([]);
+});
+
+it("verifies declared copies in each tree without exempting other rules", () => {
+  const body = Array.from(
+    { length: 12 },
+    (_, i) => "export const field" + String(i) + ":any=1;",
+  ).join("\n");
+  const policy =
+    '[ts]\n[[ts.generated_copies]]\nsource="src/a.ts"\ntargets=["src/copy.ts"]\nheader="// Generated from src/a.ts"';
+  const repo = initGitRepo({
+    "src/a.ts": body,
+    "src/copy.ts": "// Generated from src/a.ts\n" + body,
+    "slop-guard.toml": policy,
+  });
+  const full = evaluateCheck(repo);
+  expect(full.violations.map((f) => f.rule)).not.toContain("no-duplicate-blocks");
+  expect(
+    full.violations.some((f) => f.path === "src/copy.ts" && f.rule === "no-any-outside-shims"),
+  ).toBe(true);
+  const check = () => evaluateCheck(repo, undefined, { baseRef: "HEAD" });
+  expect(check().ok).toBe(true);
+  fs.writeFileSync(path.join(repo, "src/copy.ts"), body);
+  expect(check().violations.map((f) => f.rule)).toEqual(
+    expect.arrayContaining(["generated-copy-mismatch", "no-duplicate-blocks"]),
+  );
+  fs.rmSync(path.join(repo, "src/copy.ts"));
+  expect(check().violations.find((f) => f.rule === "generated-copy-mismatch")?.blocking).toBe(true);
+});

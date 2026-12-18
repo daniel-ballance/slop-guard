@@ -55,7 +55,11 @@ export function classifySingleSource(
   if (TS_EXTENSIONS.has(ext) || isSvelteTypeScriptFile(relPath, ctx.readText)) {
     buckets.sourceTsFiles.push(relPath);
   } else if (JS_EXTENSIONS.has(ext)) {
-    if (isUnderAny(relPath, ctx.config.allowedJsPaths)) {
+    if (
+      ctx.config.allowedJsPaths.some((p) =>
+        p.endsWith("/") ? relPath.startsWith(p) : p === relPath,
+      )
+    ) {
       buckets.allowedJsFiles.push(relPath);
     } else {
       buckets.sourceJsFiles.push(relPath);

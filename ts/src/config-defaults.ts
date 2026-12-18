@@ -2,6 +2,8 @@
  * Policy interfaces and default constants for slop-guard-ts.
  */
 
+import type { GeneratedCopy } from "./checks/generated-copies.ts";
+
 export interface Waiver {
   readonly rule: string;
   readonly path: string;
@@ -27,6 +29,7 @@ export interface SlopGuardConfig {
   readonly hooksPaths: readonly string[];
   readonly sanitizerPaths: readonly string[];
   readonly allowedAmbientPaths: readonly string[];
+  readonly generatedCopies: readonly GeneratedCopy[];
   readonly allowedJsPaths: readonly string[];
   readonly guardrailsTestExemptPaths: readonly string[];
   readonly explicitToolConfigs: readonly string[];
@@ -68,6 +71,7 @@ export const KNOWN_TS_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "sanitizer_paths",
   "allowed_ambient_paths",
   "allowed_js_paths",
+  "generated_copies",
   "guardrails_test_exempt_paths",
   "allowed_tool_configs",
   "extra_allowed_tool_configs",

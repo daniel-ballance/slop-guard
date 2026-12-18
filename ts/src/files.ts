@@ -211,7 +211,7 @@ export function discoverFilesOnDisk(root: string, config: SlopGuardConfig): Disc
     })
     .toSorted();
 
-  const scannable = [...buckets.sourceTsFiles, ...buckets.allowedJsFiles];
+  const scannable = [...buckets.sourceTsFiles, ...buckets.allowedJsFiles, ...buckets.sourceJsFiles];
   if (config.sourceRoots.length > 0 && scannable.length === 0 && findings.length === 0) {
     findings.push(
       createFinding({

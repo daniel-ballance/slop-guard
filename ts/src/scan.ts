@@ -30,6 +30,7 @@ import {
   gitShowOptionalAtRepoRoot,
   listGitTreeFiles,
 } from "./git.ts";
+import { compilerChecked } from "./checks/checked-js.ts";
 import { manifests, scriptFilters } from "./checks/manifests.ts";
 import { parseSource, type ParsedSource } from "./syntax.ts";
 
@@ -41,6 +42,7 @@ export interface ScanReport {
 }
 
 interface ScanExecutionInput {
+  readonly baseFiles?: ReadonlySet<string> | undefined;
   readonly discovered: DiscoveredFiles;
   readonly readText: (relPath: string) => string | null;
   readonly config: SlopGuardConfig;
@@ -223,10 +225,14 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
     );
   }
   findings.push(...scriptFilters(manifests(config, readText)));
-  findings.push(...checkUntypedJsInSrc(discovered.sourceJsFiles, config));
 
-  const scannableSources = [...discovered.sourceTsFiles, ...discovered.allowedJsFiles];
+  const scannableSources = [
+    ...discovered.sourceTsFiles,
+    ...discovered.allowedJsFiles,
+    ...discovered.sourceJsFiles,
+  ];
   const parsedSources = parseFileMap(scannableSources, readText, findings);
+  findings.push(...untypedFindings(input, parsedSources));
   const parsedTests = parseFileMap(discovered.testFiles, readText, findings);
 
   for (const parsed of parsedSources) {
@@ -265,8 +271,10 @@ export function scanWorkingTree(
   root: string,
   config: SlopGuardConfig,
   todayIso: string = new Date().toISOString().slice(0, 10),
+  baseSha?: string | null,
 ): ScanReport {
   return runChecksOnDiscovered({
+    baseFiles: baseSha ? new Set(listGitTreeFiles(root, baseSha)) : undefined,
     discovered: discoverFilesOnDisk(root, config),
     readText: (relPath) => readOptionalDisk(path.join(root, relPath)),
     config,
@@ -299,4 +307,20 @@ export function scanGitCommit(
     initialFindings: checkShadowToolConfigsInTree(treePaths, config),
     todayIso,
   });
+}
+
+function untypedFindings(input: ScanExecutionInput, parsedSources: readonly ParsedSource[]) {
+  const { config, discovered } = input;
+  const untyped = new Set(discovered.sourceJsFiles);
+  for (const file of parsedSources) {
+    if (
+      input.baseFiles &&
+      !input.baseFiles.has(file.relPath) &&
+      discovered.allowedJsFiles.includes(file.relPath) &&
+      !config.allowedJsPaths.includes(file.relPath) &&
+      !compilerChecked(file)
+    )
+      untyped.add(file.relPath);
+  }
+  return checkUntypedJsInSrc([...untyped], config);
 }

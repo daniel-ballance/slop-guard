@@ -188,10 +188,17 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
     true,
   ],
   [
+    "generated-copy-mismatch",
+    "Generated source copy differs from its declared original.",
+    "Only verified replicas can be excluded from clone checks.",
+    "Regenerate the copy including its declared header and verify both paths are scanned.",
+    false,
+  ],
+  [
     "no-untyped-js-in-src",
     "Untyped JavaScript file found under TypeScript source roots.",
     "Plain `.js`/`.jsx`/`.mjs`/`.cjs` files in TypeScript source roots evade strict TypeScript checking.",
-    "Migrate the module to TypeScript, move scripts out of `source_roots`, or declare intentional JS directories in `[ts].allowed_js_paths`.",
+    "Migrate the module to TypeScript, move scripts out of `source_roots`, or grant exact paths (trailing slash for existing directory contents) in `[ts].allowed_js_paths`.",
     true,
   ],
   [

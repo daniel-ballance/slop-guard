@@ -2,6 +2,7 @@
  * Strict comment ban: zero line comments, non-JSDoc block comments, body-level JSDoc, pseudo-comments, or suppressions.
  */
 
+import { checkDirective } from "./checked-js.ts";
 import { isUnderAny, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import {
@@ -61,6 +62,7 @@ function isAllowedMagicComment(
   if (comment.type === "Block") {
     return config.allowedMagicComments.includes(comment.value.trim());
   }
+  if (comment.value.trim() === "@ts-check" && checkDirective(parsed, comment.start)) return true;
   return (
     TRIPLE_SLASH_TYPES_RE.test(comment.value.trim()) &&
     isUnderAny(parsed.relPath, config.allowedAmbientPaths)

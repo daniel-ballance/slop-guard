@@ -221,7 +221,7 @@ describe("monorepo workspace discovery, co-located tests, dual lockfiles, and ba
         "[ts]",
         'source_roots = ["packages/alpha", "scripts/lint-skill", "shared"]',
         'extra_allowed_tool_configs = [".npmrc", "shared/package.json"]',
-        'allowed_js_paths = ["scripts/lint-skill"]',
+        'allowed_js_paths = ["scripts/lint-skill/"]',
         'extra_protected_paths = ["scripts/custom-gate.sh"]',
       ].join("\n"),
     });

@@ -26,7 +26,7 @@ export function policyPath(raw: string, key: string, tree?: PolicyTree): string 
   if (tree && !matchesEntry(tree, key, value, normalized)) {
     throw new Error(`${error}: no matching file in the trusted tree.`);
   }
-  return normalized;
+  return key === "allowed_js_paths" && value.endsWith("/") ? normalized + "/" : normalized;
 }
 
 function matchesEntry(tree: PolicyTree, key: string, value: string, rel: string): boolean {
