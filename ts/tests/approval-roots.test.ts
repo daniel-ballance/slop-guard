@@ -6,7 +6,7 @@ import { approvalFor, readApproval } from "../src/approval-record.ts";
 import { approve } from "../src/approve.ts";
 import { changesToApprove } from "../src/config-selection.ts";
 import { evaluateCheck } from "../src/index.ts";
-import { capture, commit, recordApproval, repo } from "./policy-repo.ts";
+import { capture, cloneRepo, commit, recordApproval, repo } from "./policy-repo.ts";
 
 function add(root: string, file: string, text = "export {};") {
   fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
@@ -365,4 +365,76 @@ it.each([
   commit(root);
   add(root, "slop-guard.toml", policy);
   expect(changesToApprove(root, "HEAD").slice(1)).toEqual([{ path: "tests/", base, head }]);
+});
+
+it.each(["ignored", "empty", "emptied"])(
+  "keeps approval identical in a fresh clone with an %s test directory",
+  (state) => {
+    const root = repo("[ts]");
+    const dir = path.join(root, "tests");
+    const file = "tests/test_a.ts";
+    if (state === "ignored") add(root, ".gitignore", "tests/\n");
+    if (state === "emptied") add(root, file);
+    if (state !== "empty") commit(root);
+    execFileSync("git", ["branch", "approval-base"], { cwd: root });
+    if (state === "emptied") fs.unlinkSync(path.join(root, file));
+    if (state === "ignored") add(root, file);
+    if (state === "empty") fs.mkdirSync(dir);
+    add(root, ".github/a", "x");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    recordApproval(root, "approval-base");
+    const paths = state === "emptied" ? [".github/a", "tests/"] : [".github/a"];
+    expect(log.mock.calls.flat().slice(0, paths.length)).toEqual(
+      state === "emptied"
+        ? ["added  .github/a", "removed root  tests/ (test)"]
+        : ["added  .github/a"],
+    );
+    expect(readApproval(root, "ts")?.paths).toEqual(paths);
+    commit(root);
+    expect(fs.existsSync(dir)).toBe(true);
+    const run = capture();
+    const check = (cwd: string, base: string) =>
+      run(["check", cwd, "--base", base, "--protect-configs", "--json"]);
+    const local = check(root, "approval-base");
+    expect(local).toMatchObject({
+      code: 0,
+      json: { policy_source: "head", config_changes_allowed: paths },
+    });
+    const copy = cloneRepo(root);
+    expect(fs.existsSync(path.join(copy, "tests"))).toBe(false);
+    expect(check(copy, "origin/approval-base")).toEqual(local);
+  },
+);
+
+it("infers workspace roots and retains base sources only while visible files remain", () => {
+  const root = workspace();
+  add(root, ".gitignore", "packages/*/tests/*.tmp\n");
+  commit(root);
+  fs.unlinkSync(path.join(root, "packages/a/src/a.ts"));
+  fs.mkdirSync(path.join(root, "packages/empty"));
+  add(root, "packages/ignored/tests/only.tmp");
+  add(root, "packages/new/tests/keep.txt", "");
+  expect(changesToApprove(root, "HEAD")).toEqual([
+    { path: "packages/a/", base: "-", head: "source" },
+    { path: "packages/a/src/", base: "source", head: "-" },
+    { path: "packages/new/", base: "-", head: "source" },
+    { path: "packages/new/tests/", base: "-", head: "test" },
+  ]);
+  execFileSync("git", ["add", "-f", "packages/ignored/tests/only.tmp"], { cwd: root });
+  expect(changesToApprove(root, "HEAD")).toContainEqual({
+    path: "packages/ignored/tests/",
+    base: "-",
+    head: "test",
+  });
+});
+
+it("does not retain a base source through a linked ancestor", () => {
+  const root = workspace();
+  fs.renameSync(path.join(root, "packages/a"), path.join(root, "other"));
+  fs.symlinkSync("../other", path.join(root, "packages/a"));
+  expect(changesToApprove(root, "HEAD")).toContainEqual({
+    path: "packages/a/src/",
+    base: "source",
+    head: "-",
+  });
 });

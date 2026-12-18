@@ -58,3 +58,10 @@ export function recordApproval(root: string, base = "HEAD") {
     output?.mockRestore();
   }
 }
+
+export function cloneRepo(root: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "approval-clone-"));
+  dirs.push(dir);
+  execFileSync("git", ["clone", "-q", root, dir]);
+  return dir;
+}

@@ -6,13 +6,12 @@ import {
   readApproval,
 } from "./approval-record.ts";
 import { approvalObjects } from "./approval-blobs.ts";
-import { diskVisibility, diskExclusions } from "./files-visibility.ts";
+import { approvalRootFiles, diskVisibility, diskExclusions } from "./files-visibility.ts";
 import { checkProtectedConfigChanges } from "./checks/protected-changes.ts";
 import fs from "node:fs";
 import path from "node:path";
 import {
   findAncestorPolicyRoot,
-  isUnderAny,
   loadConfig,
   loadWorkingConfig,
   type SlopGuardConfig,
@@ -136,7 +135,13 @@ function fullDiff(
   { base, commit, visibility, objects }: Base,
   mode: "check" | "approve",
 ) {
-  const config = approvedConfig(root, base, objects.submodules, mode);
+  const files = approvalRootFiles(root, visibility, objects.submodules);
+  const head = loadWorkingConfig(root, {
+    submodules: objects.submodules,
+    inferenceFiles: files,
+    workspaceLogLevel: mode === "check" ? "error" : "warn",
+  });
+  const config = approvedConfig(root, base, head, files);
   const { rows } = checkProtectedConfigChanges(root, commit, base, {
     protectConfigs: true,
     visibility,
@@ -167,15 +172,11 @@ function recordFinding(message: string) {
 function approvedConfig(
   root: string,
   base: SlopGuardConfig,
-  submodules: ReadonlySet<string>,
-  mode: "check" | "approve",
+  head: SlopGuardConfig,
+  files: readonly string[],
 ) {
-  const head = loadWorkingConfig(root, submodules, mode === "check" ? "error" : "warn");
   if (head.hasExplicitSourceRoots || base.hasExplicitSourceRoots) return head;
-  const modules = [...submodules];
-  const retained = base.sourceRoots.filter(
-    (dir) => !isUnderAny(dir, modules) && dirExists(root, dir, null),
-  );
+  const retained = base.sourceRoots.filter((dir) => dirExists(root, dir, files));
   return { ...head, sourceRoots: [...new Set([...retained, ...head.sourceRoots])].toSorted() };
 }
 
