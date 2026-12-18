@@ -56,6 +56,10 @@ function boundary(importer: string, line: number, target: string) {
   });
 }
 
+function treeFiles(inventory: readonly string[]) {
+  const files = new Set(inventory);
+  return (file: string) => files.has(file);
+}
 function extraFiles(root: string) {
   const base = fs.realpathSync(root);
   const cache = new Map<string, boolean>();
@@ -110,7 +114,7 @@ export function productionGraph(
     new Set([...all, ...inventory.filter(code)]),
     policy,
     list,
-    input.root ? extraFiles(input.root) : undefined,
+    input.root ? extraFiles(input.root) : treeFiles(inventory),
   );
   const production = new Set(regular);
 

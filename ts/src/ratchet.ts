@@ -12,6 +12,7 @@ import {
   type FindingRecord,
 } from "./findings.ts";
 import { gitDiffRenames } from "./git.ts";
+import type { DiscoveredFiles } from "./files.ts";
 import { scanGitCommit, scanWorkingTree } from "./scan.ts";
 
 export interface CheckOptions {
@@ -22,6 +23,7 @@ export interface CheckOptions {
 }
 
 export interface CheckResult extends PolicySelection {
+  readonly discovered: DiscoveredFiles;
   readonly ok: boolean;
   readonly violations: readonly Finding[];
   readonly grandfatheredCount: number;
@@ -232,6 +234,7 @@ export function evaluateCheck(
       resolvedCount: 0,
       waivedCount,
       ...policy,
+      discovered: headScan.discovered,
       unsupportedFiles: headScan.unsupportedFiles,
     };
   }
@@ -249,6 +252,7 @@ export function evaluateCheck(
     resolvedCount: diff.resolvedCount,
     waivedCount,
     ...policy,
+    discovered: headScan.discovered,
     unsupportedFiles: headScan.unsupportedFiles,
   };
 }

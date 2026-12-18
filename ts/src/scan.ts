@@ -48,6 +48,7 @@ import { findUnscannedCodeFiles } from "./unscanned.ts";
 import { productionGraph } from "./checks/production-graph.ts";
 
 export interface ScanReport {
+  readonly discovered: DiscoveredFiles;
   readonly findings: readonly Finding[];
   readonly sourceFileCount: number;
   readonly testFileCount: number;
@@ -244,6 +245,7 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
   );
 
   return {
+    discovered,
     findings: filtered,
     sourceFileCount: production.size,
     testFileCount: discovered.testFiles.length,

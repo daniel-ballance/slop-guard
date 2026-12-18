@@ -227,3 +227,12 @@ it("blocks package entries outside the target without reading them", () => {
     }),
   );
 });
+
+it("does not substitute code siblings for existing data assets", () => {
+  const hits = scan({
+    "src/a.ts": 'import "../asset.json?raw";',
+    "asset.json": "{}",
+    "asset.json.ts": "export const value:any=0;",
+  });
+  expect(hits).toEqual([]);
+});

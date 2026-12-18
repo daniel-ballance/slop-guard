@@ -227,14 +227,33 @@ function stringName(v: AstNode, b: Bindings) {
 function loopName(id: AstNode, b: Bindings) {
   const parent = b.parent.get(id);
   const tuple = parent?.type === "ArrayPattern";
-  const decl = tuple ? b.parent.get(parent) : parent;
-  const statement = decl && b.parent.get(decl);
-  const loop = statement && b.parent.get(statement);
-  if (!loop || loop["left"] !== statement) return false;
+  const loop = parentLoop(tuple ? b.parent.get(parent) : parent, b);
+  if (!loop) return false;
   if (loop.type === "ForInStatement") return !tuple;
   const right = getNodeProp(loop, "right");
   if (loop.type !== "ForOfStatement" || !right) return false;
+  if (!tuple && stringArray(right, b)) return true;
   return stringElements(b.value(right), tuple ? parent : null, id, b);
+}
+function parentLoop(decl: AstNode | undefined, b: Bindings) {
+  const statement = decl && b.parent.get(decl);
+  const loop = statement && b.parent.get(statement);
+  return loop && loop["left"] === statement ? loop : null;
+}
+
+function stringArray(expr: AstNode, b: Bindings) {
+  const id = b.binding(unwrapExpr(expr));
+  const annotation = id && getNodeProp(id, "typeAnnotation");
+  const type = annotation && getNodeProp(annotation, "typeAnnotation");
+  if (!type) return false;
+  if (type.type === "TSArrayType")
+    return getNodeProp(type, "elementType")?.type === "TSStringKeyword";
+  const args = getNodeProp(type, "typeArguments");
+  return (
+    !!args &&
+    ["Array", "ReadonlyArray"].includes(nameOf(getNodeProp(type, "typeName"))) &&
+    getNodeArrayProp(args, "params")[0]?.type === "TSStringKeyword"
+  );
 }
 function stringElements(source: AstNode, parent: AstNode | null, id: AstNode, b: Bindings) {
   const tuple = parent !== null;

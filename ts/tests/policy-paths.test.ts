@@ -507,3 +507,23 @@ it("finds bare repositories under ignored output without descending into node_mo
     "dist/bare",
   ]);
 });
+
+it("uses one NUL-delimited ignore query even when checking a JUnit report", () => {
+  const root = repo({
+    ".gitignore": "output/\n",
+    "junit.xml": '<testsuites><testcase name="ok"/></testsuites>',
+  });
+  put(root, { "output/unused.txt": "ignored" });
+  const trace = path.join(root, "trace");
+  execFileSync(
+    process.execPath,
+    [path.resolve("dist/cli.js"), "check", ".", "--base", "HEAD", "--junit", "junit.xml"],
+    { cwd: root, env: { ...process.env, GIT_TRACE: trace } },
+  );
+  expect(
+    fs
+      .readFileSync(trace, "utf8")
+      .split("\n")
+      .filter((line) => line.includes("git check-ignore")),
+  ).toHaveLength(1);
+});

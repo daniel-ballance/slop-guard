@@ -186,3 +186,11 @@ it("distinguishes string names from opaque options in Node bindings", () => {
   expect(parsed.errors).toEqual([]);
   expect(checkTestIntegrity(parsed, config).map((f) => f.line)).toEqual([8, 9, 10, 11]);
 });
+
+it("recognizes Node names from annotated string arrays", () => {
+  const file = parseSource(
+    "tests/names.ts",
+    'import test from "node:test";function run(names: string[], more: Array<string>){for(const x of names)test(x,fn);for(const y of more)test(y,fn)}',
+  );
+  expect(checkTestIntegrity(file, config)).toEqual([]);
+});

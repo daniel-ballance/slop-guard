@@ -76,7 +76,7 @@ function runCheckCommand(argv: readonly string[]): number {
   });
   const { config } = result;
   const versionErr = checkRequiredVersion(config.requiredVersion);
-  const gates = runOptionalGates(targetRoot, config, {
+  const gates = runOptionalGates(targetRoot, config, result.discovered, {
     junit: values.junit,
     minTestsRaw: values["min-tests"],
     strykerReport: values["stryker-report"],

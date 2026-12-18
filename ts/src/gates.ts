@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { SlopGuardConfig } from "./config.ts";
-import { discoverFilesOnDisk } from "./files.ts";
+import type { DiscoveredFiles } from "./files.ts";
 import type { Finding } from "./findings.ts";
 import { evaluateJunitXml, type JunitSummary } from "./gates-junit.ts";
 import { evaluateStrykerReport } from "./gates-stryker.ts";
@@ -42,12 +42,16 @@ function reportFile(root: string, name: string, seen: Set<string>, latest: numbe
   return file;
 }
 
-export function runOptionalGates(root: string, config: SlopGuardConfig, args: GateArgs) {
+export function runOptionalGates(
+  root: string,
+  config: SlopGuardConfig,
+  inventory: DiscoveredFiles,
+  args: GateArgs,
+) {
   const gatePayload: Record<string, unknown> = {};
   const findings: Finding[] = [];
   const { junit, minTestsRaw, strykerReport, strykerMinScoreRaw } = validateArgs(args);
   if (!junit.length && !strykerReport.length) return { gatePayload, findings };
-  const inventory = discoverFilesOnDisk(root, config);
   const seen = new Set<string>();
   const reports = new Map<string, JunitSummary>();
   const tests = new Set(inventory.testFiles.map((f) => path.resolve(root, f)));

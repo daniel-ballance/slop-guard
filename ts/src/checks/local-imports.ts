@@ -169,10 +169,14 @@ export class LocalImports {
   resolve(importer: string, raw: string) {
     const spec = decoded(raw);
     const external = new Set<string>();
-    const trusted = localBases(importer, spec, this.#policy, external).flatMap(candidates);
+    const variants = (base: string) => {
+      const ext = posix.extname(base).toLowerCase();
+      return ext && !extensions.includes(ext) && this.#extra?.(base) ? [base] : candidates(base);
+    };
+    const trusted = localBases(importer, spec, this.#policy, external).flatMap(variants);
     const possible = new Set(trusted);
     if (this.#manifests !== this.#policy) {
-      for (const p of localBases(importer, spec, this.#manifests, external).flatMap(candidates))
+      for (const p of localBases(importer, spec, this.#manifests, external).flatMap(variants))
         possible.add(p);
     }
     if (spec.startsWith("#") && !possible.size)
