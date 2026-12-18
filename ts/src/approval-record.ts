@@ -21,7 +21,7 @@ interface Row {
   readonly head: string;
 }
 
-function comparePaths(left: string, right: string) {
+export function comparePaths(left: string, right: string) {
   return Buffer.compare(Buffer.from(left), Buffer.from(right));
 }
 

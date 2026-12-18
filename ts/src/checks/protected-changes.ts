@@ -1,5 +1,5 @@
 import type { approvalObjects } from "../approval-blobs.ts";
-import { APPROVAL_FILE, validateApprovalPath } from "../approval-record.ts";
+import { APPROVAL_FILE, comparePaths, validateApprovalPath } from "../approval-record.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { isUnderAny, type SlopGuardConfig } from "../config.ts";
@@ -153,7 +153,9 @@ export function checkProtectedConfigChanges(
     }
   }
   selected.delete(APPROVAL_FILE);
-  const rows = objects.rows([...selected].toSorted()).filter((row) => row.base !== row.head);
+  const rows = objects
+    .rows([...selected].toSorted(comparePaths))
+    .filter((row) => row.base !== row.head);
   const findings = rows.map(({ path: file }) =>
     protectedFinding(root, file, config, weakened.has(file)),
   );

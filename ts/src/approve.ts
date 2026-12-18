@@ -21,12 +21,11 @@ function showReview(root: string, ref: string, rows: ReturnType<typeof changesTo
     const change = row.base === "-" ? "added" : row.head === "-" ? "deleted" : "modified";
     console.log(`${change}  ${row.path}`);
   }
-  const dir = path.relative(process.cwd(), root);
-  const git = dir ? "git -C " + quote(dir) : "git";
-  const paths = rows.map((row) => quote(row.path)).join(" ");
-  console.log(`Review with: ${git} diff ${quote(ref)} -- ${paths}`);
-  if (rows.some((row) => row.base === "-"))
-    console.log("Read any untracked files directly. Git diff omits them.");
+  const paths = rows
+    .map(({ path: file }) => quote(/^:|[*?[\\]/.test(file) ? ":(literal)" + file : file))
+    .join(" ");
+  console.log("Review with: git -C " + quote(root) + " diff " + quote(ref) + " -- " + paths);
+  console.log("Read any untracked files directly. Git diff omits them.");
 }
 
 export function approve(

@@ -198,7 +198,7 @@ function runDoctorCommand(argv: readonly string[]): number {
 }
 
 const APPROVAL_HELP =
-  "An owner reviews the listed paths, runs slop-guard-ts approve [path] --base <ref> at a terminal and commits slop-guard.approval. A matching record applies the head policy to both scans.";
+  "slop-guard.approval records owner approval of the exact protected changes and applies the head policy to both scans when it matches. After review, a person at a terminal must run slop-guard-ts approve [path] --base <ref> and commit the record.";
 
 const USAGE: Readonly<Record<string, string>> = {
   check:
