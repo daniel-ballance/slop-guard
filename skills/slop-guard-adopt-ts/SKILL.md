@@ -1,54 +1,62 @@
 ---
 name: slop-guard-adopt-ts
-description: Progressively adopt slop-guard-ts in a greenfield or brownfield TypeScript (and optional React) repository with zero baseline-file churn.
+description: Progressively adopt slop-guard-ts in a greenfield or brownfield TypeScript (and optional React) repository with isolated execution and owner-approved policy changes.
 ---
 
 # Adopting `slop-guard-ts`
 
-Follow this staged workflow so the first PR stays green with zero legacy code rewrites.
+Follow this staged workflow so the first PR stays green with zero legacy code rewrites. Never add `slop-guard-ts` to the target repository's `package.json` or lockfile; build it from a separate pinned checkout of `daniel-ballance/slop-guard` at `5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5`:
+
+```bash
+(cd "$SLOP_GUARD_DIR/ts" && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
+SLOP_GUARD_TS="$SLOP_GUARD_DIR/ts/dist/cli.js"
+```
 
 ## 1. Inspect the Repository First (Read-Only)
 
-Run `doctor` from an isolated `slop-guard-ts` checkout or trusted action:
-
 ```bash
-slop-guard-ts doctor .
+node "$SLOP_GUARD_TS" doctor .
 ```
 
-Check:
+Check `workspaces`, `source_roots`, `test_roots`, `lockfile` (dual `pnpm-lock.yaml` + `package-lock.json` requires `authoritative_lockfile`; for a workspace member, run from the enclosing workspace root), `react` (`detected` vs. `enabled`), `unsupported` files, and `unscanned` code files.
 
-* `workspaces` and `source_roots` (pnpm/npm workspaces vs. flat `src/`).
-* `lockfile` (`pnpm-lock.yaml` or `package-lock.json` for semver shim retirement). If the package is a member of a parent pnpm workspace, `doctor` reports the ancestor `pnpm-lock.yaml`; run `slop-guard-ts check` from the workspace root (not the nested member directory) when validating lockfile-backed shim retirement.
-* `unsupported` files (e.g., `.svelte`, `.vue`, `.astro`): record them explicitly rather than assuming full UI coverage.
-* `react` status: `doctor` distinguishes `detected` (`package.json` depends on React) from `enabled` (`[ts].react` in `slop-guard.toml`). Verify where UI files live (e.g., `src/interfaces/ui` vs. `src/renderer`).
-
-## 2. Dry-Run Initialization
+## 2. Preview and Initialize
 
 ```bash
-slop-guard-ts init --dry-run --github .
+node "$SLOP_GUARD_TS" init . --dry-run --github
+node "$SLOP_GUARD_TS" init . --github
 ```
 
-Pass `--react` only if the repository ships React UI code. Verify `slop-guard.toml` uses `[ts]` and only configures role paths (`domain_paths`, `ui_paths`, `hooks_paths`, `bootstrap_paths`) that actually match real files (`empty-role-path` blocks vacuous paths). Verify `.github/workflows/slop-guard-ts.yml` pins `daniel-ballance/slop-guard/ts` by an immutable 40-char commit SHA before merging.
+Pass `--react` only if the repository ships React UI code. `init` writes `[ts]` into `slop-guard.toml` (preserving `[python]` if present) and creates `.github/workflows/slop-guard-ts.yml` pinned by 40-char commit SHA. In a Git repo, `init` inventories tracked package entry points into `source_roots`, tracked tool configurations into `extra_allowed_tool_configs`, and compiler-excluded declarations imported with `?raw` into `exclude_paths` and `extra_protected_paths`. Review every generated path and keep only role paths (`domain_paths`, `ui_paths`, `hooks_paths`, `bootstrap_paths`) that match real files (`empty-role-path` blocks vacuous paths).
 
-## 3. Prove the Differential Ratchet Against the Default Branch
-
-Never rewrite legacy files on day one. Run against your base commit SHA:
+## 3. Run the Unapproved Differential Check (Expected to Block on First Adoption)
 
 ```bash
-BASE_SHA=$(git rev-parse origin/main)
-slop-guard-ts check --base "${BASE_SHA}" --policy-ref "${BASE_SHA}" .
+node "$SLOP_GUARD_TS" check . --base origin/main --protect-configs
 ```
 
-Existing violations are grandfathered and per-entity line ceilings can shrink but never grow. Blocking findings (`syntax-error`, `no-shadow-tool-config`, `no-embedded-git-repo`, `conflicting-lockfiles`, `tracked-gitignored-file`, `shim-retirement-due`, `waiver-expired`, `protected-config-modified`) always fail immediately.
+With `--base`, policy, waivers, manifests, workspace membership, and inferred roots are read from the base commit, so adding `slop-guard.toml` and the workflow blocks with `protected-config-modified` and a first-adoption guidance message (along with any findings addressed by `init`'s new `source_roots` or `extra_allowed_tool_configs`, which take effect once approved in step 4). Fix any remaining blocking findings (`syntax-error`, `no-shadow-tool-config`, `conflicting-lockfiles`, `tracked-gitignored-file`, `shim-retirement-due`, `waiver-expired`, `missing-src-tree`); run `node "$SLOP_GUARD_TS" explain <rule>` for remediation details.
 
-## 4. Wire Two-Job CI Integrity
+## 4. Request Owner Approval for the Protected Diff
 
-* **Job 1 (Trusted Static):** Run `ts/action.yml` pinned by an immutable 40-char commit SHA with `pnpm/action-setup@v4`, `--base`, `--policy-ref` resolved to the PR base SHA, and `--protect-configs`. Never load `uses: ./ts` from the PR checkout, and do not add `slop-guard-ts` to the guarded repo's `package.json`.
-* **Job 2 (Project Execution):** Run `pnpm install --frozen-lockfile`, `tsc` (split server/UI/test tsconfigs verified independently with `--listFilesOnly`), `oxlint --type-aware --deny-warnings`, `oxfmt --check`, `knip`, and `vitest run --coverage --reporter=junit` gated with `slop-guard-ts check --junit`.
-* Protect `slop-guard.toml`, `waivers.toml`, `package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `tsconfig*.json`, `.oxlintrc.json`, `vitest.config.*`, `vite.config.*`, `scripts/check.ts`, `src/_shims/**`, and `.github/**` via root `.github/CODEOWNERS` and branch protection.
+**Never pass `--allow-config-changes` on your own authority.** Show the owner the full list of changed protected paths from step 3 (plus any generated `source_roots`, `extra_allowed_tool_configs`, and `extra_protected_paths`) and ask the owner to review and run (or explicitly approve running):
 
-## 5. Layer In Deeper Checks Over Follow-Up PRs
+```bash
+node "$SLOP_GUARD_TS" check . --base origin/main --protect-configs --allow-config-changes
+```
 
-1. Isolate pure business logic under `domain_paths` and enforce `layer_rules`.
-2. When React is enabled, add `ui_paths` + `hooks_paths` (`no-raw-use-effect`) and strict Vite React Compiler verification (`panicThreshold: "all_errors"`).
-3. Add Tier 2 live verification (`scripts/verify-live.ts` + Playwright/CDP/axe + decoded OTLP scrubbing) and Tier 3 Stryker mutation testing (`slop-guard-ts check --stryker-report`).
+Approval prints every differing protected path to stderr and applies the head `slop-guard.toml` to both base and head scans so existing debt is grandfathered while new violations fail.
+
+## 5. Wire JUnit, Stryker Mutation, and Two-Job CI Gates
+
+Static detection of test skips, early exits, and source reads is best-effort; JUnit and mutation gates are the backstops. Generate fresh reports outside the checkout and pass repeated `--junit` and `--min-tests` pairs (Vitest or `node:test`) plus `--stryker-report` and `--stryker-min-score` (once the adoption policy is merged to `origin/main`, or alongside owner approval):
+
+```bash
+node "$SLOP_GUARD_TS" check . --base origin/main --protect-configs \
+  --junit "$REPORTS/unit.xml" --min-tests 1 \
+  --stryker-report "$REPORTS/mutation.json" --stryker-min-score 0.80
+```
+
+* **Job 1 (Trusted Static):** Run `daniel-ballance/slop-guard/ts@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5` with `pnpm/action-setup`, `base-ref` set to the PR base SHA, and `protect-configs: "true"`. Never load `uses: ./ts` from a PR checkout.
+* **Job 2 (Project Execution):** Run `pnpm install --frozen-lockfile`, `tsc`, `oxlint --type-aware --deny-warnings`, `oxfmt --check`, `knip`, and tests emitting JUnit XML; layer in `domain_paths`, `layer_rules`, live verification, and Tier 3 Stryker mutation testing in follow-up PRs.
+* Protect `slop-guard.toml`, `waivers.toml`, manifests, lockfiles, configs, `scripts/check.*`, `src/_shims/**`, and `.github/**` via `.github/CODEOWNERS`.

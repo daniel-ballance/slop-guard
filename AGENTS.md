@@ -10,7 +10,7 @@ Minimal operating rules for `slop-guard` itself.
 - `action.yml` and `ts/action.yml` — Composite GitHub Actions running isolated from the target repository's dependency graph.
 - `skills/slop-guard-adopt/` and `skills/slop-guard-adopt-ts/` — Thin opt-in adoption skills.
 - `reference/` — Full Python 3.15 service exemplar (`refsvc`) consuming `slop-guard`.
-- `reference-ts/` — Full TypeScript 6 / React 19 service exemplar (`refsvc-ts`) consuming `slop-guard-ts`.
+- `reference-ts/` — Full TypeScript 7 / React 19 service exemplar (`refsvc-ts`) consuming `slop-guard-ts`.
 
 ## Verification Commands
 
@@ -36,4 +36,4 @@ cd reference-ts && node scripts/check.ts --live --mutate --formal
 1. Keep `src/slop_guard/` strictly Python 3.12+ compatible with minimal dependencies (`packaging` only in core).
 2. Keep `ts/` self-contained with zero runtime install scripts and 100% self-dogfooding compliance.
 3. Every guardrail bypass discovered in review becomes a permanent negative fixture in `tests/` or `ts/tests/`.
-4. Never grandfather parse errors, symlinks, shadow configs, embedded git dirs, tracked gitignored files, expired shims, expired waivers, or protected-config modifications in the differential ratchet.
+4. Never grandfather parse errors, symlinks, shadow configs, embedded git dirs, tracked gitignored files, test-collection tampering, expired shims, expired waivers, or unapproved protected-config modifications in the differential ratchet.
