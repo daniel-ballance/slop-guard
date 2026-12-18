@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -131,4 +132,26 @@ it("compares root kinds separately and lists a shared inferred path once", () =>
   recordApproval(root);
   expect(readApproval(root, "ts")?.paths).toEqual(["slop-guard.toml", "test/", "tests/"]);
   expect(evaluateCheck(root, undefined, options).policySource).toBe("head");
+});
+
+it("keeps indexed submodule checkouts out of workspace and test root inference", () => {
+  const root = workspace();
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  for (const dir of ["packages/sub", "tests", "packages/a/test"]) {
+    execFileSync("git", ["update-index", "--add", "--cacheinfo", "160000," + sha + "," + dir], {
+      cwd: root,
+    });
+  }
+  add(root, ".editorconfig", "root = true");
+  recordApproval(root);
+  expect(readApproval(root, "ts")?.paths).toEqual([".editorconfig"]);
+  add(root, "packages/sub/tests/data", "");
+  add(root, "packages/sub/src/data", "");
+  add(root, "packages/a/test/data", "");
+  add(root, "tests/data", "");
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    policySource: "head",
+    configChangesAllowed: [".editorconfig"],
+    config: { sourceRoots: ["packages/a/src", "src"], testRoots: [] },
+  });
 });

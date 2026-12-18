@@ -10,7 +10,13 @@ import { diskVisibility, diskExclusions } from "./files-visibility.ts";
 import { checkProtectedConfigChanges } from "./checks/protected-changes.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { findAncestorPolicyRoot, loadConfig, type SlopGuardConfig } from "./config.ts";
+import {
+  findAncestorPolicyRoot,
+  isUnderAny,
+  loadConfig,
+  loadWorkingConfig,
+  type SlopGuardConfig,
+} from "./config.ts";
 import { findUnscannedCodeFiles } from "./unscanned.ts";
 import { createFinding, type Finding } from "./findings.ts";
 import {
@@ -111,7 +117,7 @@ function newRootRows(base: SlopGuardConfig, config: SlopGuardConfig) {
 }
 
 function fullDiff(root: string, { base, commit, visibility, objects }: Base) {
-  const config = approvedConfig(root, base, loadConfig(root));
+  const config = approvedConfig(root, base, objects.submodules);
   const { rows } = checkProtectedConfigChanges(root, commit, base, {
     protectConfigs: true,
     visibility,
@@ -139,9 +145,13 @@ function recordFinding(message: string) {
   });
 }
 
-function approvedConfig(root: string, base: SlopGuardConfig, head: SlopGuardConfig) {
+function approvedConfig(root: string, base: SlopGuardConfig, submodules: ReadonlySet<string>) {
+  const head = loadWorkingConfig(root, submodules);
   if (head.hasExplicitSourceRoots || base.hasExplicitSourceRoots) return head;
-  const retained = base.sourceRoots.filter((dir) => fs.existsSync(path.join(root, dir)));
+  const modules = [...submodules];
+  const retained = base.sourceRoots.filter(
+    (dir) => !isUnderAny(dir, modules) && fs.existsSync(path.join(root, dir)),
+  );
   return { ...head, sourceRoots: [...new Set([...retained, ...head.sourceRoots])].toSorted() };
 }
 
