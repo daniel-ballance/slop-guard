@@ -577,3 +577,20 @@ it.each([true, false])("uses link text despite unmerged stages with core.fileMod
   fs.symlinkSync("../src/./a.ts", target);
   expect(evaluateCheck(root, undefined, options).policySource).toBe("base");
 });
+
+it.each(["absent", "directory"])(
+  "requires resolved stages when a protected file is replaced or missing (%s)",
+  (state) => {
+    const { root, file, target } = conflictedFile(true);
+    fs.unlinkSync(target);
+    if (state === "directory") fs.mkdirSync(target);
+    const run = capture();
+    for (const command of [["check", "--protect-configs"], ["approve"]]) {
+      expect(run([...command, root, "--base", "HEAD"])).toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining("Unresolved index entry: " + file),
+      });
+    }
+    expect(readApproval(root, "ts")).toBeNull();
+  },
+);
