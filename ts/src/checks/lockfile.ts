@@ -6,6 +6,7 @@ import path from "node:path";
 import semver from "semver";
 import { parse as parseYaml } from "yaml";
 import { normalizeRelPath, type AuthoritativeLockfile } from "../config.ts";
+import { DEP_GROUPS, lockPath, npmVersions } from "./lock-shape.ts";
 import { isRecord } from "../syntax.ts";
 
 export interface LockfileSnapshot {
@@ -23,7 +24,6 @@ export type VersionLookupResult =
   | { readonly status: "error"; readonly reason: string };
 
 const PNPM_VERSIONS = new Set<unknown>([9, "9.0"]);
-const DEP_GROUPS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 const CONFLICT_PREFIX = "__CONFLICT__:";
 
 function makeSnapshot(
@@ -91,7 +91,7 @@ function parsePnpmLock(text: string, importerPrefix: string): LockfileSnapshot {
     if (!isRecord(raw) || !Object.keys(raw).length)
       throw new Error("Expected nonempty importers mapping");
     for (const [key, value] of Object.entries(raw)) {
-      const normalized = key === "." ? "" : normalizeRelPath(key);
+      const normalized = lockPath(key, ".");
       if (!isRecord(value) || !key || importers.has(normalized))
         throw new Error(`Invalid importer '${key}'`);
       importers.set(normalized, extractImporterDeps(value));
@@ -116,20 +116,9 @@ function parseNpmLock(text: string, importerPrefix: string): LockfileSnapshot {
     if (!isRecord(parsed) || (parsed["lockfileVersion"] !== 2 && parsed["lockfileVersion"] !== 3)) {
       throw new Error("Expected lockfileVersion 2 or 3");
     }
-    const packagesByPath = new Map<string, string>();
-    const raw = parsed["packages"];
-    if (!isRecord(raw)) throw new Error("Expected packages mapping");
-    for (const [key, entry] of Object.entries(raw)) {
-      if (!isRecord(entry)) throw new Error(`Invalid package entry '${key}'`);
-      const version = entry["version"];
-      if (version === undefined) continue;
-      if (typeof version !== "string" || !version.trim())
-        throw new Error(`Invalid version for '${key}'`);
-      packagesByPath.set(normalizeRelPath(key), version);
-    }
     return {
       ...makeSnapshot("npm", "package-lock.json", importerPrefix, null),
-      npmPackagesByPath: packagesByPath,
+      npmPackagesByPath: npmVersions(parsed["packages"]),
     };
   } catch (error: unknown) {
     return parseFailure("npm", "package-lock.json", importerPrefix, error);
