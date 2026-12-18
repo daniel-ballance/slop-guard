@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="empty" time="0.000219" classname="test" file="/repo/empty.test.mjs"/>
+	<testcase name="also" time="0.000148" classname="test" file="/repo/empty.test.mjs"/>
+	<!-- tests 1 -->
+	<!-- suites 1 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 30.813769 -->
+</testsuites>

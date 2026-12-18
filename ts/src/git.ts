@@ -2,6 +2,7 @@
  * Hardened NUL-delimited Git helpers blocking embedded bare-repo/fsmonitor execution.
  */
 
+import { devNull } from "node:os";
 import { execFileSync } from "node:child_process";
 
 /**
@@ -29,19 +30,34 @@ const HARDENED_GIT_FLAGS: readonly string[] = [
   "core.hooksPath=/dev/null",
   "-c",
   "core.sshCommand=false",
+  "-c",
+  "core.excludesFile=" + devNull,
 ];
 
-function runGit(root: string, args: readonly string[]): ExecResult {
+export function runGit(root: string, args: readonly string[], input?: string): ExecResult {
   try {
     const stdout = execFileSync("git", [...HARDENED_GIT_FLAGS, ...args], {
       cwd: root,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" },
-      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: devNull,
+        GIT_OPTIONAL_LOCKS: "0",
+      },
+      input,
+      stdio: ["pipe", "pipe", "pipe"],
     });
     return { ok: true, stdout, stderr: "" };
   } catch (error: unknown) {
+    if (
+      args[0] === "check-ignore" &&
+      error instanceof Error &&
+      "status" in error &&
+      error.status === 1
+    )
+      return { ok: true, stdout: "", stderr: "" };
     const errObj =
       typeof error === "object" && error !== null
         ? (error as { stderr?: unknown; message?: unknown })
@@ -94,6 +110,25 @@ export function resolveMergeBase(root: string, baseRef: string): string {
     );
   }
   return res.stdout.trim();
+}
+
+export function readBlobBatch(root: string, ids: readonly string[]): Buffer {
+  try {
+    return execFileSync("git", [...HARDENED_GIT_FLAGS, "cat-file", "--batch"], {
+      cwd: root,
+      input: ids.join("\n") + "\n",
+      maxBuffer: 65 * 1024 * 1024,
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: devNull,
+        GIT_OPTIONAL_LOCKS: "0",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  } catch {
+    throw new GitTrustError("Failed to read Git blob batch.");
+  }
 }
 
 function resolveGitPrefix(root: string): string {
@@ -178,10 +213,8 @@ export function listTrackedGitignoredFiles(root: string): readonly string[] {
   if (!isGitRepo(root)) {
     return [];
   }
-  const res = runGit(root, ["ls-files", "-c", "-i", "--exclude-standard", "-z"]);
-  if (!res.ok) {
-    return [];
-  }
+  const res = runGit(root, ["ls-files", "-c", "-i", "--exclude-per-directory=.gitignore", "-z"]);
+  if (!res.ok) throw new GitTrustError(`Failed to list tracked ignored files: ${res.stderr}`);
   return res.stdout.split("\0").filter((item) => item.length > 0);
 }
 
@@ -240,11 +273,20 @@ export function gitDiffChangedPaths(
   if (!res.ok) {
     throw new GitTrustError(`Failed to list changed paths from ${baseSha}: ${res.stderr}`);
   }
-  const untracked = runGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  const untracked = runGit(root, [
+    "ls-files",
+    "--full-name",
+    "--others",
+    "--exclude-per-directory=.gitignore",
+    "-z",
+    "--",
+    ":/",
+  ]);
+  if (!untracked.ok) throw new GitTrustError("Failed to list untracked files: " + untracked.stderr);
   const scoped = new Set<string>();
   const repoWide = new Set<string>();
 
-  for (const item of res.stdout.split("\0")) {
+  for (const item of [...res.stdout.split("\0"), ...untracked.stdout.split("\0")]) {
     if (item.length === 0) {
       continue;
     }
@@ -254,13 +296,24 @@ export function gitDiffChangedPaths(
       scoped.add(stripped);
     }
   }
-  if (untracked.ok) {
-    for (const item of untracked.stdout.split("\0")) {
-      if (item.length > 0) {
-        scoped.add(item);
-        repoWide.add(`${prefix}${item}`);
-      }
-    }
-  }
   return { scoped: [...scoped].toSorted(), repoWide: [...repoWide].toSorted() };
+}
+
+/**
+ * Independent member scans also protect ignored inputs at the repository root.
+ */
+export function ignoredRootConfigs(root: string, paths: readonly string[]) {
+  if (!getGitPrefix(root) || paths.length === 0) return [];
+  const result = runGit(root, [
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-per-directory=.gitignore",
+    "--full-name",
+    "-z",
+    "--",
+    ...paths.map((p) => ":(top,literal)" + p),
+  ]);
+  if (!result.ok) throw new GitTrustError("Could not enumerate ignored configs: " + result.stderr);
+  return result.stdout.split("\0").filter(Boolean);
 }

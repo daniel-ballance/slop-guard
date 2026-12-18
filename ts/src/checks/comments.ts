@@ -1,7 +1,9 @@
 /**
  * Strict comment ban: zero line comments, non-JSDoc block comments, body-level JSDoc, pseudo-comments, or suppressions.
+ * Checked JavaScript has no type syntax, so type-only JSDoc is allowed inside its bodies.
  */
 
+import { checkDirective, checkedJs } from "./checked-js.ts";
 import { isUnderAny, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import {
@@ -61,10 +63,25 @@ function isAllowedMagicComment(
   if (comment.type === "Block") {
     return config.allowedMagicComments.includes(comment.value.trim());
   }
+  if (comment.value.trim() === "@ts-check" && checkDirective(parsed, comment.start)) return true;
   return (
     TRIPLE_SLASH_TYPES_RE.test(comment.value.trim()) &&
     isUnderAny(parsed.relPath, config.allowedAmbientPaths)
   );
+}
+
+const TYPE_TAG_LINE_RE =
+  /^@(?:type|satisfies|returns?|this|param|template)\s*(?:\{.*\})?\s*[\w$.[\]]*$/;
+
+function isTypeOnlyJsDoc(comment: RawComment): boolean {
+  if (!isValidJsDocBlock(comment)) {
+    return false;
+  }
+  const lines = comment.value
+    .split("\n")
+    .map((line) => line.replace(/^\s*\*?\s*/, "").trim())
+    .filter((line) => line.length > 0);
+  return lines.every((line) => TYPE_TAG_LINE_RE.test(line));
 }
 
 function isModuleLeadingJsDoc(text: string, comment: RawComment): boolean {
@@ -94,10 +111,11 @@ function classifyDisallowedComment(
   comment: RawComment,
   parsed: ParsedSource,
   config: SlopGuardConfig,
-  declarationStarts: ReadonlySet<number>,
+  scope: { readonly declarationStarts: ReadonlySet<number>; readonly checked: boolean },
 ): Finding | null {
+  const { declarationStarts, checked } = scope;
   const line = offsetToLine(parsed.lineStarts, comment.start);
-  const fp = comment.value.trim().slice(0, 80);
+  const fp = comment.type + ":" + comment.value.trim().replace(/\s+/g, " ");
   if (SUPPRESSION_DIRECTIVE_RE.test(comment.value)) {
     return createFinding({
       rule: "no-inline-suppression",
@@ -123,12 +141,15 @@ function classifyDisallowedComment(
   if (isDeclarationAttachedJsDoc(parsed, comment, declarationStarts)) {
     return null;
   }
+  if (checked && isTypeOnlyJsDoc(comment)) {
+    return null;
+  }
   const detail =
     comment.type === "Line"
-      ? "Line comment is banned in `src/`."
+      ? "Line comment is banned in source files."
       : isValidJsDocBlock(comment)
         ? "Body-level JSDoc comment is banned; JSDoc is allowed only on top-level/member declarations."
-        : "Non-JSDoc block comment is banned in `src/`.";
+        : "Non-JSDoc block comment is banned in source files.";
   return createFinding({
     rule: "no-comments",
     path: parsed.relPath,
@@ -170,8 +191,8 @@ function checkStringPseudoComments(parsed: ParsedSource): readonly Finding[] {
           rule: "no-comments",
           path: parsed.relPath,
           line: offsetToLine(parsed.lineStarts, node.start ?? 0),
-          fingerprint: textVal.slice(0, 80),
-          message: "Bare string-statement pseudo-comment is banned in `src/`.",
+          fingerprint: "string:" + textVal,
+          message: "Bare string-statement pseudo-comment is banned in source files.",
         }),
       );
     }
@@ -182,14 +203,28 @@ function checkStringPseudoComments(parsed: ParsedSource): readonly Finding[] {
 /**
  * Inspect every raw oxc-parser comment and pseudo-comment statement in a source file.
  */
-export function checkComments(parsed: ParsedSource, config: SlopGuardConfig): readonly Finding[] {
+export function checkComments(
+  parsed: ParsedSource,
+  config: SlopGuardConfig,
+  verifiedHeader?: string,
+): readonly Finding[] {
   if (isUnderAny(parsed.relPath, config.shimPaths)) {
     return [];
   }
-  const declarationStarts = collectDeclarationStarts(parsed.program);
+  const scope = {
+    declarationStarts: collectDeclarationStarts(parsed.program),
+    checked: checkedJs(parsed),
+  };
   const findings: Finding[] = [];
   for (const comment of parsed.comments) {
-    const finding = classifyDisallowedComment(comment, parsed, config, declarationStarts);
+    const finding = classifyDisallowedComment(comment, parsed, config, scope);
+    if (
+      verifiedHeader &&
+      comment.start === 0 &&
+      finding?.rule === "no-comments" &&
+      parsed.text.slice(0, comment.end) === verifiedHeader
+    )
+      continue;
     if (finding !== null) {
       findings.push(finding);
     }

@@ -2,6 +2,7 @@
  * Normalized diagnostic findings matching Python slop-guard's JSON and ratchet contract.
  */
 
+import { createHash } from "node:crypto";
 import { RULE_CATALOG, type RuleDoc } from "./rule-catalog.ts";
 
 export { RULE_CATALOG, type RuleDoc };
@@ -51,7 +52,9 @@ export function createFinding(input: FindingInput): Finding {
     line: input.line,
     message: input.message,
     symbol: input.symbol ?? "",
-    fingerprint: input.fingerprint ?? "",
+    fingerprint: input.fingerprint
+      ? createHash("sha256").update(input.fingerprint).digest("hex")
+      : "",
     metricValue: input.metricValue ?? null,
     blocking: input.blocking ?? defaultBlocking,
   };
@@ -60,10 +63,11 @@ export function createFinding(input: FindingInput): Finding {
 /**
  * Render a concise diagnostic string matching Python slop-guard output.
  */
-export function formatFinding(finding: Finding): string {
+export function formatFinding(finding: Finding, width = 12): string {
+  const digest = finding.fingerprint ? " [" + finding.fingerprint.slice(0, width) + "]" : "";
   const loc = `${finding.path}:${String(finding.line)}`;
   const sym = finding.symbol.length > 0 ? ` (${finding.symbol})` : "";
-  return `${loc}${sym}: [${finding.rule}] ${finding.message}`;
+  return `${loc}${sym}: [${finding.rule}] ${finding.message}${digest}`;
 }
 
 /**
@@ -89,4 +93,15 @@ export function ratchetKey(finding: Finding, canonicalPath?: string): string {
   const resolvedPath = canonicalPath ?? finding.path;
   const fp = finding.metricValue !== null ? "" : finding.fingerprint;
   return JSON.stringify([finding.rule, resolvedPath, finding.symbol, fp]);
+}
+
+export function displayWidth(findings: readonly Finding[]): number {
+  const digests = [...new Set(findings.map((f) => f.fingerprint))].toSorted();
+  let width = 12;
+  for (const [i, value] of digests.entries()) {
+    const prior = digests[i - 1];
+    if (!prior) continue;
+    while (value.slice(0, width) === prior.slice(0, width)) width++;
+  }
+  return width;
 }

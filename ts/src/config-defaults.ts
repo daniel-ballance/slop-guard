@@ -2,6 +2,8 @@
  * Policy interfaces and default constants for slop-guard-ts.
  */
 
+import type { GeneratedCopy } from "./checks/generated-copies.ts";
+
 export interface Waiver {
   readonly rule: string;
   readonly path: string;
@@ -15,6 +17,8 @@ export interface LayerRule {
   readonly forbid: readonly string[];
 }
 
+export type AuthoritativeLockfile = "pnpm-lock.yaml" | "package-lock.json";
+
 export interface SlopGuardConfig {
   readonly sourceRoots: readonly string[];
   readonly testRoots: readonly string[];
@@ -25,7 +29,10 @@ export interface SlopGuardConfig {
   readonly hooksPaths: readonly string[];
   readonly sanitizerPaths: readonly string[];
   readonly allowedAmbientPaths: readonly string[];
+  readonly generatedCopies: readonly GeneratedCopy[];
+  readonly allowedJsPaths: readonly string[];
   readonly guardrailsTestExemptPaths: readonly string[];
+  readonly explicitToolConfigs: readonly string[];
   readonly allowedToolConfigs: readonly string[];
   readonly excludePaths: readonly string[];
   readonly domainAllowedImports: readonly string[];
@@ -34,6 +41,7 @@ export interface SlopGuardConfig {
   readonly allowedMagicComments: readonly string[];
   readonly protectedPaths: readonly string[];
   readonly disabledRules: readonly string[];
+  readonly authoritativeLockfile: AuthoritativeLockfile | null;
   readonly react: boolean;
   readonly reactCompiler: boolean;
   readonly failOnUnsupportedExtensions: boolean;
@@ -48,6 +56,7 @@ export interface SlopGuardConfig {
   readonly minCloneLineLength: number;
   readonly requiredVersion: string | null;
   readonly policySha: string | null;
+  readonly hasTsPolicy: boolean;
   readonly waivers: readonly Waiver[];
 }
 
@@ -61,15 +70,20 @@ export const KNOWN_TS_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "hooks_paths",
   "sanitizer_paths",
   "allowed_ambient_paths",
+  "allowed_js_paths",
+  "generated_copies",
   "guardrails_test_exempt_paths",
   "allowed_tool_configs",
+  "extra_allowed_tool_configs",
   "exclude_paths",
   "domain_allowed_imports",
   "ui_forbidden_imports",
   "layer_rules",
   "allowed_magic_comments",
   "protected_paths",
+  "extra_protected_paths",
   "disabled_rules",
+  "authoritative_lockfile",
   "react",
   "react_compiler",
   "fail_on_unsupported_extensions",
@@ -86,6 +100,7 @@ export const KNOWN_TS_CONFIG_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const SHARED_TOOL_CONFIG_FILES: readonly string[] = [
+  ".editorconfig",
   "package.json",
   "pnpm-workspace.yaml",
   "slop-guard.toml",
@@ -109,35 +124,34 @@ export const DEFAULT_ALLOWED_TOOL_CONFIGS: readonly string[] = [...SHARED_TOOL_C
 
 export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
   ...SHARED_TOOL_CONFIG_FILES,
+  ".npmrc",
+  ".pnpmfile.cjs",
   "pnpm-lock.yaml",
   "package-lock.json",
+  ".gitignore",
   ".eslintignore",
   ".prettierignore",
   "scripts/check.ts",
+  "scripts/check.sh",
   ".github",
 ];
 
-export const GLOBAL_EXCLUDED_SEGMENTS: ReadonlySet<string> = new Set([
-  ".git",
+export const DEPENDENCY_SEGMENTS: ReadonlySet<string> = new Set([
+  ".venv",
+  "venv",
+  "build",
+  "coverage",
+  "dist",
+  "out",
+  "artifacts",
+  "reports",
+  "target",
   ".hg",
   ".stryker-tmp",
   "node_modules",
 ]);
 
-export const DEFAULT_EXCLUDE_PATHS: readonly string[] = [
-  ".git",
-  ".hg",
-  ".stryker-tmp",
-  "artifacts",
-  "build",
-  "coverage",
-  "dist",
-  "migrations",
-  "node_modules",
-  "out",
-  "reports",
-  "target",
-];
+export const DEFAULT_EXCLUDE_PATHS: readonly string[] = [".git", "migrations"];
 
 export const DEFAULT_DOMAIN_ALLOWED_IMPORTS: readonly string[] = ["zod"];
 

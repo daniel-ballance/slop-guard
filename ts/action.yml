@@ -7,11 +7,7 @@ inputs:
     required: false
     default: "."
   base-ref:
-    description: "Git commit SHA or ref for differential ratcheting."
-    required: false
-    default: ""
-  policy-ref:
-    description: "Immutable git commit SHA or ref from which to read slop-guard.toml and waivers.toml (required whenever base-ref is set)."
+    description: "Git commit SHA or ref for policy and differential ratcheting."
     required: false
     default: ""
   protect-configs:
@@ -19,7 +15,7 @@ inputs:
     required: false
     default: "false"
   allow-config-changes:
-    description: "Human-controlled override permitting protected rubric/config changes."
+    description: "Owner approval of the current diff. Activates head policy for both scans when protected files change."
     required: false
     default: "false"
   junit:
@@ -77,7 +73,6 @@ runs:
       env:
         TARGET_PATH: ${{ inputs.path }}
         BASE_REF: ${{ inputs.base-ref }}
-        POLICY_REF: ${{ inputs.policy-ref }}
         PROTECT_CONFIGS: ${{ inputs.protect-configs }}
         ALLOW_CONFIG_CHANGES: ${{ inputs.allow-config-changes }}
         JUNIT_PATH: ${{ inputs.junit }}
@@ -87,17 +82,10 @@ runs:
         AS_JSON: ${{ inputs.json }}
       run: |
         set -euo pipefail
-        if [ -n "${BASE_REF}" ] && [ -z "${POLICY_REF}" ]; then
-          echo "::error::policy-ref is required whenever base-ref is set so PRs cannot weaken slop-guard.toml or waivers.toml." >&2
-          exit 2
-        fi
         ISOLATED_BIN="${RUNNER_TEMP}/slop-guard-ts-isolated/dist/cli.js"
         ARGS=(check "${TARGET_PATH}")
         if [ -n "${BASE_REF}" ]; then
           ARGS+=(--base "${BASE_REF}")
-        fi
-        if [ -n "${POLICY_REF}" ]; then
-          ARGS+=(--policy-ref "${POLICY_REF}")
         fi
         if [ "${PROTECT_CONFIGS}" = "true" ]; then
           ARGS+=(--protect-configs)

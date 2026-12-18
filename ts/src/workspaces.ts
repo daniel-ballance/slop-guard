@@ -11,49 +11,55 @@ import { isRecord } from "./syntax.ts";
  * Normalize a repo-relative POSIX path without leading or trailing slashes.
  */
 export function normalizeRelPath(raw: string): string {
-  return raw
-    .trim()
-    .replaceAll("\\", "/")
-    .replace(/^\.\//, "")
-    .replace(/^\/+|\/+$/g, "");
+  const posix = path.sep === "/" ? raw : raw.replaceAll("\\", "/");
+  return posix.replace(/^\.\//, "").replace(/^\/+|\/+$/g, "");
 }
 
-function expandPatternOnDisk(root: string, clean: string): readonly string[] {
-  if (!clean.includes("*")) {
-    const full = path.join(root, clean);
-    return fs.existsSync(full) && fs.statSync(full).isDirectory() ? [clean] : [];
+function workspaceSegments(pattern: string): string[] {
+  const parts = normalizeRelPath(pattern).split("/");
+  if (
+    parts[0]?.startsWith("!") ||
+    path.win32.isAbsolute(pattern) ||
+    parts.some(
+      (part) =>
+        !part || part === ".." || part === "." || (part !== "*" && /[\\*?{}[\]]/.test(part)),
+    )
+  ) {
+    throw new Error(
+      `Unsupported workspace pattern '${pattern}'. Use literal segments or single-segment * wildcards.`,
+    );
   }
-  const baseDir = clean.replace(/\/\*.*$/, "");
-  const fullBase = path.join(root, baseDir);
-  if (!fs.existsSync(fullBase) || !fs.statSync(fullBase).isDirectory()) {
-    return [];
-  }
-  return fs
-    .readdirSync(fullBase, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-    .map((entry) => normalizeRelPath(`${baseDir}/${entry.name}`))
-    .toSorted();
+  return parts;
 }
 
-function expandPatternInTree(treePaths: readonly string[], clean: string): readonly string[] {
-  if (!clean.includes("*")) {
-    const prefix = `${clean}/`;
-    return treePaths.some((p) => p.startsWith(prefix)) ? [clean] : [];
-  }
-  const baseDir = clean.replace(/\/\*.*$/, "");
-  const prefix = baseDir.length > 0 ? `${baseDir}/` : "";
-  const members = new Set<string>();
-  for (const rel of treePaths) {
-    if (!rel.startsWith(prefix)) {
-      continue;
+function matchesSegment(segment: string, part: string | undefined): boolean {
+  return part === "*" ? !segment.startsWith(".") && segment !== "node_modules" : segment === part;
+}
+
+function expandPatternOnDisk(root: string, parts: readonly string[]): string[] {
+  let dirs = [""];
+  for (const part of parts) {
+    const next: string[] = [];
+    for (const dir of dirs) {
+      for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+        if (entry.isDirectory() && matchesSegment(entry.name, part))
+          next.push(path.posix.join(dir, entry.name));
+      }
     }
-    const rest = rel.slice(prefix.length);
-    const firstSeg = rest.split("/")[0] ?? "";
-    if (firstSeg.length > 0 && !firstSeg.startsWith(".") && rest.includes("/")) {
-      members.add(normalizeRelPath(`${baseDir}/${firstSeg}`));
-    }
+    dirs = next;
   }
-  return [...members].toSorted();
+  return dirs;
+}
+
+function expandPatternInTree(files: readonly string[], parts: readonly string[]): string[] {
+  const dirs = new Set<string>();
+  for (const file of files) {
+    const segments = file.split("/");
+    if (segments.length <= parts.length) continue;
+    const dir = segments.slice(0, parts.length);
+    if (dir.every((segment, i) => matchesSegment(segment, parts[i]))) dirs.add(dir.join("/"));
+  }
+  return [...dirs];
 }
 
 function extractWorkspacePatterns(
@@ -90,10 +96,7 @@ export function detectWorkspaceMembers(
   const patterns = extractWorkspacePatterns(workspaceYamlText, packageJsonText);
   const resolved = new Set<string>();
   for (const pat of patterns) {
-    const clean = normalizeRelPath(pat);
-    if (clean.length === 0 || clean.startsWith("!")) {
-      continue;
-    }
+    const clean = workspaceSegments(pat);
     const matched =
       treePaths !== null ? expandPatternInTree(treePaths, clean) : expandPatternOnDisk(root, clean);
     for (const member of matched) {
@@ -101,6 +104,16 @@ export function detectWorkspaceMembers(
     }
   }
   return [...resolved].toSorted();
+}
+
+const TEST_DIR_CANDIDATES: readonly string[] = ["tests", "test", "__tests__"];
+
+function dirExists(root: string, rel: string, treePaths: readonly string[] | null): boolean {
+  if (treePaths !== null) {
+    return treePaths.some((p) => p.startsWith(`${rel}/`));
+  }
+  const abs = path.join(root, rel);
+  return fs.existsSync(abs) && fs.statSync(abs).isDirectory();
 }
 
 /**
@@ -111,22 +124,109 @@ export function detectSourceRoots(
   workspaceMembers: readonly string[],
   treePaths: readonly string[] | null = null,
 ): readonly string[] {
-  const hasDir = (rel: string): boolean => {
-    if (treePaths !== null) {
-      return treePaths.some((p) => p.startsWith(`${rel}/`));
-    }
-    const abs = path.join(root, rel);
-    return fs.existsSync(abs) && fs.statSync(abs).isDirectory();
-  };
-
   if (workspaceMembers.length > 0) {
     const roots = workspaceMembers.map((member) =>
-      hasDir(`${member}/src`) ? `${member}/src` : member,
+      dirExists(root, `${member}/src`, treePaths) ? `${member}/src` : member,
     );
-    if (hasDir("src")) {
+    if (dirExists(root, "src", treePaths)) {
       roots.push("src");
     }
     return [...new Set(roots)].toSorted();
   }
-  return hasDir("src") ? ["src"] : [];
+  return dirExists(root, "src", treePaths) ? ["src"] : [];
+}
+
+/**
+ * Infer default test roots across repo root and declared workspace members (disk or git tree).
+ */
+export function detectTestRoots(
+  root: string,
+  workspaceMembers: readonly string[],
+  treePaths: readonly string[] | null = null,
+): readonly string[] {
+  const roots = new Set<string>();
+  for (const name of TEST_DIR_CANDIDATES) {
+    if (dirExists(root, name, treePaths)) {
+      roots.add(name);
+    }
+  }
+  for (const member of workspaceMembers) {
+    for (const name of TEST_DIR_CANDIDATES) {
+      const candidate = normalizeRelPath(`${member}/${name}`);
+      if (dirExists(root, candidate, treePaths)) {
+        roots.add(candidate);
+      }
+    }
+  }
+  return [...roots].toSorted();
+}
+
+function hasReactDependencyText(pkgJsonText: string | null): boolean {
+  if (pkgJsonText === null) {
+    return false;
+  }
+  try {
+    const parsed: unknown = JSON.parse(pkgJsonText);
+    if (!isRecord(parsed)) {
+      return false;
+    }
+    for (const group of ["dependencies", "devDependencies", "peerDependencies"]) {
+      const rec = parsed[group];
+      if (isRecord(rec) && ("react" in rec || "react-dom" in rec)) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Check root and workspace member package.json files for React dependencies.
+ */
+export function detectReactInWorkspace(root: string, workspaceMembers: readonly string[]): boolean {
+  const candidates = [
+    path.join(root, "package.json"),
+    ...workspaceMembers.map((member) => path.join(root, member, "package.json")),
+  ];
+  for (const filePath of candidates) {
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+      if (hasReactDependencyText(fs.readFileSync(filePath, "utf8"))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Locate an ancestor policy or workspace root within the same git repository, if any.
+ */
+export function findAncestorPolicyRoot(root: string): string | null {
+  if (fs.existsSync(path.join(root, ".git"))) return null;
+  let current = path.dirname(path.resolve(root));
+  for (;;) {
+    if (
+      fs.existsSync(path.join(current, "slop-guard.toml")) ||
+      fs.existsSync(path.join(current, "pnpm-workspace.yaml"))
+    ) {
+      return current;
+    }
+    const pkg = path.join(current, "package.json");
+    if (fs.lstatSync(pkg, { throwIfNoEntry: false })?.isFile()) {
+      const rel = normalizeRelPath(path.relative(current, root));
+      const members = detectWorkspaceMembers(current, null, fs.readFileSync(pkg, "utf8"));
+      if (members.some((member) => rel === member || rel.startsWith(member + "/"))) return current;
+    }
+    if (fs.existsSync(path.join(current, ".git"))) {
+      return null;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+  return null;
 }

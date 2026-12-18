@@ -1,4 +1,5 @@
 [ts]
+extra_protected_paths = ["action.yml"]
 source_roots = ["src"]
 test_roots = ["tests"]
 exclude_paths = ["artifacts", "coverage", "dist", "node_modules", "reports", ".stryker-tmp"]

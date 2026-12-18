@@ -13,6 +13,8 @@ import {
   type AstNode,
   type ParsedSource,
 } from "../syntax.ts";
+import { bindingsFor } from "./bindings.ts";
+import { isBrand, hasImplementation, resolutionOnly } from "./escape-exceptions.ts";
 import { collectEscapeAliases, unwrapTypeParens } from "./escapes-aliases.ts";
 import { checkCallAndNewNode, checkGlobalWriteOrTemplateNode } from "./escapes-runtime.ts";
 
@@ -81,15 +83,11 @@ function checkAmbientNode(
   inAllowedAmbient: boolean,
   line: number,
 ): Finding | null {
-  if (inAllowedAmbient) {
-    return null;
-  }
-  const isAmbientDecl =
-    (node.type === "TSModuleDeclaration" && getBoolProp(node, "declare")) ||
-    node.type === "TSDeclareFunction" ||
-    ((node.type === "VariableDeclaration" || node.type === "ClassDeclaration") &&
-      getBoolProp(node, "declare"));
-  if (!isAmbientDecl) {
+  if (inAllowedAmbient) return null;
+  const bindings = bindingsFor(parsed.program);
+  if (node.type === "TSDeclareFunction") {
+    if (!node["declare"] && hasImplementation(node, bindings)) return null;
+  } else if (!node["declare"] || isBrand(node, bindings)) {
     return null;
   }
   return createFinding({
@@ -194,7 +192,9 @@ export function checkEscapes(parsed: ParsedSource, config: SlopGuardConfig): rea
     const finding =
       checkTypeEscapeNode(node, parsed, line) ??
       (node.type === "CallExpression" || node.type === "NewExpression"
-        ? checkCallAndNewNode(node, parsed, aliases)
+        ? resolutionOnly(node, bindingsFor(parsed.program))
+          ? null
+          : checkCallAndNewNode(node, parsed, aliases)
         : null) ??
       checkAmbientNode(node, parsed, inAllowedAmbient, line) ??
       checkGlobalWriteOrTemplateNode(node, parsed, aliases, line) ??

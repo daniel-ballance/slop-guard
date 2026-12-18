@@ -1,23 +1,8 @@
-/**
- * Domain import allowlist, pure ambient-global delegation, and architectural layer boundaries.
- */
-
-import path from "node:path";
 import { isUnderAny, normalizeRelPath, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
-import {
-  getNodeProp,
-  offsetToLine,
-  staticStringValue,
-  walkAst,
-  type ParsedSource,
-} from "../syntax.ts";
+import type { ParsedSource } from "../syntax.ts";
+import type { Edge, LocalImports } from "./local-imports.ts";
 import { checkDomainImpureGlobals } from "./domain-globals.ts";
-
-interface SpecifierRef {
-  readonly spec: string;
-  readonly line: number;
-}
 
 const NODE_BUILTIN_MODULES = new Set([
   "assert",
@@ -82,55 +67,7 @@ function isBareNodeBuiltin(specifier: string): boolean {
   return NODE_BUILTIN_MODULES.has(root);
 }
 
-function resolveImportTarget(importerRelPath: string, specifier: string): string {
-  if (specifier.startsWith(".")) {
-    const importerDir = path.posix.dirname(normalizeRelPath(importerRelPath));
-    return normalizeRelPath(path.posix.normalize(path.posix.join(importerDir, specifier)));
-  }
-  if (specifier.startsWith("@/")) {
-    return normalizeRelPath(`src/${specifier.slice(2)}`);
-  }
-  if (specifier.startsWith("#")) {
-    return normalizeRelPath(`src/${specifier.slice(1)}`);
-  }
-  return specifier;
-}
-
-function collectModuleSpecifiers(parsed: ParsedSource): readonly SpecifierRef[] {
-  const results: SpecifierRef[] = [];
-  walkAst(parsed.program, (node) => {
-    const line = offsetToLine(parsed.lineStarts, node.start ?? 0);
-    if (
-      node.type === "ImportDeclaration" ||
-      node.type === "ExportNamedDeclaration" ||
-      node.type === "ExportAllDeclaration" ||
-      node.type === "ImportExpression"
-    ) {
-      const spec = staticStringValue(getNodeProp(node, "source"));
-      if (spec !== null) {
-        results.push({ spec, line });
-      }
-      return;
-    }
-    if (node.type === "TSImportEqualsDeclaration") {
-      const ref = getNodeProp(node, "moduleReference");
-      const spec =
-        ref?.type === "TSExternalModuleReference"
-          ? staticStringValue(getNodeProp(ref, "expression"))
-          : null;
-      if (spec !== null) {
-        results.push({ spec, line });
-      }
-    }
-  });
-  return results;
-}
-
-function matchesForbiddenPattern(
-  resolvedTarget: string,
-  rawSpec: string,
-  pattern: string,
-): boolean {
+function matchesForbiddenPattern(edge: Edge, rawSpec: string, pattern: string): boolean {
   if (pattern === "node:") {
     return rawSpec.startsWith("node:") || isBareNodeBuiltin(rawSpec);
   }
@@ -138,46 +75,48 @@ function matchesForbiddenPattern(
     return rawSpec.startsWith(pattern);
   }
   const normPat = normalizeRelPath(pattern);
-  return (
-    rawSpec === pattern ||
-    rawSpec.startsWith(`${pattern}/`) ||
-    resolvedTarget === normPat ||
-    resolvedTarget.startsWith(`${normPat}/`)
+  if (rawSpec === pattern || rawSpec.startsWith(`${pattern}/`)) {
+    return true;
+  }
+  return edge.possible.some(
+    (candidate) => candidate === normPat || candidate.startsWith(`${normPat}/`),
   );
 }
 
 function checkDomainModuleImports(
   parsed: ParsedSource,
-  imports: readonly SpecifierRef[],
+  imports: readonly Edge[],
   config: SlopGuardConfig,
 ): readonly Finding[] {
   const allowedSet = new Set(config.domainAllowedImports);
   const findings: Finding[] = [];
-  for (const { spec, line } of imports) {
-    if (spec.startsWith(".")) {
-      const resolved = resolveImportTarget(parsed.relPath, spec);
-      if (!isUnderAny(resolved, config.domainPaths)) {
-        findings.push(
-          createFinding({
-            rule: "domain-purity",
-            path: parsed.relPath,
-            line,
-            symbol: spec,
-            message: `Domain module imported '${spec}' outside configured \`domain_paths\`.`,
-          }),
-        );
-      }
-      continue;
-    }
-    const pkgRoot = extractPackageRoot(spec);
-    if (!allowedSet.has(pkgRoot) && !allowedSet.has(spec)) {
+  for (const edge of imports) {
+    const { spec, line } = edge;
+    const outside = edge.targets.some((p) => !isUnderAny(p, config.domainPaths));
+    if (outside || (edge.local && !edge.trustedTarget && !edge.externalTargets.length)) {
       findings.push(
         createFinding({
           rule: "domain-purity",
           path: parsed.relPath,
           line,
           symbol: spec,
-          message: `Domain module imported '${spec}', which is not in \`domain_allowed_imports\`.`,
+          message: `Domain module imported '${spec}' outside configured \`domain_paths\`.`,
+        }),
+      );
+      continue;
+    }
+    const external = edge.local ? edge.externalTargets : [spec];
+    const denied = external.find(
+      (target) => !allowedSet.has(extractPackageRoot(target)) && !allowedSet.has(target),
+    );
+    if (denied !== undefined) {
+      findings.push(
+        createFinding({
+          rule: "domain-purity",
+          path: parsed.relPath,
+          line,
+          symbol: spec,
+          message: `Domain module imported '${denied}', which is not in \`domain_allowed_imports\`.`,
         }),
       );
     }
@@ -187,15 +126,20 @@ function checkDomainModuleImports(
 
 function checkForbiddenTargets(
   parsed: ParsedSource,
-  imports: readonly SpecifierRef[],
+  imports: readonly Edge[],
   forbidPatterns: readonly string[],
   label: string,
 ): readonly Finding[] {
   const findings: Finding[] = [];
-  for (const { spec, line } of imports) {
-    const resolved = resolveImportTarget(parsed.relPath, spec);
+  for (const edge of imports) {
+    const { spec, line } = edge;
+
     for (const forbidden of forbidPatterns) {
-      if (matchesForbiddenPattern(resolved, spec, forbidden)) {
+      if (
+        [spec, ...edge.externalTargets].some((target) =>
+          matchesForbiddenPattern(edge, target, forbidden),
+        )
+      ) {
         findings.push(
           createFinding({
             rule: "layer-boundary-violation",
@@ -217,15 +161,11 @@ function checkForbiddenTargets(
 export function checkImportsAndLayers(
   parsed: ParsedSource,
   config: SlopGuardConfig,
+  resolver: LocalImports,
 ): readonly Finding[] {
   const findings: Finding[] = [];
-  const imports = collectModuleSpecifiers(parsed);
+  const imports = resolver.edges(parsed);
 
-  if (config.testRoots.length > 0) {
-    findings.push(
-      ...checkForbiddenTargets(parsed, imports, config.testRoots, "no-src-imports-tests"),
-    );
-  }
   if (isUnderAny(parsed.relPath, config.domainPaths)) {
     findings.push(...checkDomainModuleImports(parsed, imports, config));
     findings.push(...checkDomainImpureGlobals(parsed));

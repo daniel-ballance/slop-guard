@@ -22,9 +22,9 @@ const DOMAIN_AND_GATE_RULES: readonly RuleTuple[] = [
   ],
   [
     "layer-boundary-violation",
-    "Module imported across a forbidden architectural layer boundary.",
-    "Crossing layer boundaries creates spaghetti coupling and breaks separation.",
-    "Depend on allowed inner layers or invert dependencies through interfaces.",
+    "Forbidden layer import or production path into a test or unscanned module.",
+    "Test names and scan boundaries cannot exempt shipped or reachable code.",
+    "Move shipped code into production roots and ensure all resolved targets respect layer rules.",
     true,
   ],
   [
@@ -71,7 +71,7 @@ const DOMAIN_AND_GATE_RULES: readonly RuleTuple[] = [
   ],
   [
     "no-test-detection-in-src",
-    "Production code branches on `VITEST`, `NODE_ENV === 'test'`, or imports `vitest`.",
+    "Production code branches on `VITEST`, `NODE_TEST_CONTEXT`, `NODE_ENV === 'test'`, or imports `vitest`/`node:test`.",
     "Test-detecting production code lets tests pass without exercising real logic.",
     "Inject test doubles through constructors or typed configuration.",
     true,
@@ -143,7 +143,7 @@ const DOMAIN_AND_GATE_RULES: readonly RuleTuple[] = [
     "no-unapproved-test-skip",
     "Unapproved skip, focus, todo, fails, or empty `.each([])` found in tests.",
     "Agents can silence failing tests instead of fixing the underlying defect.",
-    "Fix the failing test or record a dated waiver in `waivers.toml`.",
+    "Fix the failing test or record a dated waiver in `waivers.toml` scoped to this rule and path. Static waivers do not excuse skipped tests in the separate JUnit XML gate.",
     true,
   ],
   [
@@ -170,7 +170,7 @@ const DOMAIN_AND_GATE_RULES: readonly RuleTuple[] = [
   [
     "junit-gate-failed",
     "JUnit XML test report failed structural zero-skip or minimum-test-count gate.",
-    "Ensures CI actually executed the full suite with zero skipped or dropped tests.",
+    "Checks the reported cases and outcomes. CI must independently verify the runner exit and expected suite inventory.",
     "Fix skipped/failing tests or verify JUnit XML generation.",
     false,
   ],

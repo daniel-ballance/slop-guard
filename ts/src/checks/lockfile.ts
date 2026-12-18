@@ -4,8 +4,8 @@
 
 import path from "node:path";
 import semver from "semver";
-import { parse as parseYaml } from "yaml";
-import { normalizeRelPath } from "../config.ts";
+import { normalizeRelPath, type AuthoritativeLockfile } from "../config.ts";
+import { DEP_GROUPS, lockPath, npmVersions, workspaceLock } from "./lock-shape.ts";
 import { isRecord } from "../syntax.ts";
 
 export interface LockfileSnapshot {
@@ -14,6 +14,7 @@ export interface LockfileSnapshot {
   readonly importerPrefix: string;
   readonly pnpmImporters: ReadonlyMap<string, ReadonlyMap<string, string>>;
   readonly npmPackagesByPath: ReadonlyMap<string, string>;
+  readonly secondary?: LockfileSnapshot;
   readonly parseError: string | null;
 }
 
@@ -21,8 +22,23 @@ export type VersionLookupResult =
   | { readonly status: "resolved"; readonly version: string; readonly importer: string }
   | { readonly status: "error"; readonly reason: string };
 
-const DEP_GROUPS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 const CONFLICT_PREFIX = "__CONFLICT__:";
+
+function makeSnapshot(
+  kind: LockfileSnapshot["kind"],
+  filePath: string | null,
+  importerPrefix: string,
+  parseError: string | null,
+): LockfileSnapshot {
+  return {
+    kind,
+    filePath,
+    importerPrefix,
+    pnpmImporters: new Map(),
+    npmPackagesByPath: new Map(),
+    parseError,
+  };
+}
 
 function stripPeerAndBuildSuffixes(rawVersion: string): string {
   const withoutPeers = (rawVersion.split("(")[0] ?? rawVersion).trim();
@@ -37,8 +53,9 @@ function extractImporterDeps(importerVal: Record<string, unknown>): ReadonlyMap<
   const deps = new Map<string, string>();
   for (const group of DEP_GROUPS) {
     const groupObj = importerVal[group];
+    if (groupObj === undefined) continue;
     if (!isRecord(groupObj)) {
-      continue;
+      throw new Error(`Expected ${group} mapping`);
     }
     for (const [pkgName, entry] of Object.entries(groupObj)) {
       const version =
@@ -47,8 +64,8 @@ function extractImporterDeps(importerVal: Record<string, unknown>): ReadonlyMap<
           : typeof entry === "string"
             ? entry
             : null;
-      if (version === null) {
-        continue;
+      if (!version?.trim()) {
+        throw new Error(`Missing version for ${pkgName}`);
       }
       const prev = deps.get(pkgName);
       if (prev !== undefined && prev !== version) {
@@ -63,111 +80,125 @@ function extractImporterDeps(importerVal: Record<string, unknown>): ReadonlyMap<
 
 function parsePnpmLock(text: string, importerPrefix: string): LockfileSnapshot {
   try {
-    const parsed = parseYaml(text);
-    if (!isRecord(parsed)) {
-      return {
-        kind: "pnpm",
-        filePath: "pnpm-lock.yaml",
-        importerPrefix,
-        pnpmImporters: new Map(),
-        npmPackagesByPath: new Map(),
-        parseError: "pnpm-lock.yaml root is not a YAML mapping",
-      };
-    }
     const importers = new Map<string, ReadonlyMap<string, string>>();
-    const rawImporters = parsed["importers"];
-    if (isRecord(rawImporters)) {
-      for (const [importerKey, importerVal] of Object.entries(rawImporters)) {
-        if (isRecord(importerVal)) {
-          const normKey = normalizeRelPath(importerKey === "." ? "" : importerKey);
-          importers.set(normKey, extractImporterDeps(importerVal));
-        }
-      }
+    const raw = workspaceLock(text);
+    if (!isRecord(raw) || !Object.keys(raw).length)
+      throw new Error("Expected nonempty importers mapping");
+    for (const [key, value] of Object.entries(raw)) {
+      const normalized = lockPath(key, ".");
+      if (!isRecord(value) || !key || importers.has(normalized))
+        throw new Error(`Invalid importer '${key}'`);
+      importers.set(normalized, extractImporterDeps(value));
     }
     return {
-      kind: "pnpm",
-      filePath: "pnpm-lock.yaml",
-      importerPrefix,
+      ...makeSnapshot("pnpm", "pnpm-lock.yaml", importerPrefix, null),
       pnpmImporters: importers,
-      npmPackagesByPath: new Map(),
-      parseError: null,
     };
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return {
-      kind: "pnpm",
-      filePath: "pnpm-lock.yaml",
-      importerPrefix,
-      pnpmImporters: new Map(),
-      npmPackagesByPath: new Map(),
-      parseError: `Failed to parse pnpm-lock.yaml: ${msg}`,
-    };
+    return parseFailure("pnpm", "pnpm-lock.yaml", importerPrefix, error);
   }
+}
+
+function parseFailure(kind: "pnpm" | "npm", file: string, prefix: string, error: unknown) {
+  const msg = error instanceof Error ? error.message : String(error);
+  return makeSnapshot(kind, file, prefix, `Failed to parse ${file}: ${msg}`);
 }
 
 function parseNpmLock(text: string, importerPrefix: string): LockfileSnapshot {
   try {
     const parsed: unknown = JSON.parse(text);
-    if (!isRecord(parsed)) {
-      return {
-        kind: "npm",
-        filePath: "package-lock.json",
-        importerPrefix,
-        pnpmImporters: new Map(),
-        npmPackagesByPath: new Map(),
-        parseError: "package-lock.json root is not a JSON object",
-      };
-    }
-    const packagesByPath = new Map<string, string>();
-    const rawPackages = parsed["packages"];
-    if (isRecord(rawPackages)) {
-      for (const [pkgPath, entry] of Object.entries(rawPackages)) {
-        if (isRecord(entry) && typeof entry["version"] === "string") {
-          packagesByPath.set(normalizeRelPath(pkgPath), entry["version"]);
-        }
-      }
+    if (!isRecord(parsed) || (parsed["lockfileVersion"] !== 2 && parsed["lockfileVersion"] !== 3)) {
+      throw new Error("Expected lockfileVersion 2 or 3");
     }
     return {
-      kind: "npm",
-      filePath: "package-lock.json",
-      importerPrefix,
-      pnpmImporters: new Map(),
-      npmPackagesByPath: packagesByPath,
-      parseError: null,
+      ...makeSnapshot("npm", "package-lock.json", importerPrefix, null),
+      npmPackagesByPath: npmVersions(parsed["packages"]),
     };
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return {
-      kind: "npm",
-      filePath: "package-lock.json",
-      importerPrefix,
-      pnpmImporters: new Map(),
-      npmPackagesByPath: new Map(),
-      parseError: `Failed to parse package-lock.json: ${msg}`,
-    };
+    return parseFailure("npm", "package-lock.json", importerPrefix, error);
   }
 }
 
-/**
- * Parse lockfile contents from disk or git tree snapshot, rejecting conflicting lockfiles.
- */
-export function parseLockfileSnapshot(inputs: {
+interface LockfileInputs {
   readonly pnpmLockText: string | null;
   readonly packageLockText: string | null;
   readonly unsupportedLockName: string | null;
   readonly importerPrefix?: string;
-}): LockfileSnapshot {
-  const importerPrefix = normalizeRelPath(inputs.importerPrefix ?? "");
-  if (inputs.pnpmLockText !== null && inputs.packageLockText !== null) {
-    return {
-      kind: "conflict",
-      filePath: "pnpm-lock.yaml",
+  readonly authoritativeLockfile?: AuthoritativeLockfile | null;
+}
+
+function parseExplicitAuthoritativeLock(
+  authoritative: AuthoritativeLockfile,
+  inputs: LockfileInputs,
+  importerPrefix: string,
+): LockfileSnapshot {
+  if (inputs.unsupportedLockName !== null) {
+    return makeSnapshot(
+      "conflict",
+      inputs.unsupportedLockName,
       importerPrefix,
-      pnpmImporters: new Map(),
-      npmPackagesByPath: new Map(),
-      parseError:
-        "Conflicting lockfiles found (`pnpm-lock.yaml` and `package-lock.json`). Keep a single authoritative lockfile.",
-    };
+      `Unrecognized lockfile '${inputs.unsupportedLockName}' conflicts with authoritative_lockfile '${authoritative}'.`,
+    );
+  }
+  const text = authoritative === "pnpm-lock.yaml" ? inputs.pnpmLockText : inputs.packageLockText;
+  if (text === null) {
+    return makeSnapshot(
+      "conflict",
+      authoritative,
+      importerPrefix,
+      `Declared authoritative_lockfile '${authoritative}' is missing from repository root.`,
+    );
+  }
+  if (inputs.pnpmLockText !== null && inputs.packageLockText !== null) {
+    const pnpm = parsePnpmLock(inputs.pnpmLockText, importerPrefix);
+    const npm = parseNpmLock(inputs.packageLockText, importerPrefix);
+    const [primary, secondary] =
+      authoritative === "pnpm-lock.yaml" ? ([pnpm, npm] as const) : ([npm, pnpm] as const);
+    return { ...primary, secondary };
+  }
+  return authoritative === "pnpm-lock.yaml"
+    ? parsePnpmLock(text, importerPrefix)
+    : parseNpmLock(text, importerPrefix);
+}
+
+function detectImplicitConflict(
+  inputs: LockfileInputs,
+  importerPrefix: string,
+): LockfileSnapshot | null {
+  if (inputs.pnpmLockText !== null && inputs.packageLockText !== null) {
+    return makeSnapshot(
+      "conflict",
+      "pnpm-lock.yaml",
+      importerPrefix,
+      'Conflicting lockfiles found (`pnpm-lock.yaml` and `package-lock.json`). Keep a single lockfile, or declare `authoritative_lockfile = "pnpm-lock.yaml"` (or `"package-lock.json"`) in base `slop-guard.toml`.',
+    );
+  }
+  if (
+    inputs.unsupportedLockName !== null &&
+    (inputs.pnpmLockText !== null || inputs.packageLockText !== null)
+  ) {
+    const existing = inputs.pnpmLockText !== null ? "pnpm-lock.yaml" : "package-lock.json";
+    return makeSnapshot(
+      "conflict",
+      inputs.unsupportedLockName,
+      importerPrefix,
+      `Conflicting lockfiles found ('${inputs.unsupportedLockName}' alongside '${existing}').`,
+    );
+  }
+  return null;
+}
+
+/**
+ * Parse lockfile contents from disk or git tree snapshot, rejecting unconfigured conflicting lockfiles.
+ */
+export function parseLockfileSnapshot(inputs: LockfileInputs): LockfileSnapshot {
+  const importerPrefix = normalizeRelPath(inputs.importerPrefix ?? "");
+  if (inputs.authoritativeLockfile !== undefined && inputs.authoritativeLockfile !== null) {
+    return parseExplicitAuthoritativeLock(inputs.authoritativeLockfile, inputs, importerPrefix);
+  }
+  const conflict = detectImplicitConflict(inputs, importerPrefix);
+  if (conflict !== null) {
+    return conflict;
   }
   if (inputs.pnpmLockText !== null) {
     return parsePnpmLock(inputs.pnpmLockText, importerPrefix);
@@ -176,23 +207,14 @@ export function parseLockfileSnapshot(inputs: {
     return parseNpmLock(inputs.packageLockText, importerPrefix);
   }
   if (inputs.unsupportedLockName !== null) {
-    return {
-      kind: "unsupported",
-      filePath: inputs.unsupportedLockName,
+    return makeSnapshot(
+      "unsupported",
+      inputs.unsupportedLockName,
       importerPrefix,
-      pnpmImporters: new Map(),
-      npmPackagesByPath: new Map(),
-      parseError: `Unsupported lockfile '${inputs.unsupportedLockName}'. Only pnpm-lock.yaml and package-lock.json are supported for semver shim retirement.`,
-    };
+      `Unsupported lockfile '${inputs.unsupportedLockName}'. Only pnpm-lock.yaml and package-lock.json are supported for semver shim retirement.`,
+    );
   }
-  return {
-    kind: "none",
-    filePath: null,
-    importerPrefix,
-    pnpmImporters: new Map(),
-    npmPackagesByPath: new Map(),
-    parseError: null,
-  };
+  return makeSnapshot("none", null, importerPrefix, null);
 }
 
 function findOwningPnpmImporter(

@@ -1,7 +1,5 @@
-/**
- * Production test-environment detection bans (`VITEST`, `process.env.NODE_ENV === 'test'`, `vitest` imports).
- */
-
+import { bindingsFor, nameOf } from "./bindings.ts";
+import { collectModuleSpecifiers } from "./module-specifiers.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import {
   getNodeArrayProp,
@@ -16,15 +14,21 @@ import {
   type ParsedSource,
 } from "../syntax.ts";
 
-const BANNED_TEST_ENV_VARS = new Set(["VITEST", "VITEST_WORKER_ID", "JEST_WORKER_ID"]);
+const BANNED_TEST_ENV_VARS = new Set([
+  "VITEST",
+  "VITEST_WORKER_ID",
+  "JEST_WORKER_ID",
+  "NODE_TEST_CONTEXT",
+]);
 
 interface EnvBindings {
+  readonly scope: ReturnType<typeof bindingsFor>;
   readonly envAliases: ReadonlySet<string>;
   readonly nodeEnvAliases: ReadonlySet<string>;
   readonly destructuredFindings: readonly { readonly line: number; readonly symbol: string }[];
 }
 
-function isProcessEnvExpr(node: AstNode | null, envAliases: ReadonlySet<string>): boolean {
+function isProcessEnvExpr(node: AstNode | null, { scope, envAliases }: EnvBindings): boolean {
   if (node === null) {
     return false;
   }
@@ -34,10 +38,13 @@ function isProcessEnvExpr(node: AstNode | null, envAliases: ReadonlySet<string>)
   }
   if (inner.type === "MemberExpression" && staticMemberName(inner) === "env") {
     const obj = getNodeProp(inner, "object");
-    const objUnwrapped = obj !== null ? unwrapExpr(obj) : null;
+    const objUnwrapped = obj !== null ? scope.value(obj) : null;
     return (
-      (objUnwrapped?.type === "Identifier" && getStringProp(objUnwrapped, "name") === "process") ||
-      objUnwrapped?.type === "MetaProperty"
+      nameOf(objUnwrapped) === "process" ||
+      objUnwrapped?.type === "MetaProperty" ||
+      (!!objUnwrapped &&
+        staticMemberName(objUnwrapped) === "process" &&
+        nameOf(getNodeProp(objUnwrapped, "object")) === "globalThis")
     );
   }
   return false;
@@ -55,7 +62,7 @@ function isNodeEnvExpr(node: AstNode | null, bindings: EnvBindings): boolean {
     const prop = staticMemberName(inner);
     return (
       (prop === "NODE_ENV" || prop === "MODE") &&
-      isProcessEnvExpr(getNodeProp(inner, "object"), bindings.envAliases)
+      isProcessEnvExpr(getNodeProp(inner, "object"), bindings)
     );
   }
   return false;
@@ -82,9 +89,22 @@ function recordDestructuredEnvPattern(
 
 function collectEnvBindings(program: AstNode): EnvBindings {
   const envAliases = new Set<string>();
+  for (const stmt of getNodeArrayProp(program, "body")) {
+    if (!["node:process", "process"].includes(staticStringValue(getNodeProp(stmt, "source")) ?? ""))
+      continue;
+    for (const item of getNodeArrayProp(stmt, "specifiers")) {
+      if (nameOf(getNodeProp(item, "imported")) === "env")
+        envAliases.add(nameOf(getNodeProp(item, "local")));
+    }
+  }
   const nodeEnvAliases = new Set<string>();
   const destructuredFindings: { readonly line: number; readonly symbol: string }[] = [];
-  const state: EnvBindings = { envAliases, nodeEnvAliases, destructuredFindings };
+  const state: EnvBindings = {
+    scope: bindingsFor(program),
+    envAliases,
+    nodeEnvAliases,
+    destructuredFindings,
+  };
 
   walkAst(program, (node) => {
     if (node.type !== "VariableDeclarator") {
@@ -95,7 +115,7 @@ function collectEnvBindings(program: AstNode): EnvBindings {
     if (id === null || init === null) {
       return;
     }
-    if (isProcessEnvExpr(init, envAliases)) {
+    if (isProcessEnvExpr(init, state)) {
       if (id.type === "Identifier") {
         const name = getStringProp(id, "name");
         if (name !== null) {
@@ -122,13 +142,10 @@ function checkMemberTestEnv(
   bindings: EnvBindings,
   line: number,
 ): Finding | null {
-  const prop = staticMemberName(node);
+  const prop =
+    staticMemberName(node) ?? bindingsFor(parsed.program).string(getNodeProp(node, "property"));
   const obj = getNodeProp(node, "object");
-  if (
-    prop !== null &&
-    BANNED_TEST_ENV_VARS.has(prop) &&
-    isProcessEnvExpr(obj, bindings.envAliases)
-  ) {
+  if (prop !== null && BANNED_TEST_ENV_VARS.has(prop) && isProcessEnvExpr(obj, bindings)) {
     return createFinding({
       rule: "no-test-detection-in-src",
       path: parsed.relPath,
@@ -199,6 +216,15 @@ function checkNodeEnvTestBinary(
   const op = getStringProp(node, "operator");
   const left = getNodeProp(node, "left");
   const right = getNodeProp(node, "right");
+  const key = bindingsFor(parsed.program).string(left);
+  if (op === "in" && key && BANNED_TEST_ENV_VARS.has(key) && isProcessEnvExpr(right, bindings))
+    return createFinding({
+      rule: "no-test-detection-in-src",
+      path: parsed.relPath,
+      line,
+      symbol: key,
+      message: "Production code must not probe test runner environment keys.",
+    });
   if (op === "in" && staticStringValue(left) === "__vitest_worker__") {
     return createFinding({
       rule: "no-test-detection-in-src",
@@ -274,9 +300,6 @@ function checkSwitchOrIncludesNodeEnv(
     : null;
 }
 
-/**
- * Inspect production source files for test-environment branching or vitest imports/re-exports.
- */
 export function checkProdTestDetection(parsed: ParsedSource): readonly Finding[] {
   const bindings = collectEnvBindings(parsed.program);
   const findings: Finding[] = bindings.destructuredFindings.map((item) =>
@@ -289,27 +312,20 @@ export function checkProdTestDetection(parsed: ParsedSource): readonly Finding[]
     }),
   );
 
+  for (const { spec, line } of collectModuleSpecifiers(parsed)) {
+    if (/^(?:node:test|vitest)(?:\/|$)/.test(spec))
+      findings.push(
+        createFinding({
+          rule: "no-test-detection-in-src",
+          path: parsed.relPath,
+          line,
+          symbol: spec,
+          message: "Production code must not load test runner " + spec,
+        }),
+      );
+  }
   walkAst(parsed.program, (node) => {
     const line = offsetToLine(parsed.lineStarts, node.start ?? 0);
-    if (
-      node.type === "ImportDeclaration" ||
-      node.type === "ExportNamedDeclaration" ||
-      node.type === "ExportAllDeclaration"
-    ) {
-      const spec = staticStringValue(getNodeProp(node, "source"));
-      if (spec === "vitest" || spec?.startsWith("vitest/")) {
-        findings.push(
-          createFinding({
-            rule: "no-test-detection-in-src",
-            path: parsed.relPath,
-            line,
-            symbol: spec,
-            message: `Production code must not import or re-export '${spec}'.`,
-          }),
-        );
-      }
-      return;
-    }
     const found =
       node.type === "MemberExpression"
         ? checkMemberTestEnv(node, parsed, bindings, line)

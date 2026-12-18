@@ -1,20 +1,25 @@
-/**
- * Local binding and source-scrape helpers for `checkTestIntegrity`.
- */
-
-import type { SlopGuardConfig } from "../config.ts";
 import {
   getNodeArrayProp,
   getNodeProp,
-  getStringProp,
-  staticMemberName,
   staticStringValue,
+  staticMemberName,
   unwrapExpr,
-  walkAst,
   type AstNode,
 } from "../syntax.ts";
+import { nameOf, type Bindings } from "./bindings.ts";
 
-export const BANNED_TEST_MODIFIERS = new Set([
+const RUNNERS = new Set([
+  "test",
+  "it",
+  "describe",
+  "suite",
+  "xit",
+  "xtest",
+  "xdescribe",
+  "fit",
+  "fdescribe",
+]);
+const METHODS = new Set([
   "skip",
   "only",
   "todo",
@@ -22,288 +27,294 @@ export const BANNED_TEST_MODIFIERS = new Set([
   "failing",
   "skipIf",
   "runIf",
+  "each",
+  "for",
 ]);
-const BANNED_TEST_OPTION_KEYS = new Set(["skip", "only", "todo", "fails"]);
-const TEMP_TOKENS = new Set(["tmp", "temp", "tmpdir", "mkdtemp", "tempdir"]);
+const OPTIONS = new Set([
+  "skip",
+  "only",
+  "todo",
+  "fails",
+  "testNamePatterns",
+  "testSkipPatterns",
+  "onlyTests",
+]);
+const CALLBACKS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
 
-export interface TestFileBindings {
-  readonly runners: ReadonlySet<string>;
-  readonly vitestNamespaces: ReadonlySet<string>;
-  readonly bannedCalleeAliases: ReadonlyMap<string, string>;
-  readonly stringConsts: ReadonlyMap<string, string>;
-  readonly emptyArrays: ReadonlySet<string>;
-  readonly bannedOptionVars: ReadonlyMap<string, string>;
+function keyOf(node: AstNode, key: string, b: Bindings) {
+  const prop = getNodeProp(node, key);
+  return node["computed"] ? b.string(prop) : nameOf(prop);
 }
 
-interface MutableTestBindings {
-  readonly runners: Set<string>;
-  readonly vitestNamespaces: Set<string>;
-  readonly bannedCalleeAliases: Map<string, string>;
-  readonly stringConsts: Map<string, string>;
-  readonly emptyArrays: Set<string>;
-  readonly bannedOptionVars: Map<string, string>;
+function importRoot(spec: AstNode, b: Bindings): string | null {
+  const parent = b.parent.get(spec);
+  if (!parent) return null;
+  const source = staticStringValue(getNodeProp(parent, "source"));
+  if (source !== "node:test" && source !== "vitest") return null;
+  const name = nameOf(getNodeProp(spec, "imported"));
+  if (spec.type === "ImportNamespaceSpecifier") return "namespace";
+  if (spec.type === "ImportDefaultSpecifier" || name === "default") return "test";
+  return name;
 }
 
-/**
- * Evaluate whether an AST node is statically truthy (`true`, `!0`).
- */
-function isStaticTruthy(node: AstNode | null): boolean {
-  if (node === null) {
-    return false;
-  }
-  const inner = unwrapExpr(node);
-  if (inner.type === "Literal") {
-    return Boolean(inner["value"]);
-  }
-  if (inner.type === "UnaryExpression" && getStringProp(inner, "operator") === "!") {
-    const arg = getNodeProp(inner, "argument");
-    const argInner = arg !== null ? unwrapExpr(arg) : null;
-    return argInner?.type === "Literal" && !argInner["value"];
-  }
-  return false;
+function modifier(parts: readonly string[]): string | null {
+  const [first, second] = parts;
+  if (!first) return null;
+  if (first === "run") return first;
+  return chainModifier(first, second ?? "", parts);
+}
+function chainModifier(first: string, second: string, parts: readonly string[]) {
+  if (first === "vi" && second === "stubEnv") return second;
+  if (first === "namespace" && !RUNNERS.has(second)) return null;
+  if (first === "ctx" && second !== "test")
+    return ["skip", "todo"].includes(second) ? second : null;
+  if (!RUNNERS.has(first) && !["namespace", "ctx"].includes(first)) return null;
+  if (/^(?:x|f)/.test(first)) return first;
+  return parts.find((p) => METHODS.has(p)) ?? "runner";
 }
 
-function classifyBannedOptionProp(prop: AstNode): string | null {
-  if (prop.type !== "Property") {
+function contextParam(fn: AstNode) {
+  const param = getNodeArrayProp(fn, "params")[0];
+  if (param?.type === "AssignmentPattern") return getNodeProp(param, "left");
+  if (param?.type === "RestElement") return getNodeProp(param, "argument");
+  return param;
+}
+
+export class RunnerBindings {
+  readonly contexts = new Set<AstNode>();
+  readonly nodeRunners = new Set<AstNode>();
+  readonly nodeContexts = new Set<AstNode>();
+  readonly identities = new Map<AstNode, string[]>();
+  readonly bindings: Bindings;
+  constructor(b: Bindings) {
+    this.bindings = b;
+  }
+
+  private context(id: AstNode, parts: string[]) {
+    if (this.bindings.parent.get(id)?.type === "RestElement" && parts.shift() !== "0") return null;
+    return "ctx";
+  }
+
+  private identifier(node: AstNode, parts: string[]): AstNode | string | null {
+    const b = this.bindings;
+    const id = b.binding(node);
+    if (!id) return nameOf(node);
+    if (this.contexts.has(id)) return this.context(id, parts);
+    const parent = b.parent.get(id);
+    if (!parent) return null;
+    if (parent.type.startsWith("Import")) return importRoot(parent, b);
+    if (parent.type === "Property") {
+      parts.unshift(keyOf(parent, "key", b) ?? "");
+      const pattern = b.parent.get(parent);
+      if (!pattern) return null;
+      if (this.contexts.has(pattern)) return "ctx";
+      const declaration = b.parent.get(pattern);
+      return declaration ? getNodeProp(declaration, "init") : null;
+    }
+    return parent.type === "VariableDeclarator" ? getNodeProp(parent, "init") : null;
+  }
+
+  private step(node: AstNode, parts: string[]): AstNode | string | null {
+    if (node.type === "Identifier") return this.identifier(node, parts);
+    if (node.type === "MemberExpression") {
+      const prop = getNodeProp(node, "property");
+      parts.unshift(prop?.["value"] === 0 ? "0" : (keyOf(node, "property", this.bindings) ?? ""));
+      return getNodeProp(node, "object");
+    }
+    if (node.type === "SequenceExpression")
+      return getNodeArrayProp(node, "expressions").at(-1) ?? null;
+    if (node.type === "CallExpression") {
+      const callee = getNodeProp(node, "callee");
+      if (callee && keyOf(callee, "property", this.bindings) === "extend")
+        return getNodeProp(callee, "object");
+    }
     return null;
   }
-  const key = getNodeProp(prop, "key");
-  const keyName = key !== null ? (getStringProp(key, "name") ?? staticStringValue(key)) : null;
+
+  method(callee: AstNode): string | null {
+    const parts: string[] = [];
+    const seen = new Set<AstNode>();
+    let current: AstNode | null | string = callee;
+    while (current && typeof current !== "string" && !seen.has(current)) {
+      seen.add(current);
+      const expr = unwrapExpr(current);
+      const id = this.bindings.binding(expr);
+      if (id && (this.nodeContexts.has(id) || this.bindings.imported(expr, ["test"])))
+        this.nodeRunners.add(callee);
+      current = this.step(expr, parts);
+    }
+    return typeof current === "string" ? modifier([current, ...parts]) : null;
+  }
+
+  register(node: AstNode, parsedText: string, callee: AstNode) {
+    const args = getNodeArrayProp(node, "arguments");
+    const last = args.at(-1);
+    if (!last) return;
+    const fn = this.bindings.value(last);
+    if (!CALLBACKS.has(fn.type)) return;
+    const param = contextParam(fn);
+    if (param) this.contexts.add(param);
+    if (param && this.nodeRunners.has(callee)) this.nodeContexts.add(param);
+    const first = args[0];
+    if (!first) return;
+    const names = this.identities.get(fn) ?? [];
+    const name =
+      this.bindings.string(first) ??
+      (first === last || this.bindings.value(first).type === "ObjectExpression"
+        ? nameOf(getNodeProp(fn, "id"))
+        : parsedText.slice(first.start, first.end));
+    names.push(JSON.stringify([normalized(getNodeProp(node, "callee"), this.bindings), name]));
+    this.identities.set(fn, names);
+  }
+
+  identity(node: AstNode): unknown[] {
+    const chain: unknown[] = [];
+    let current = this.bindings.parent.get(node);
+    while (current) {
+      const names = this.identities.get(current);
+      if (names) chain.push(names);
+      if (["IfStatement", "ConditionalExpression", "LogicalExpression"].includes(current.type)) {
+        chain.push([
+          current["operator"],
+          normalized(getNodeProp(current, "test") ?? getNodeProp(current, "left"), this.bindings),
+          current["alternate"] === node,
+        ]);
+      }
+      node = current;
+      current = this.bindings.parent.get(current);
+    }
+    return chain;
+  }
+}
+
+export function normalized(node: AstNode | null, b: Bindings) {
+  if (!node) return "";
+  return JSON.stringify(b.value(node), (key, value: unknown) =>
+    typeof value === "bigint"
+      ? String(value) + "n"
+      : ["start", "end", "raw", "loc", "range"].includes(key)
+        ? undefined
+        : value,
+  );
+}
+
+function knownFalse(value: AstNode, b: Bindings): boolean {
+  const v = b.value(value);
+  if (v.type === "Literal") return v["value"] === false || v["value"] === null || v["value"] === 0;
+  if (v.type === "Identifier") return nameOf(v) === "undefined" && !b.binding(v);
+  const arg = getNodeProp(v, "argument");
+  return v["operator"] === "!" && arg?.type === "Literal" && Boolean(arg["value"]);
+}
+
+function option(prop: AstNode, b: Bindings): [string, AstNode] | null {
+  const key = keyOf(prop, "key", b);
   const val = getNodeProp(prop, "value");
-  if (keyName !== null && BANNED_TEST_OPTION_KEYS.has(keyName) && isStaticTruthy(val)) {
-    return keyName;
-  }
-  if (
-    keyName === "retry" &&
-    val?.type === "Literal" &&
-    typeof val["value"] === "number" &&
-    val["value"] > 3
-  ) {
-    return `retry:${String(val["value"])}`;
-  }
+  if (!key || !val) return ["computed", prop];
+  if (OPTIONS.has(key) && !knownFalse(val, b)) return [key, val];
+  if (key === "retry" && Number(val["value"]) > 3) return [key, val];
   return null;
 }
 
-/**
- * Extract banned test option flag (`skip`, `only`, `todo`, `fails`, excessive `retry > 3`) from an ObjectExpression.
- */
-export function findBannedOptionInObject(node: AstNode | null): string | null {
-  if (node === null) {
-    return null;
-  }
-  const inner = unwrapExpr(node);
-  if (inner.type !== "ObjectExpression") {
-    return null;
-  }
-  for (const prop of getNodeArrayProp(inner, "properties")) {
-    const hit = classifyBannedOptionProp(prop);
-    if (hit !== null) {
-      return hit;
-    }
-  }
-  return null;
+function stringName(v: AstNode, b: Bindings) {
+  return (
+    v.type === "TemplateLiteral" ||
+    b.string(v) !== null ||
+    (v["operator"] === "+" &&
+      (b.string(getNodeProp(v, "left")) !== null || b.string(getNodeProp(v, "right")) !== null))
+  );
 }
 
-function resolveMemberStepName(
-  cur: AstNode,
-  stringConsts: ReadonlyMap<string, string>,
-): string | null {
-  const direct = staticMemberName(cur);
-  if (direct !== null || cur["computed"] !== true) {
-    return direct;
-  }
-  const propNode = getNodeProp(cur, "property");
-  const idName = propNode?.type === "Identifier" ? getStringProp(propNode, "name") : null;
-  return idName !== null ? (stringConsts.get(idName) ?? null) : null;
+function loopName(id: AstNode, b: Bindings) {
+  const parent = b.parent.get(id);
+  const tuple = parent?.type === "ArrayPattern";
+  const loop = parentLoop(tuple ? b.parent.get(parent) : parent, b);
+  if (!loop) return false;
+  if (loop.type === "ForInStatement") return !tuple;
+  const right = getNodeProp(loop, "right");
+  if (loop.type !== "ForOfStatement" || !right) return false;
+  if (!tuple && stringArray(right, b)) return true;
+  return stringElements(b.value(right), tuple ? parent : null, id, b);
+}
+function parentLoop(decl: AstNode | undefined, b: Bindings) {
+  const statement = decl && b.parent.get(decl);
+  const loop = statement && b.parent.get(statement);
+  return loop && loop["left"] === statement ? loop : null;
 }
 
-/**
- * Collect member chain root and property names, resolving string-constant computed keys.
- */
-export function collectMemberChainWithConsts(
-  node: AstNode,
-  stringConsts: ReadonlyMap<string, string>,
-): { readonly root: string | null; readonly props: readonly string[] } {
-  const props: string[] = [];
-  let cur: AstNode | null = unwrapExpr(node);
-  while (cur !== null && cur.type === "MemberExpression") {
-    const prop = resolveMemberStepName(cur, stringConsts);
-    if (prop !== null) {
-      props.unshift(prop);
-    }
-    const obj = getNodeProp(cur, "object");
-    cur = obj !== null ? unwrapExpr(obj) : null;
-  }
-  const root = cur?.type === "Identifier" ? getStringProp(cur, "name") : null;
-  return { root, props };
+function stringArray(expr: AstNode, b: Bindings) {
+  const id = b.binding(unwrapExpr(expr));
+  const annotation = id && getNodeProp(id, "typeAnnotation");
+  const type = annotation && getNodeProp(annotation, "typeAnnotation");
+  if (!type) return false;
+  if (type.type === "TSArrayType")
+    return getNodeProp(type, "elementType")?.type === "TSStringKeyword";
+  const args = getNodeProp(type, "typeArguments");
+  return (
+    !!args &&
+    ["Array", "ReadonlyArray"].includes(nameOf(getNodeProp(type, "typeName"))) &&
+    getNodeArrayProp(args, "params")[0]?.type === "TSStringKeyword"
+  );
+}
+function stringElements(source: AstNode, parent: AstNode | null, id: AstNode, b: Bindings) {
+  const tuple = parent !== null;
+  if (source.type === "ArrayExpression")
+    return !tuple && getNodeArrayProp(source, "elements").every((e) => stringName(b.value(e), b));
+  const fn = getNodeProp(source, "callee");
+  const obj = fn && getNodeProp(fn, "object");
+  if (!fn || !obj || nameOf(obj) !== "Object" || b.binding(obj)) return false;
+  return tuple
+    ? staticMemberName(fn) === "entries" &&
+        Array.isArray(parent["elements"]) &&
+        parent["elements"][0] === id
+    : staticMemberName(fn) === "keys";
 }
 
-function recordImportSpecifier(item: AstNode, state: MutableTestBindings): void {
-  const locName = getStringProp(getNodeProp(item, "local") ?? { type: "" }, "name");
-  if (locName === null) {
-    return;
-  }
-  if (item.type === "ImportNamespaceSpecifier" || item.type === "ImportDefaultSpecifier") {
-    state.vitestNamespaces.add(locName);
-    return;
-  }
-  const impName = getStringProp(getNodeProp(item, "imported") ?? { type: "" }, "name");
-  if (impName !== null && state.runners.has(impName)) {
-    state.runners.add(locName);
-  }
+function named(arg: AstNode, b: Bindings) {
+  const id = b.binding(unwrapExpr(arg));
+  const type = id && getNodeProp(id, "typeAnnotation");
+  if (type && getNodeProp(type, "typeAnnotation")?.type === "TSStringKeyword") return true;
+  return (id && loopName(id, b)) || stringName(b.value(arg), b);
 }
 
-function recordVitestImports(program: AstNode, state: MutableTestBindings): void {
-  for (const stmt of getNodeArrayProp(program, "body")) {
-    if (stmt.type !== "ImportDeclaration") {
+function optionCandidates(args: readonly AstNode[], b: Bindings, nodeRunner: boolean) {
+  const result: AstNode[] = [];
+  for (const [i, arg] of args.slice(0, 2).entries()) {
+    const value = b.value(arg);
+    if (value.type === "ObjectExpression") result.push(value);
+    else if (
+      nodeRunner &&
+      !CALLBACKS.has(value.type) &&
+      (i === 1 ? args.length > 2 : args.length === 2 && !named(arg, b))
+    )
+      result.push(value);
+  }
+  return result;
+}
+
+export function options(
+  args: readonly AstNode[],
+  b: Bindings,
+  nodeRunner: boolean,
+): [string, AstNode][] {
+  const hits: [string, AstNode][] = [];
+  const todo = optionCandidates(args, b, nodeRunner);
+  const seen = new Set<AstNode>();
+  while (todo.length) {
+    const obj = todo.pop();
+    if (!obj || seen.has(obj)) continue;
+    seen.add(obj);
+    if (obj.type !== "ObjectExpression") {
+      hits.push(["opaque options", obj]);
       continue;
     }
-    const spec = staticStringValue(getNodeProp(stmt, "source"));
-    if (spec !== "vitest" && spec !== "node:test") {
-      continue;
-    }
-    for (const item of getNodeArrayProp(stmt, "specifiers")) {
-      recordImportSpecifier(item, state);
-    }
-  }
-}
-
-function isKnownRunnerRoot(root: string | null, state: MutableTestBindings): boolean {
-  return root !== null && (state.runners.has(root) || state.vitestNamespaces.has(root));
-}
-
-function recordRunnerAliasInit(localName: string, init: AstNode, state: MutableTestBindings): void {
-  if (init.type === "Identifier") {
-    const srcName = getStringProp(init, "name");
-    if (srcName !== null && state.runners.has(srcName)) {
-      state.runners.add(localName);
-    }
-    return;
-  }
-  if (init.type === "MemberExpression") {
-    const chain = collectMemberChainWithConsts(init, state.stringConsts);
-    const badMod = chain.props.find((p) => BANNED_TEST_MODIFIERS.has(p));
-    if (isKnownRunnerRoot(chain.root, state) && badMod !== undefined) {
-      state.bannedCalleeAliases.set(localName, `${chain.root ?? "test"}.${badMod}`);
-    }
-    return;
-  }
-  if (init.type === "CallExpression") {
-    const callee = getNodeProp(init, "callee");
-    if (callee !== null) {
-      const chain = collectMemberChainWithConsts(callee, state.stringConsts);
-      if (
-        isKnownRunnerRoot(chain.root, state) &&
-        chain.props[chain.props.length - 1] === "extend"
-      ) {
-        state.runners.add(localName);
+    for (const prop of getNodeArrayProp(obj, "properties")) {
+      const spread = getNodeProp(prop, "argument");
+      if (spread) todo.push(b.value(spread));
+      else {
+        const hit = option(prop, b);
+        if (hit) hits.push(hit);
       }
     }
   }
-}
-
-function inspectTestDeclarator(node: AstNode, state: MutableTestBindings): void {
-  const id = getNodeProp(node, "id");
-  const initRaw = getNodeProp(node, "init");
-  const localName = id?.type === "Identifier" ? getStringProp(id, "name") : null;
-  if (localName === null || initRaw === null) {
-    return;
-  }
-  const init = unwrapExpr(initRaw);
-  const strVal = staticStringValue(init);
-  if (strVal !== null) {
-    state.stringConsts.set(localName, strVal);
-    return;
-  }
-  if (init.type === "ArrayExpression" && getNodeArrayProp(init, "elements").length === 0) {
-    state.emptyArrays.add(localName);
-    return;
-  }
-  const optFlag = findBannedOptionInObject(init);
-  if (optFlag !== null) {
-    state.bannedOptionVars.set(localName, optFlag);
-    return;
-  }
-  recordRunnerAliasInit(localName, init, state);
-}
-
-/**
- * Collect Vitest/node:test runners, namespaces, local aliases, empty tables, and string constants.
- */
-export function collectTestFileBindings(program: AstNode): TestFileBindings {
-  const state: MutableTestBindings = {
-    runners: new Set(["test", "it", "describe", "suite"]),
-    vitestNamespaces: new Set<string>(),
-    bannedCalleeAliases: new Map<string, string>(),
-    stringConsts: new Map<string, string>(),
-    emptyArrays: new Set<string>(),
-    bannedOptionVars: new Map<string, string>(),
-  };
-  recordVitestImports(program, state);
-  walkAst(program, (node) => {
-    if (node.type === "VariableDeclarator") {
-      inspectTestDeclarator(node, state);
-    }
-  });
-  return state;
-}
-
-function splitIdentifierTokens(raw: string): readonly string[] {
-  return raw
-    .replace(/([a-z])([A-Z])/g, "$1_$2")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((tok) => tok.length > 0);
-}
-
-function stripRelativePathPrefix(raw: string): string {
-  return raw
-    .replace(/^(?:\.\.?\/)+/, "")
-    .replace(/^\/+/, "")
-    .toLowerCase();
-}
-
-function matchesSourceRootPath(rawPath: string, sourceRoots: readonly string[]): boolean {
-  const stripped = stripRelativePathPrefix(rawPath.replaceAll("\\", "/"));
-  return sourceRoots.some((srcRoot) => {
-    const cleanRoot = srcRoot.toLowerCase().replace(/^\/+|\/+$/g, "");
-    return stripped === cleanRoot || stripped.startsWith(`${cleanRoot}/`);
-  });
-}
-
-/**
- * Determine whether a filesystem read argument targets production `source_roots` (not a temp fixture).
- */
-export function looksLikeSourceScrapeArg(
-  arg: AstNode | null,
-  config: SlopGuardConfig,
-  stringConsts: ReadonlyMap<string, string>,
-): boolean {
-  if (arg === null) {
-    return false;
-  }
-  let hasTempHint = false;
-  let referencesSrc = false;
-  walkAst(arg, (node) => {
-    if (node.type === "Identifier") {
-      const name = getStringProp(node, "name") ?? "";
-      if (splitIdentifierTokens(name).some((tok) => TEMP_TOKENS.has(tok))) {
-        hasTempHint = true;
-      }
-      const constVal = stringConsts.get(name);
-      if (constVal !== undefined && matchesSourceRootPath(constVal, config.sourceRoots)) {
-        referencesSrc = true;
-      }
-      return;
-    }
-    const lit = staticStringValue(node);
-    if (lit !== null) {
-      if (matchesSourceRootPath(lit, config.sourceRoots)) {
-        referencesSrc = true;
-      } else if (splitIdentifierTokens(lit).some((tok) => TEMP_TOKENS.has(tok))) {
-        hasTempHint = true;
-      }
-    }
-  });
-  return referencesSrc && !hasTempHint;
+  return hits;
 }

@@ -88,6 +88,7 @@ describe("audit P0/P1 trust boundary, discovery, and config hardening", () => {
 
   it("closes hidden-file bypasses: root-anchored excludes, symlinks, shim JS, colocated tests, src->tests", () => {
     const root = makeTempDir("sg-ts-hidden-files-");
+    initGitRepo(root);
     const outside = makeTempDir("sg-ts-outside-");
     writeFiles(outside, { "escape.ts": "export const leaked: any = 1;\n" });
     writeFiles(root, {
@@ -176,7 +177,7 @@ describe("audit P0/P1 trust boundary, discovery, and config hardening", () => {
     expect(() => evaluateCheck(root, cfg, { protectConfigs: true })).toThrow(GitTrustError);
   });
 
-  it("catches renamed protected configs, repo-wide .github edits from subdirs, and immutable workspace discovery under --policy-ref", () => {
+  it("catches renamed protected configs, repo-wide .github edits from subdirs, and immutable workspace discovery under --base", () => {
     const root = makeTempDir("sg-ts-protect-");
     initGitRepo(root);
     writeFiles(root, {
@@ -271,7 +272,10 @@ describe("audit P1/P2 gates, lockfiles, shims, ratchet accuracy, and CLI", () =>
         JSON.stringify({
           files: {
             "src/domain/order.ts": {
-              mutants: [{ status: "Survived" }, { status: "constructor" }],
+              mutants: [
+                { id: "0", status: "Survived" },
+                { id: "1", status: "constructor" },
+              ],
             },
           },
         }),
@@ -282,7 +286,7 @@ describe("audit P1/P2 gates, lockfiles, shims, ratchet accuracy, and CLI", () =>
         JSON.stringify({
           files: {
             "src/domain/order.ts": null,
-            "src/other.ts": { mutants: [{ status: "Killed" }] },
+            "src/other.ts": { mutants: [{ id: "2", status: "Killed" }] },
           },
         }),
         0.8,
@@ -292,7 +296,7 @@ describe("audit P1/P2 gates, lockfiles, shims, ratchet accuracy, and CLI", () =>
         JSON.stringify({
           files: {
             "src/domain/order.ts": { mutants: [] },
-            "src/other.ts": { mutants: [{ status: "Killed" }] },
+            "src/other.ts": { mutants: [{ id: "3", status: "Killed" }] },
           },
         }),
         0.8,
@@ -300,19 +304,23 @@ describe("audit P1/P2 gates, lockfiles, shims, ratchet accuracy, and CLI", () =>
       [
         "missing-status.json",
         JSON.stringify({
-          files: { "src/domain/order.ts": { mutants: [{ status: "Killed" }, { id: "bad" }] } },
+          files: {
+            "src/domain/order.ts": { mutants: [{ id: "4", status: "Killed" }, { id: "bad" }] },
+          },
         }),
         0.8,
       ],
       [
         "timeout-only.json",
-        JSON.stringify({ files: { "src/domain/order.ts": { mutants: [{ status: "Timeout" }] } } }),
+        JSON.stringify({
+          files: { "src/domain/order.ts": { mutants: [{ id: "5", status: "Timeout" }] } },
+        }),
         0.8,
       ],
       [
         "suffix-spoof.json",
         JSON.stringify({
-          files: { "vendor/src/domain/order.ts": { mutants: [{ status: "Killed" }] } },
+          files: { "vendor/src/domain/order.ts": { mutants: [{ id: "6", status: "Killed" }] } },
         }),
         0.8,
       ],
@@ -322,7 +330,7 @@ describe("audit P1/P2 gates, lockfiles, shims, ratchet accuracy, and CLI", () =>
           files: {
             "src/domain/order.ts": {
               source: "export const stale = 0;\n",
-              mutants: [{ status: "Killed" }],
+              mutants: [{ id: "7", status: "Killed" }],
             },
           },
         }),
@@ -330,7 +338,9 @@ describe("audit P1/P2 gates, lockfiles, shims, ratchet accuracy, and CLI", () =>
       ],
       [
         "zero-floor.json",
-        JSON.stringify({ files: { "src/domain/order.ts": { mutants: [{ status: "Killed" }] } } }),
+        JSON.stringify({
+          files: { "src/domain/order.ts": { mutants: [{ id: "8", status: "Killed" }] } },
+        }),
         0,
       ],
     ];

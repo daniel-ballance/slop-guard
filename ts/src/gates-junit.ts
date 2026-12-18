@@ -1,10 +1,15 @@
-/**
- * Structural JUnit XML test gate (strict XML validation, entities disabled, recursive count reconciliation).
- */
-
 import fs from "node:fs";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
-import { createFinding, type Finding } from "./findings.ts";
+import {
+  attribute,
+  checkOutcome,
+  validateIdentity,
+  junitError,
+  nodeSummary,
+  type ReportContext,
+  type TestInventory,
+} from "./gates-junit-identity.ts";
+import { type Finding } from "./findings.ts";
 import { isRecord } from "./syntax.ts";
 
 export interface JunitSummary {
@@ -23,11 +28,11 @@ const EMPTY_JUNIT: JunitSummary = {
   executedCases: 0,
 };
 
-const SKIPPED_STATUSES = new Set(["skipped", "notrun", "disabled", "ignored"]);
+const SKIPPED_STATUSES = new Set(["skipped", "notrun", "disabled", "ignored", "todo", "pending"]);
 const FAILED_STATUSES = new Set(["failed", "failure"]);
-const ERROR_STATUSES = new Set(["error", "errored"]);
+const ERROR_STATUSES = new Set(["error", "errored", "cancelled", "canceled"]);
 const FAILURE_TAGS = new Set(["failure", "flakyfailure", "rerunfailure"]);
-const ERROR_TAGS = new Set(["error", "flakyerror", "rerunerror"]);
+const ERROR_TAGS = new Set(["error", "flakyerror", "rerunerror", "cancelled", "canceled"]);
 
 function toArray(value: unknown): readonly unknown[] {
   if (value === undefined || value === null) {
@@ -64,9 +69,6 @@ function parseStrictAttrInt(
   if (value === undefined || value === null) {
     return null;
   }
-  if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
-    return value;
-  }
   if (typeof value === "string" && /^\d+$/.test(value.trim())) {
     return Number.parseInt(value.trim(), 10);
   }
@@ -77,16 +79,6 @@ function parseStrictAttrInt(
     ),
   );
   return null;
-}
-
-function junitError(xmlPath: string, message: string): Finding {
-  return createFinding({
-    rule: "junit-gate-failed",
-    path: xmlPath,
-    line: 1,
-    blocking: true,
-    message,
-  });
 }
 
 interface SubtreeCounts {
@@ -133,29 +125,23 @@ function classifyTestCase(tc: Record<string, unknown>): {
 
 function tallyDirectTestCases(
   suite: Record<string, unknown>,
-  xmlPath: string,
-  findings: Finding[],
+  ancestry: readonly string[],
+  ctx: ReportContext,
 ): SubtreeCounts {
   const counts: SubtreeCounts = { totalCases: 0, skippedCases: 0, failedCases: 0, errorCases: 0 };
-  const seenIds = new Set<string>();
+  const { xmlPath, findings } = ctx;
   const rawCases = collectMatchingChildren(suite, "testcase");
 
   for (const tc of rawCases) {
     counts.totalCases += 1;
     if (!isRecord(tc)) {
+      findings.push(
+        junitError(xmlPath, "JUnit <testcase> is missing a non-empty `name` attribute."),
+      );
       continue;
     }
-    const tcName = typeof tc["@_name"] === "string" ? tc["@_name"].trim() : "";
-    const tcClass = typeof tc["@_classname"] === "string" ? tc["@_classname"].trim() : "";
-    if (tcName.length > 0) {
-      const id = `${tcClass}::${tcName}`;
-      if (seenIds.has(id)) {
-        findings.push(
-          junitError(xmlPath, `Duplicate JUnit <testcase> identity '${id}' within the same suite.`),
-        );
-      }
-      seenIds.add(id);
-    }
+    validateIdentity(tc, ancestry, ctx);
+    checkOutcome(tc, false, ctx);
     const state = classifyTestCase(tc);
     if (state.skipped) {
       counts.skippedCases += 1;
@@ -174,11 +160,13 @@ function checkDeclaredHeaderCounts(
   node: Record<string, unknown>,
   actual: SubtreeCounts,
   tagLabel: string,
-  xmlPath: string,
-  findings: Finding[],
+  ctx: ReportContext,
 ): void {
+  const { xmlPath, findings } = ctx;
+  const pytest = !ctx.node && tagLabel === "testsuite" && attribute(node, "name") === "pytest";
   const pairs: readonly [string, number, boolean][] = [
     ["@_tests", actual.totalCases, false],
+    ["@_disabled", 0, true],
     ["@_skipped", actual.skippedCases, true],
     ["@_failures", actual.failedCases, true],
     ["@_errors", actual.errorCases, true],
@@ -188,6 +176,7 @@ function checkDeclaredHeaderCounts(
     if (declared === null) {
       continue;
     }
+    if (pytest && attr === "@_tests" && actualVal > 0 && declared > actualVal) continue;
     if (declared !== actualVal) {
       findings.push(
         junitError(
@@ -209,40 +198,27 @@ function checkDeclaredHeaderCounts(
 function evaluateSuiteNode(
   node: Record<string, unknown>,
   tagLabel: string,
-  xmlPath: string,
-  findings: Finding[],
+  parents: readonly string[],
+  ctx: ReportContext,
 ): SubtreeCounts {
-  const totals = tallyDirectTestCases(node, xmlPath, findings);
-  for (const key of Object.keys(node)) {
-    if (key.startsWith("@_")) {
-      continue;
-    }
-    const local = localTagName(key);
-    if (ERROR_TAGS.has(local)) {
-      totals.errorCases += toArray(node[key]).length;
-    } else if (FAILURE_TAGS.has(local)) {
-      totals.failedCases += toArray(node[key]).length;
-    }
-  }
-  for (const childSuite of collectMatchingChildren(node, "testsuite")) {
-    if (isRecord(childSuite)) {
-      const sub = evaluateSuiteNode(childSuite, "testsuite", xmlPath, findings);
+  checkOutcome(node, true, ctx);
+  const ancestry = [...parents, attribute(node, "name")];
+  const totals = tallyDirectTestCases(node, ancestry, ctx);
+  let direct = totals.totalCases;
+  for (const tag of ["testsuite", "testsuites"]) {
+    for (const child of collectMatchingChildren(node, tag)) {
+      direct++;
+      if (!isRecord(child)) continue;
+      if (tag === "testsuite") ctx.totalSuites++;
+      const sub = evaluateSuiteNode(child, tag, ancestry, ctx);
       totals.totalCases += sub.totalCases;
       totals.skippedCases += sub.skippedCases;
       totals.failedCases += sub.failedCases;
       totals.errorCases += sub.errorCases;
     }
   }
-  for (const childGroup of collectMatchingChildren(node, "testsuites")) {
-    if (isRecord(childGroup)) {
-      const sub = evaluateSuiteNode(childGroup, "testsuites", xmlPath, findings);
-      totals.totalCases += sub.totalCases;
-      totals.skippedCases += sub.skippedCases;
-      totals.failedCases += sub.failedCases;
-      totals.errorCases += sub.errorCases;
-    }
-  }
-  checkDeclaredHeaderCounts(node, totals, tagLabel, xmlPath, findings);
+  const header = ctx.node && tagLabel === "testsuite" ? { ...totals, totalCases: direct } : totals;
+  checkDeclaredHeaderCounts(node, header, tagLabel, ctx);
   return totals;
 }
 
@@ -287,6 +263,7 @@ function validateSummaryFloors(
 export function evaluateJunitXml(
   xmlPath: string,
   minTests: number,
+  inventory?: TestInventory,
 ): { readonly summary: JunitSummary; readonly findings: readonly Finding[] } {
   if (!fs.existsSync(xmlPath)) {
     return {
@@ -310,6 +287,7 @@ export function evaluateJunitXml(
   }
   const parser = new XMLParser({
     ignoreAttributes: false,
+    commentPropName: "#comment",
     attributeNamePrefix: "@_",
     processEntities: false,
     htmlEntities: false,
@@ -323,7 +301,39 @@ export function evaluateJunitXml(
     };
   }
   const findings: Finding[] = [];
-  const totals = evaluateSuiteNode(parsed, "root", xmlPath, findings);
+  return evaluateRoot(parsed, xmlPath, minTests, inventory, findings);
+}
+function evaluateRoot(
+  parsed: Record<string, unknown>,
+  xmlPath: string,
+  minTests: number,
+  inventory: TestInventory | undefined,
+  findings: Finding[],
+) {
+  const roots = Object.keys(parsed).filter((k) => !k.startsWith("?") && k !== "#comment");
+  const tag = roots[0] ?? "";
+  const root = parsed[tag];
+  if (
+    roots.length !== 1 ||
+    !["testsuite", "testsuites"].includes(localTagName(tag)) ||
+    !isRecord(root)
+  ) {
+    return {
+      summary: EMPTY_JUNIT,
+      findings: [junitError(xmlPath, "Expected a single JUnit suite root.")],
+    };
+  }
+  const node = nodeSummary(toArray(root["#comment"]), xmlPath, findings);
+  const ctx: ReportContext = {
+    totalSuites: 0,
+    xmlPath,
+    findings,
+    inventory,
+    node: node !== undefined,
+    identities: new Set(),
+  };
+  const totals = evaluateSuiteNode(root, localTagName(tag), [], ctx);
+  node?.(totals.totalCases, ctx.totalSuites);
   const summary: JunitSummary = {
     ...totals,
     executedCases: Math.max(0, totals.totalCases - totals.skippedCases),

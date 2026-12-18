@@ -4,7 +4,7 @@
 
 import path from "node:path";
 import semver from "semver";
-import { isUnderAny, isValidIsoDate, normalizeRelPath, type SlopGuardConfig } from "../config.ts";
+import { isUnderAny, isValidIsoDate, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import {
   getNodeArrayProp,
@@ -13,34 +13,27 @@ import {
   staticStringValue,
   type ParsedSource,
 } from "../syntax.ts";
+import type { LocalImports } from "./local-imports.ts";
 import { resolveInstalledPackageVersion, type LockfileSnapshot } from "./lockfile.ts";
 
-const SHIM_TAG_RE = /SHIM\(([^)\s]+)\):[ \t]*([^\r\n]+)/;
-const REMOVE_WHEN_RE = /Remove\s+when:[ \t]*([^\r\n]+)/i;
-const REMOVE_DATE_RE = /^review-by:\s*(\d{4}-\d{2}-\d{2})$/i;
-const REMOVE_PKG_RE = /^(@?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?)\s*(>=|>)\s*([^\s,;]+)$/;
+import {
+  SHIM_TAG_RE,
+  REMOVE_WHEN_RE,
+  REMOVE_DATE_RE,
+  REMOVE_PKG_RE,
+  extractLeadingJsDoc,
+} from "./shim-metadata.ts";
+
 const PLACEHOLDER_RE = /\b(?:tbd|todo|later|fixme|soon|idk|n\/a|temp|temporary)\b|^\?+$|^\.+$/i;
 const MAX_REVIEW_HORIZON_DAYS = 365;
 
-function extractLeadingJsDoc(parsed: ParsedSource): string | null {
-  for (const comment of parsed.comments) {
-    if (comment.type !== "Block" || !comment.value.startsWith("*")) {
-      continue;
-    }
-    const prefix = parsed.text.slice(0, comment.start).replace(/^#![^\r\n]*\r?\n?/, "");
-    if (prefix.trim().length === 0) {
-      return comment.value
-        .split(/\r?\n/)
-        .map((line) => line.replace(/^\s*\*+\s?/, "").trim())
-        .join("\n");
-    }
-  }
-  return null;
-}
-
-function checkShimBarrelIndex(parsed: ParsedSource, config: SlopGuardConfig): readonly Finding[] {
+function checkShimBarrelIndex(
+  parsed: ParsedSource,
+  config: SlopGuardConfig,
+  resolver: LocalImports,
+): readonly Finding[] {
   const findings: Finding[] = [];
-  const barrelDir = path.posix.dirname(normalizeRelPath(parsed.relPath));
+
   for (const stmt of getNodeArrayProp(parsed.program, "body")) {
     const line = offsetToLine(parsed.lineStarts, stmt.start ?? 0);
     if (stmt.type !== "ExportNamedDeclaration" && stmt.type !== "ExportAllDeclaration") {
@@ -56,11 +49,9 @@ function checkShimBarrelIndex(parsed: ParsedSource, config: SlopGuardConfig): re
       continue;
     }
     const spec = staticStringValue(getNodeProp(stmt, "source"));
-    const resolved =
-      spec !== null && spec.startsWith("./")
-        ? normalizeRelPath(path.posix.normalize(path.posix.join(barrelDir, spec)))
-        : null;
-    if (resolved === null || !isUnderAny(resolved, config.shimPaths)) {
+    const targets = spec?.startsWith("./") ? resolver.resolve(parsed.relPath, spec).targets : [];
+    const inShims = targets.length > 0 && targets.every((p) => isUnderAny(p, config.shimPaths));
+    if (!inShims) {
       findings.push(
         createFinding({
           rule: "shim-index-exports-only",
@@ -106,7 +97,17 @@ function evaluatePackageRemoveWhen(ctx: PackageRemoveContext): Finding | null {
       message: `Invalid semver target '${rawVer}' in Remove when clause.`,
     });
   }
-  const lookup = resolveInstalledPackageVersion(lockfile, parsed.relPath, targetPkg);
+  const locks = lockfile.secondary ? [lockfile, lockfile.secondary] : [lockfile];
+  const results = locks.map((lock) =>
+    resolveInstalledPackageVersion(lock, parsed.relPath, targetPkg),
+  );
+  const lookup =
+    results.find(
+      (result) =>
+        result.status === "resolved" &&
+        semver.satisfies(result.version, operator + targetVer.version, { includePrerelease: true }),
+    ) ?? results.find((result) => result.status === "error");
+  if (!lookup) return null;
   if (lookup.status === "error") {
     return createFinding({
       rule: "shim-unknown-package",
@@ -117,21 +118,14 @@ function evaluatePackageRemoveWhen(ctx: PackageRemoveContext): Finding | null {
       message: lookup.reason,
     });
   }
-  const triggered =
-    operator === ">="
-      ? semver.gte(lookup.version, targetVer.version)
-      : semver.gt(lookup.version, targetVer.version);
-  if (triggered) {
-    return createFinding({
-      rule: "shim-retirement-due",
-      path: parsed.relPath,
-      line: 1,
-      blocking: true,
-      symbol: targetPkg,
-      message: `Shim for '${targetPkg}' is due for retirement: lockfile has ${lookup.version} (trigger ${operator} ${targetVer.version}).`,
-    });
-  }
-  return null;
+  return createFinding({
+    rule: "shim-retirement-due",
+    path: parsed.relPath,
+    line: 1,
+    blocking: true,
+    symbol: targetPkg,
+    message: `Shim for '${targetPkg}' is due for retirement: lockfile has ${lookup.version} (trigger ${operator} ${targetVer.version}).`,
+  });
 }
 
 function evaluateReviewDate(
@@ -285,6 +279,7 @@ export function checkShims(
   config: SlopGuardConfig,
   lockfile: LockfileSnapshot,
   todayIso: string,
+  resolver: LocalImports,
 ): readonly Finding[] {
   const findings: Finding[] = [];
   let shimModuleCount = 0;
@@ -308,7 +303,7 @@ export function checkShims(
     }
 
     if (/^index\.[cm]?ts$/i.test(path.posix.basename(parsed.relPath))) {
-      findings.push(...checkShimBarrelIndex(parsed, config));
+      findings.push(...checkShimBarrelIndex(parsed, config, resolver));
       continue;
     }
     shimModuleCount += 1;

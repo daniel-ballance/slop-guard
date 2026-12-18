@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -52,6 +53,13 @@ describe("CLI parity, workspaces, init idempotency, explain, and doctor uncovere
 
     const realActions = applyInit(repo, { includeGithub: true });
     expect(realActions).toHaveLength(2);
+    const workflow = fs.readFileSync(
+      path.join(repo, ".github/workflows/slop-guard-ts.yml"),
+      "utf8",
+    );
+    expect(workflow).toMatch(/slop-guard\/ts@[0-9a-f]{40}\s/);
+    expect(workflow).toContain("base-ref:");
+    expect(workflow).not.toContain("policy-ref:");
     const toml = fs.readFileSync(path.join(repo, "slop-guard.toml"), "utf8");
     expect(toml).toContain("react = true");
     expect(toml).toContain("src/renderer");
@@ -90,7 +98,12 @@ describe("CLI parity, workspaces, init idempotency, explain, and doctor uncovere
       "src/Legacy.svelte": "<p>hi</p>\n",
       "junit.xml": `<testsuites><testsuite name="u" tests="1"><testcase name="ok"/></testsuite></testsuites>`,
       "mutation.json": JSON.stringify({
-        files: { "src/index.ts": { mutants: [{ status: "Killed" }] } },
+        files: {
+          "src/index.ts": {
+            source: "export const value = 42;\n",
+            mutants: [{ id: "0", status: "Killed" }],
+          },
+        },
       }),
     });
 
@@ -151,7 +164,7 @@ describe("CLI parity, workspaces, init idempotency, explain, and doctor uncovere
     });
 
     expect(main(["check", repo, "--policy-ref", "bad-ref"])).toBe(2);
-    expect(errOut.join("\n")).toContain("git trust error");
+    expect(errOut.join("\n")).toContain("policy is now read from --base");
 
     const badConfigRepo = makeTempRepo({
       "slop-guard.toml": "[ts]\nmax_file_loc = 0\n",
@@ -166,4 +179,94 @@ describe("CLI parity, workspaces, init idempotency, explain, and doctor uncovere
     });
     expect(main(["check", badWaiverRepo])).toBe(2);
   });
+});
+
+it("refuses linked and dangling init destinations before writing any output", () => {
+  const outside = makeTempRepo({ "policy.toml": "[python]\n" });
+  for (const link of [
+    "slop-guard.toml",
+    ".github",
+    ".github/workflows",
+    ".github/workflows/slop-guard-ts.yml",
+  ]) {
+    const root = makeTempRepo({ "src/a.ts": "export {};" });
+    const dest = path.join(root, link);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.symlinkSync(link === "slop-guard.toml" ? path.join(outside, "policy.toml") : outside, dest);
+    for (const dryRun of [true, false]) {
+      expect(() => applyInit(root, { includeGithub: true, dryRun })).toThrow(/symlink/);
+    }
+    fs.unlinkSync(dest);
+    fs.symlinkSync(path.join(outside, "missing"), dest);
+    expect(() => applyInit(root, { includeGithub: true })).toThrow(/symlink/);
+    fs.unlinkSync(dest);
+    expect(fs.existsSync(path.join(root, "slop-guard.toml"))).toBe(false);
+  }
+  expect(fs.readdirSync(outside)).toEqual(["policy.toml"]);
+  expect(fs.readFileSync(path.join(outside, "policy.toml"), "utf8")).toBe("[python]\n");
+});
+
+it("atomically replaces a regular polyglot policy without mutating hard links", () => {
+  const root = makeTempRepo({ "slop-guard.toml": "[python]\n" });
+  fs.linkSync(path.join(root, "slop-guard.toml"), path.join(root, "original"));
+  applyInit(root);
+  expect(fs.readFileSync(path.join(root, "original"), "utf8")).toBe("[python]\n");
+  expect(fs.readFileSync(path.join(root, "slop-guard.toml"), "utf8")).toContain("[ts]");
+});
+
+it("rejects init targets below a symlinked parent", () => {
+  const outer = makeTempRepo({});
+  const real = makeTempRepo({ "nested/src/a.ts": "export {};" });
+  fs.symlinkSync(real, path.join(outer, "link"));
+  expect(() => applyInit(path.join(outer, "link/nested"), { includeGithub: true })).toThrow(
+    /symlink/,
+  );
+  expect(fs.readdirSync(path.join(real, "nested"))).toEqual(["src"]);
+});
+
+it("uses the released action pin in generated and reference workflows", () => {
+  const root = makeTempRepo({ "src/a.ts": "export {};" });
+  applyInit(root, { includeGithub: true });
+  const expected = "daniel-ballance/slop-guard/ts@abc26aaa577d0a17653c937bc291f396dab2623f";
+  for (const file of [
+    path.join(root, ".github/workflows/slop-guard-ts.yml"),
+    path.resolve(import.meta.dirname, "../../reference-ts/.github/workflows/ci.yml"),
+  ])
+    expect(fs.readFileSync(file, "utf8")).toContain(expected);
+});
+
+it("protects the packaged composite action in the scanner policy", () => {
+  expect(loadConfig(path.resolve(import.meta.dirname, "..")).protectedPaths).toContain(
+    "action.yml",
+  );
+});
+
+it("initializes exact shipped sources, tracked tool configs and compiler-excluded raw declarations", () => {
+  const root = makeTempRepo({
+    "package.json": '{"files":["utils.d.ts"],"bin":"cli.js"}',
+    "utils.d.ts": "export declare const n:number;",
+    "cli.js": "export const bad=eval('42');",
+    "tsconfig.json": '{"exclude":["src/editor/assets"]}',
+    "eslint.config.js": "export default [];",
+    "type-tests/node/tsconfig.json": "{}",
+    "src/a.ts": 'import raw from "./editor/assets/index.d.ts?raw";export const types=raw;',
+    "src/editor/assets/index.d.ts": "type Broken = 0extends1;",
+    "src/editor/assets/other.ts": "export const value:any=1;",
+  });
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["add", "."], { cwd: root });
+  fs.writeFileSync(path.join(root, "src/tsconfig.json"), "{}");
+  applyInit(root);
+  const config = loadConfig(root);
+  expect(config.sourceRoots).toEqual(expect.arrayContaining(["src", "cli.js", "utils.d.ts"]));
+  expect(config.explicitToolConfigs).toEqual(["eslint.config.js", "type-tests/node/tsconfig.json"]);
+  expect(config.excludePaths).toContain("src/editor/assets/index.d.ts");
+  expect(config.protectedPaths).toContain("src/editor/assets/index.d.ts");
+  const hits = scanWorkingTree(root, config).findings;
+  expect(hits.filter((f) => f.blocking).map((f) => f.path)).toEqual(["src/tsconfig.json"]);
+  expect(hits.map((f) => f.rule)).toEqual(
+    expect.arrayContaining(["no-dynamic-eval-outside-shims", "no-any-outside-shims"]),
+  );
+  fs.writeFileSync(path.join(root, "src/a.ts"), 'import "./editor/assets/index.d.ts";');
+  expect(scanWorkingTree(root, config).findings.map((f) => f.rule)).toContain("syntax-error");
 });

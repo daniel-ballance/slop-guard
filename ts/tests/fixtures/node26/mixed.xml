@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="suite" time="0.000937" disabled="0" errors="0" tests="1" failures="0" skipped="0" timestamp="2026-12-18T01:46:12.401Z" hostname="localhost">
+		<testsuite name="case" time="0.000687" disabled="0" errors="0" tests="2" failures="0" skipped="0" timestamp="2026-12-18T01:46:12.398Z" hostname="localhost">
+			<testcase name="a" time="0.000244" classname="suite.case" file="/repo/mixed.test.mjs"/>
+			<testcase name="b" time="0.000052" classname="suite.case" file="/repo/mixed.test.mjs"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 1 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 29.966485 -->
+</testsuites>

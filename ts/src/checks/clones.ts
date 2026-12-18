@@ -19,6 +19,7 @@ function isSubstantiveCodeLine(normalized: string, minLength: number): boolean {
 export function checkDuplicateBlocks(
   parsedFiles: readonly ParsedSource[],
   config: SlopGuardConfig,
+  verified: ReadonlyMap<string, string>,
 ): readonly Finding[] {
   const windowSize = config.cloneWindowLines;
   const minLineLen = config.minCloneLineLength;
@@ -27,6 +28,7 @@ export function checkDuplicateBlocks(
   const reportedBlocks = new Set<string>();
 
   for (const parsed of parsedFiles) {
+    if (verified.has(parsed.relPath)) continue;
     const cleanLines: { readonly text: string; readonly line: number }[] = [];
     for (let idx = 0; idx < parsed.lines.length; idx += 1) {
       const normalized = (parsed.lines[idx] ?? "").trim().replace(/\s+/g, " ");
@@ -51,7 +53,7 @@ export function checkDuplicateBlocks(
             rule: "no-duplicate-blocks",
             path: parsed.relPath,
             line: currentLine,
-            fingerprint: signature.slice(0, 120),
+            fingerprint: signature,
             message: `Duplicated ${String(windowSize)}-line block also found at ${origin.path}:${String(origin.line)}.`,
           }),
         );

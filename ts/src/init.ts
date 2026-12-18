@@ -4,7 +4,15 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { detectSourceRoots, detectWorkspaceMembers } from "./config.ts";
+import { parse as parseToml } from "smol-toml";
+import {
+  detectReactInWorkspace,
+  detectSourceRoots,
+  detectTestRoots,
+  detectWorkspaceMembers,
+} from "./config.ts";
+import { initialInventory } from "./init-inventory.ts";
+import { DEFAULT_EXCLUDE_PATHS } from "./config-defaults.ts";
 import { isRecord } from "./syntax.ts";
 
 export interface InitAction {
@@ -25,28 +33,6 @@ function readOptional(filePath: string): string | null {
     : null;
 }
 
-function detectReactDependency(pkgJsonText: string | null): boolean {
-  if (pkgJsonText === null) {
-    return false;
-  }
-  try {
-    const parsed: unknown = JSON.parse(pkgJsonText);
-    if (!isRecord(parsed)) {
-      return false;
-    }
-    const depGroups = ["dependencies", "devDependencies", "peerDependencies"];
-    for (const group of depGroups) {
-      const rec = parsed[group];
-      if (isRecord(rec) && ("react" in rec || "react-dom" in rec)) {
-        return true;
-      }
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
 function detectExistingDir(root: string, candidates: readonly string[]): readonly string[] {
   for (const rel of candidates) {
     const abs = path.join(root, rel);
@@ -64,14 +50,18 @@ function formatTomlList(items: readonly string[]): string {
   return `[${items.map((item) => JSON.stringify(item)).join(", ")}]`;
 }
 
-function renderSlopGuardToml(root: string, enableReact: boolean): string {
-  const wsYaml = readOptional(path.join(root, "pnpm-workspace.yaml"));
-  const pkgJson = readOptional(path.join(root, "package.json"));
-  const members = detectWorkspaceMembers(root, wsYaml, pkgJson);
-  const sourceRoots = detectSourceRoots(root, members);
+function renderSlopGuardToml(
+  root: string,
+  members: readonly string[],
+  enableReact: boolean,
+): string {
+  const { sources, configs, declarations } = initialInventory(root);
+  const sourceRoots = [...detectSourceRoots(root, members), ...sources];
   const effectiveSourceRoots = sourceRoots.length > 0 ? sourceRoots : ["src"];
-  const testRoots = detectExistingDir(root, ["tests", "test", "__tests__"]);
-  const effectiveTests = testRoots.length > 0 ? testRoots : ["tests"];
+  const effectiveTests = detectTestRoots(root, members);
+  const hasDualLockfiles =
+    fs.existsSync(path.join(root, "pnpm-lock.yaml")) &&
+    fs.existsSync(path.join(root, "package-lock.json"));
   const domainPaths = detectExistingDir(root, ["src/domain"]);
   const shimPaths = detectExistingDir(root, ["src/_shims"]);
   const bootstrapPaths = detectExistingDir(root, ["src/bootstrap"]);
@@ -93,6 +83,10 @@ function renderSlopGuardToml(root: string, enableReact: boolean): string {
     "max_nesting_depth = 4",
     "max_public_methods = 12",
   ];
+  addInventory(lines, configs, declarations);
+  if (hasDualLockfiles) {
+    lines.push('authoritative_lockfile = "pnpm-lock.yaml"');
+  }
   if (domainPaths.length > 0) {
     lines.push(`domain_paths = ${formatTomlList(domainPaths)}`);
   }
@@ -141,41 +135,106 @@ jobs:
         with:
           path: .
           base-ref: \${{ github.event.pull_request.base.sha || github.event.before }}
-          policy-ref: \${{ github.event.pull_request.base.sha || github.sha }}
           protect-configs: "true"
 `;
 }
 
+function checkDestination(root: string, relative: string): void {
+  let current = root;
+  for (const part of ["", ...relative.split("/")]) {
+    current = path.join(current, part);
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink())
+      throw new Error(`Refusing to initialize through symlink '${current}'.`);
+    if (stat && current === path.join(root, relative) && !stat.isFile()) {
+      throw new Error(`Expected a regular file at '${current}'.`);
+    }
+  }
+}
+
+function replacePolicy(file: string, text: string): void {
+  const tmp = fs.mkdtempSync(path.join(path.dirname(file), ".slop-guard-"));
+  const replacement = path.join(tmp, "policy");
+  try {
+    fs.writeFileSync(replacement, text, { flag: "wx", mode: fs.lstatSync(file).mode });
+    fs.renameSync(replacement, file);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+function planConfigAction(
+  root: string,
+  members: readonly string[],
+  reactEnabled: boolean,
+  dryRun: boolean,
+): InitAction | null {
+  const configPath = path.join(root, "slop-guard.toml");
+  const existing = readOptional(configPath);
+  if (existing === null) {
+    if (!dryRun) {
+      fs.writeFileSync(configPath, renderSlopGuardToml(root, members, reactEnabled), {
+        flag: "wx",
+      });
+    }
+    return { relPath: "slop-guard.toml", kind: "create" };
+  }
+  const parsed = parseToml(existing);
+  if (isRecord(parsed) && "ts" in parsed) {
+    return null;
+  }
+  if (!dryRun) {
+    const separator = existing.endsWith("\n\n") ? "" : existing.endsWith("\n") ? "\n" : "\n\n";
+    replacePolicy(
+      configPath,
+      `${existing}${separator}${renderSlopGuardToml(root, members, reactEnabled)}`,
+    );
+  }
+  return { relPath: "slop-guard.toml", kind: "update" };
+}
+
 /**
- * Plan and optionally apply idempotent `slop-guard-ts init` file creations.
+ * Plan and optionally apply idempotent `slop-guard-ts init` file creations or polyglot `[ts]` appends.
  */
 export function applyInit(root: string, options: InitOptions = {}): readonly InitAction[] {
+  if (fs.realpathSync(root) !== path.resolve(root))
+    throw new Error(`Refusing to initialize through a symlink in '${root}'.`);
   const dryRun = options.dryRun ?? false;
   const includeGithub = options.includeGithub ?? false;
+  const wfRel = ".github/workflows/slop-guard-ts.yml";
+  checkDestination(root, "slop-guard.toml");
+  if (includeGithub) checkDestination(root, wfRel);
   const nodeVersion = options.nodeVersion ?? "26";
-  const pkgJsonText = readOptional(path.join(root, "package.json"));
-  const reactEnabled = options.enableReact ?? detectReactDependency(pkgJsonText);
+  const wsYaml = readOptional(path.join(root, "pnpm-workspace.yaml"));
+  const pkgJson = readOptional(path.join(root, "package.json"));
+  const members = detectWorkspaceMembers(root, wsYaml, pkgJson);
+  const reactEnabled = options.enableReact ?? detectReactInWorkspace(root, members);
   const actions: InitAction[] = [];
 
-  const configPath = path.join(root, "slop-guard.toml");
-  if (!fs.existsSync(configPath)) {
-    actions.push({ relPath: "slop-guard.toml", kind: "create" });
-    if (!dryRun) {
-      fs.writeFileSync(configPath, renderSlopGuardToml(root, reactEnabled), "utf8");
-    }
+  const configAction = planConfigAction(root, members, reactEnabled, dryRun);
+  if (configAction !== null) {
+    actions.push(configAction);
   }
 
   if (includeGithub) {
-    const wfRel = ".github/workflows/slop-guard-ts.yml";
     const wfPath = path.join(root, wfRel);
     if (!fs.existsSync(wfPath)) {
       actions.push({ relPath: wfRel, kind: "create" });
       if (!dryRun) {
         fs.mkdirSync(path.dirname(wfPath), { recursive: true });
-        fs.writeFileSync(wfPath, renderGithubWorkflow(nodeVersion), "utf8");
+        checkDestination(root, wfRel);
+        fs.writeFileSync(wfPath, renderGithubWorkflow(nodeVersion), { flag: "wx" });
       }
     }
   }
 
   return actions;
+}
+
+function addInventory(lines: string[], configs: string[], declarations: string[]) {
+  if (configs.length) lines.push(`extra_allowed_tool_configs = ${formatTomlList(configs)}`);
+  if (declarations.length) {
+    lines.push(`exclude_paths = ${formatTomlList([...DEFAULT_EXCLUDE_PATHS, ...declarations])}`);
+    lines.push(`extra_protected_paths = ${formatTomlList(declarations)}`);
+  }
 }

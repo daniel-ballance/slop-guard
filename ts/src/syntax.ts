@@ -117,12 +117,14 @@ export function parseSource(relPath: string, text: string): ParsedSource {
   const parsePath = isSvelte ? `${relPath}.ts` : relPath;
   const result = parseSync(parsePath, effectiveText, { showSemanticErrors: true });
   const errors = result.errors.map((err) => err.message);
-  const comments: RawComment[] = result.comments.map((comment) => ({
-    type: comment.type,
-    value: comment.value,
-    start: comment.start,
-    end: comment.end,
-  }));
+  const comments: RawComment[] = result.comments
+    .filter((comment) => comment.start !== 0 || !effectiveText.startsWith("#!"))
+    .map((comment) => ({
+      type: comment.type,
+      value: comment.value,
+      start: comment.start,
+      end: comment.end,
+    }));
   const programValue: unknown = result.program;
   const program: AstNode = isAstNode(programValue) ? programValue : { type: "Program", body: [] };
   const rawLines = effectiveText.split(/\r?\n/);
@@ -145,27 +147,25 @@ export function walkAst(
   root: AstNode,
   visit: (node: AstNode, parents: readonly AstNode[]) => void,
 ): void {
-  const stack: AstNode[] = [];
-  const visitNode = (node: AstNode): void => {
-    visit(node, stack);
-    stack.push(node);
-    for (const [key, value] of Object.entries(node)) {
-      if (key === "type" || key === "start" || key === "end") {
-        continue;
-      }
-      if (isAstNode(value)) {
-        visitNode(value);
-      } else if (Array.isArray(value)) {
-        for (const item of value) {
-          if (isAstNode(item)) {
-            visitNode(item);
-          }
-        }
-      }
+  const parents: AstNode[] = [];
+  const pending: (AstNode | null)[] = [root];
+  while (pending.length) {
+    const node = pending.pop();
+    if (!node) {
+      parents.pop();
+      continue;
     }
-    stack.pop();
-  };
-  visitNode(root);
+    visit(node, parents);
+    parents.push(node);
+    pending.push(null);
+    const children: AstNode[] = [];
+    for (const value of Object.values(node)) {
+      if (isAstNode(value)) children.push(value);
+      else if (Array.isArray(value))
+        for (const item of value.filter(isAstNode)) children.push(item);
+    }
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i] ?? null);
+  }
 }
 
 /**
@@ -269,6 +269,7 @@ const MEMBER_DOC_TYPES = new Set<string>([
   "MethodDefinition",
   "PropertyDefinition",
   "AccessorProperty",
+  "TSParameterProperty",
   "TSPropertySignature",
   "TSMethodSignature",
   "TSCallSignatureDeclaration",

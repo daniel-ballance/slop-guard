@@ -4,17 +4,25 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { GLOBAL_EXCLUDED_SEGMENTS } from "./config-defaults.ts";
-import { isUnderAny, normalizeRelPath, type SlopGuardConfig } from "./config.ts";
+import { diskExclusions } from "./files-visibility.ts";
+import {
+  findAncestorPolicyRoot,
+  isUnderAny,
+  normalizeRelPath,
+  type SlopGuardConfig,
+} from "./config.ts";
+import {
+  checkConfiguredRolePaths,
+  classifySingleSource,
+  createClassifyBuckets,
+  JS_EXTENSIONS,
+  TS_EXTENSIONS,
+} from "./file-classify.ts";
 import { createFinding, type Finding } from "./findings.ts";
-import { isSvelteTypeScriptFile } from "./svelte.ts";
-
-const TS_EXTENSIONS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".cts"]);
-const JS_EXTENSIONS: ReadonlySet<string> = new Set([".js", ".jsx", ".mjs", ".cjs"]);
-const UNSUPPORTED_EXTENSIONS: ReadonlySet<string> = new Set([".svelte", ".vue", ".astro", ".mdx"]);
 
 export interface DiscoveredFiles {
   readonly sourceTsFiles: readonly string[];
+  readonly allowedJsFiles: readonly string[];
   readonly sourceJsFiles: readonly string[];
   readonly testFiles: readonly string[];
   readonly unsupportedFiles: readonly string[];
@@ -24,20 +32,9 @@ export interface DiscoveredFiles {
 interface WalkContext {
   readonly realRoot: string;
   readonly root: string;
-  readonly excludePaths: readonly string[];
+  readonly excluded: (file: string) => boolean;
   readonly collected: string[];
   readonly symlinkFindings: Finding[];
-}
-
-function isExcludedPath(relPath: string, excludePaths: readonly string[]): boolean {
-  const norm = normalizeRelPath(relPath);
-  if (norm.length === 0) {
-    return false;
-  }
-  if (isUnderAny(norm, excludePaths)) {
-    return true;
-  }
-  return norm.split("/").some((segment) => GLOBAL_EXCLUDED_SEGMENTS.has(segment));
 }
 
 function hasSymlinkComponent(root: string, relPath: string): boolean {
@@ -70,7 +67,7 @@ function processWalkEntry(
   queue: string[],
 ): void {
   const childRel = normalizeRelPath(`${currentRel}/${entry.name}`);
-  if (isExcludedPath(childRel, ctx.excludePaths)) {
+  if (ctx.excluded(childRel)) {
     return;
   }
   if (entry.isSymbolicLink()) {
@@ -109,6 +106,10 @@ function walkRootDir(ctx: WalkContext, relRoot: string): void {
     );
     return;
   }
+  if (fs.statSync(startDir, { throwIfNoEntry: false })?.isFile()) {
+    if (!ctx.excluded(relRoot)) ctx.collected.push(relRoot);
+    return;
+  }
   if (!fs.existsSync(startDir) || !fs.statSync(startDir).isDirectory()) {
     return;
   }
@@ -127,108 +128,40 @@ function walkRootDir(ctx: WalkContext, relRoot: string): void {
   }
 }
 
-function checkConfiguredRolePaths(
-  config: SlopGuardConfig,
-  sourceTsFiles: readonly string[],
-): readonly Finding[] {
-  const roleChecks: readonly [string, readonly string[]][] = [
-    ["domain_paths", config.domainPaths],
-    ["bootstrap_paths", config.bootstrapPaths],
-    ["ui_paths", config.uiPaths],
-    ["hooks_paths", config.hooksPaths],
-    ["sanitizer_paths", config.sanitizerPaths],
-  ];
-  const findings: Finding[] = [];
-  for (const [roleName, prefixes] of roleChecks) {
-    for (const prefix of prefixes) {
-      if (!sourceTsFiles.some((file) => isUnderAny(file, [prefix]))) {
-        findings.push(
-          createFinding({
-            rule: "empty-role-path",
-            path: prefix,
-            line: 1,
-            blocking: true,
-            message: `Configured ${roleName} entry '${prefix}' matched zero TypeScript files.`,
-          }),
-        );
-      }
-    }
-  }
-  return findings;
-}
-
-interface ClassifyInput {
-  readonly rawSourceFiles: readonly string[];
-  readonly testSet: ReadonlySet<string>;
-  readonly config: SlopGuardConfig;
-  readonly findings: Finding[];
-  readonly readText: (relPath: string) => string | null;
-}
-
-function classifySourceFiles(input: ClassifyInput): {
-  readonly sourceTsFiles: readonly string[];
-  readonly sourceJsFiles: readonly string[];
-  readonly unsupportedFiles: readonly string[];
-} {
-  const sourceTsFiles: string[] = [];
-  const sourceJsFiles: string[] = [];
-  const unsupportedFiles: string[] = [];
-  for (const relPath of [...new Set(input.rawSourceFiles)].toSorted()) {
-    if (input.testSet.has(relPath)) {
-      continue;
-    }
-    const ext = path.extname(relPath).toLowerCase();
-    if (TS_EXTENSIONS.has(ext) || isSvelteTypeScriptFile(relPath, input.readText)) {
-      sourceTsFiles.push(relPath);
-    } else if (JS_EXTENSIONS.has(ext)) {
-      sourceJsFiles.push(relPath);
-    } else if (UNSUPPORTED_EXTENSIONS.has(ext)) {
-      unsupportedFiles.push(relPath);
-      if (input.config.failOnUnsupportedExtensions) {
-        input.findings.push(
-          createFinding({
-            rule: "unsupported-source-extension",
-            path: relPath,
-            line: 1,
-            blocking: true,
-            message: `Unsupported source file '${relPath}' is not analyzed by TypeScript AST rules.`,
-          }),
-        );
-      }
-    }
-  }
-  return { sourceTsFiles, sourceJsFiles, unsupportedFiles };
-}
-
 function collectDiskRoots(
   root: string,
   realRoot: string,
   config: SlopGuardConfig,
   findings: Finding[],
+  excluded: (file: string) => boolean,
 ): { readonly rawSourceFiles: readonly string[]; readonly rawTestFiles: readonly string[] } {
   const rawSourceFiles: string[] = [];
   const rawTestFiles: string[] = [];
   if (config.sourceRoots.length === 0) {
+    const ancestor = findAncestorPolicyRoot(root);
+    const hint =
+      ancestor !== null
+        ? ` Found ancestor policy/workspace root at '${ancestor}'; run from the repository root or configure [ts].source_roots.`
+        : "";
     findings.push(
       createFinding({
         rule: "missing-src-tree",
         path: ".",
         line: 1,
         blocking: true,
-        message: "No source roots configured or detected (expected `src/` or workspace members).",
+        message: `No source roots configured or detected (expected \`src/\` or workspace members).${hint}`,
       }),
     );
   }
   const srcCtx: WalkContext = {
     realRoot,
     root,
-    excludePaths: config.excludePaths,
+    excluded,
     collected: rawSourceFiles,
     symlinkFindings: findings,
   };
   for (const srcRoot of config.sourceRoots) {
-    const absSrc = path.join(root, srcRoot);
-    if (!fs.existsSync(absSrc)) {
+    if (!fs.existsSync(path.join(root, srcRoot))) {
       findings.push(
         createFinding({
           rule: "missing-src-tree",
@@ -242,13 +175,7 @@ function collectDiskRoots(
     }
     walkRootDir(srcCtx, srcRoot);
   }
-  const testCtx: WalkContext = {
-    realRoot,
-    root,
-    excludePaths: config.excludePaths,
-    collected: rawTestFiles,
-    symlinkFindings: findings,
-  };
+  const testCtx: WalkContext = { ...srcCtx, collected: rawTestFiles };
   for (const testRoot of config.testRoots) {
     if (fs.existsSync(path.join(root, testRoot))) {
       walkRootDir(testCtx, testRoot);
@@ -258,66 +185,85 @@ function collectDiskRoots(
 }
 
 /**
- * Discover all source, untyped JS, test, and unsupported files under configured roots on disk.
+ * Discover all source, allowed JS, untyped JS, test, and unsupported files under configured roots on disk.
  */
-export function discoverFilesOnDisk(root: string, config: SlopGuardConfig): DiscoveredFiles {
+export function discoverFilesOnDisk(
+  root: string,
+  config: SlopGuardConfig,
+  excluded = diskExclusions(root, config),
+): DiscoveredFiles {
   const realRoot = fs.realpathSync(root);
   const findings: Finding[] = [];
-  const { rawSourceFiles, rawTestFiles } = collectDiskRoots(root, realRoot, config, findings);
+  const { rawSourceFiles, rawTestFiles } = collectDiskRoots(
+    root,
+    realRoot,
+    config,
+    findings,
+    excluded,
+  );
   const testSet = new Set(rawTestFiles);
   const readDisk = (relPath: string): string | null => {
     const abs = path.join(root, relPath);
     return fs.existsSync(abs) && fs.statSync(abs).isFile() ? fs.readFileSync(abs, "utf8") : null;
   };
-  const { sourceTsFiles, sourceJsFiles, unsupportedFiles } = classifySourceFiles({
-    rawSourceFiles,
-    testSet,
-    config,
-    findings,
-    readText: readDisk,
-  });
-  const testFiles = [...testSet]
+  const buckets = createClassifyBuckets();
+  const classifyCtx = { config, findings, readText: readDisk };
+  for (const relPath of [...new Set(rawSourceFiles)].toSorted()) {
+    if (!testSet.has(relPath)) {
+      classifySingleSource(relPath, classifyCtx, buckets);
+    }
+  }
+  const testFiles = [...new Set([...testSet, ...buckets.colocatedTests])]
     .filter((relPath) => {
       const ext = path.extname(relPath).toLowerCase();
       return TS_EXTENSIONS.has(ext) || JS_EXTENSIONS.has(ext);
     })
     .toSorted();
 
-  if (config.sourceRoots.length > 0 && sourceTsFiles.length === 0 && findings.length === 0) {
+  const scannable = [...buckets.sourceTsFiles, ...buckets.allowedJsFiles, ...buckets.sourceJsFiles];
+  if (config.sourceRoots.length > 0 && scannable.length === 0 && findings.length === 0) {
     findings.push(
       createFinding({
         rule: "empty-src-tree",
         path: config.sourceRoots[0] ?? ".",
         line: 1,
         blocking: true,
-        message: "No TypeScript files found under configured source roots.",
+        message: "No scannable source files found under configured source roots.",
       }),
     );
   }
-  if (sourceTsFiles.length > 0) {
-    findings.push(...checkConfiguredRolePaths(config, sourceTsFiles));
+  if (scannable.length > 0) {
+    findings.push(...checkConfiguredRolePaths(config, scannable));
   }
-  return { sourceTsFiles, sourceJsFiles, testFiles, unsupportedFiles, findings };
+  return {
+    sourceTsFiles: buckets.sourceTsFiles,
+    allowedJsFiles: buckets.allowedJsFiles,
+    sourceJsFiles: buckets.sourceJsFiles,
+    testFiles,
+    unsupportedFiles: buckets.unsupportedFiles,
+    findings,
+  };
 }
 
 /**
- * Partition a pre-listed git tree into source, untyped JS, test, and unsupported files.
+ * Partition a pre-listed git tree into source, allowed JS, untyped JS, test, and unsupported files.
  */
 export function partitionTreeFiles(
   treePaths: readonly string[],
   config: SlopGuardConfig,
   readText?: (relPath: string) => string | null,
 ): DiscoveredFiles {
-  const sourceTsFiles: string[] = [];
-  const sourceJsFiles: string[] = [];
+  const buckets = createClassifyBuckets();
   const testFiles: string[] = [];
-  const unsupportedFiles: string[] = [];
+  const classifyCtx = {
+    config: { ...config, failOnUnsupportedExtensions: false },
+    findings: [] as Finding[],
+    readText: readText ?? (() => null),
+  };
 
   for (const rawPath of [...treePaths].toSorted()) {
     const relPath = normalizeRelPath(rawPath);
-    if (isExcludedPath(relPath, config.excludePaths)) {
-      continue;
-    }
+    if (isUnderAny(relPath, config.excludePaths)) continue;
     const ext = path.extname(relPath).toLowerCase();
     if (isUnderAny(relPath, config.testRoots)) {
       if (TS_EXTENSIONS.has(ext) || JS_EXTENSIONS.has(ext)) {
@@ -325,17 +271,16 @@ export function partitionTreeFiles(
       }
       continue;
     }
-    if (!isUnderAny(relPath, config.sourceRoots)) {
-      continue;
-    }
-    if (TS_EXTENSIONS.has(ext) || isSvelteTypeScriptFile(relPath, readText)) {
-      sourceTsFiles.push(relPath);
-    } else if (JS_EXTENSIONS.has(ext)) {
-      sourceJsFiles.push(relPath);
-    } else if (UNSUPPORTED_EXTENSIONS.has(ext)) {
-      unsupportedFiles.push(relPath);
+    if (isUnderAny(relPath, config.sourceRoots)) {
+      classifySingleSource(relPath, classifyCtx, buckets);
     }
   }
-
-  return { sourceTsFiles, sourceJsFiles, testFiles, unsupportedFiles, findings: [] };
+  return {
+    sourceTsFiles: buckets.sourceTsFiles,
+    allowedJsFiles: buckets.allowedJsFiles,
+    sourceJsFiles: buckets.sourceJsFiles,
+    testFiles: [...new Set([...testFiles, ...buckets.colocatedTests])].toSorted(),
+    unsupportedFiles: buckets.unsupportedFiles,
+    findings: [],
+  };
 }
