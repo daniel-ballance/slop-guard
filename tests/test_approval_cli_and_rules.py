@@ -116,8 +116,11 @@ def test_a9_record_consulted_when_n_empty_for_head_only_protected_member(tmp_pat
     out = capsys.readouterr()
     approved = json.loads(out.out)
     assert approved["policy_source"] == "head"
-    assert approved["config_changes_allowed"] == ["packages/b/pyproject.toml"]
-    assert "Approved by slop-guard.approval: packages/b/pyproject.toml." in out.err
+    assert approved["config_changes_allowed"] == [
+        "packages/b/pyproject.toml",
+        "packages/b/src/",
+    ]
+    assert "Approved by slop-guard.approval: packages/b/pyproject.toml, packages/b/src/." in out.err
 
     (repo / "packages/b/pyproject.toml").write_text('[project]\nname = "b2"\n', encoding="utf-8")
     assert main(narrow) == 1
@@ -200,7 +203,10 @@ def test_a10_deleting_base_inferred_source_root_under_approval_passes(tmp_path: 
         assert main(["check", str(repo), "--base", "main", *extra, "--json"]) == 0
         payload = json.loads(capsys.readouterr().out)
         assert payload["policy_source"] == "head"
-        assert payload["config_changes_allowed"] == ["packages/b/pyproject.toml"]
+        assert payload["config_changes_allowed"] == [
+            "packages/b/pyproject.toml",
+            "packages/b/src/",
+        ]
         assert payload["violations"] == []
 
 

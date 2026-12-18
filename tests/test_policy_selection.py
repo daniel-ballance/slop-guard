@@ -106,7 +106,7 @@ def test_approved_policy_applies_to_both_trees(repo: Path, capsys):
     assert payload["grandfathered_count"] == 1
     assert payload["policy_source"] == "head"
     assert payload["policy_sha"] is None
-    assert payload["config_changes_allowed"] == [policy.name]
+    assert payload["config_changes_allowed"] == [policy.name, "src/"]
     assert policy.name in out.err
     assert "slop-guard.approval" in out.err
     assert "head policy" in out.err
@@ -226,7 +226,7 @@ def test_approval_reports_only_protected_changes_in_order(repo: Path, capsys):
     args = ["check", str(repo), "--base", "HEAD", "--json", "--protect-configs"]
     assert main(args) == 0
     out = capsys.readouterr()
-    paths = ["conftest.py", "slop-guard.toml", "uv.lock"]
+    paths = ["conftest.py", "slop-guard.toml", "src/", "uv.lock"]
     assert json.loads(out.out)["config_changes_allowed"] == paths
     assert all(path in out.err for path in paths)
 

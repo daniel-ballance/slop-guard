@@ -20,15 +20,16 @@ from slop_guard.approval_record import (
     write_approval_record,
 )
 from slop_guard.checks import (
+    ProtectedPath,
     TrustScan,
-    check_protected_config_changes,
+    build_protected_findings,
     collect_protected_paths,
     inspect_trust,
 )
 from slop_guard.config import SlopGuardConfig, load_config
 from slop_guard.defaults import APPROVAL_FILENAME
 from slop_guard.findings import Finding
-from slop_guard.git import rev_parse_commit
+from slop_guard.git import GitTrustError, rev_parse_commit
 from slop_guard.git_objects import git_entry_at_commit, git_worktree_entry
 
 __all__ = [
@@ -51,18 +52,48 @@ class ApproveStreams:
     stderr: TextIO | None = None
 
 
+def _root_rows(
+    config: SlopGuardConfig,
+    head: SlopGuardConfig,
+    merged_head: SlopGuardConfig,
+) -> tuple[ManifestRow, ...]:
+    base_roots: set[str] = set()
+    approved_roots: set[str] = set()
+    first_adoption = config.policy_path is None and head.policy_path is not None
+    if head.implicit_sources:
+        if not first_adoption:
+            base_roots.update(config.source_roots)
+        approved_roots.update(merged_head.source_roots)
+    if head.implicit_tests:
+        if not first_adoption:
+            base_roots.update(config.test_roots)
+        approved_roots.update(merged_head.test_roots)
+    new_rows = [
+        ManifestRow(path=f"{rel}/", base="-", head="root")
+        for rel in sorted(approved_roots - base_roots, key=lambda item: item.encode("utf-8"))
+    ]
+    removed_rows = [
+        ManifestRow(path=f"{rel}/", base="root", head="-")
+        for rel in sorted(base_roots - approved_roots, key=lambda item: item.encode("utf-8"))
+    ]
+    return (*new_rows, *removed_rows)
+
+
 def _collect_diff_with_head(
     root: Path,
     base_tip: str,
     config: SlopGuardConfig,
     base_trust: TrustScan,
     head: SlopGuardConfig,
-) -> tuple[SlopGuardConfig, TrustScan, tuple[ManifestRow, ...], str]:
+) -> tuple[SlopGuardConfig, TrustScan, tuple[ManifestRow, ...], str, tuple[str, ...]]:
     head_trust = inspect_trust(root, head)
     diff_trust = replace(head_trust, untracked=base_trust.untracked | head_trust.untracked)
     protected = collect_protected_paths(diff_trust, base_tip, config, extended=True, head=head)
-    rows = tuple(ManifestRow(path=item.path, base=item.base, head=item.head) for item in protected)
-    return head, head_trust, rows, compute_digest(rows)
+    merged_head, added = _approved_head_sources(root, config, head)
+    file_rows = [ManifestRow(path=item.path, base=item.base, head=item.head) for item in protected]
+    root_rows = _root_rows(config, head, merged_head)
+    rows = tuple(sorted((*file_rows, *root_rows), key=lambda row: row.path.encode("utf-8")))
+    return merged_head, head_trust, rows, compute_digest(rows), added
 
 
 def collect_protected_diff(
@@ -81,7 +112,10 @@ def collect_protected_diff(
     config = load_config(root, base_ref=base_tip) if base_config is None else base_config
     base_trust = inspect_trust(root, config)
     head = load_config(root, base_files=config.base_files)
-    return _collect_diff_with_head(root, base_tip, config, base_trust, head)
+    merged_head, head_trust, rows, digest, _ = _collect_diff_with_head(
+        root, base_tip, config, base_trust, head
+    )
+    return merged_head, head_trust, rows, digest
 
 
 def _try_collect_approved_diff(
@@ -89,12 +123,20 @@ def _try_collect_approved_diff(
     base_tip: str,
     config: SlopGuardConfig,
     base_trust: TrustScan,
-) -> tuple[SlopGuardConfig, TrustScan, tuple[ManifestRow, ...], str] | None:
+) -> tuple[SlopGuardConfig, TrustScan, tuple[ManifestRow, ...], str, tuple[str, ...]] | None:
     try:
         head = load_config(root, base_files=config.base_files)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, TypeError, ValueError):
+        return _collect_diff_with_head(root, base_tip, config, base_trust, head)
+    except (
+        GitTrustError,
+        OSError,
+        RecursionError,
+        UnicodeDecodeError,
+        tomllib.TOMLDecodeError,
+        TypeError,
+        ValueError,
+    ):
         return None
-    return _collect_diff_with_head(root, base_tip, config, base_trust, head)
 
 
 def _approved_head_sources(
@@ -139,6 +181,11 @@ def _record_finding(reason: str, *, malformed: bool) -> Finding:
     )
 
 
+def _covers_n(rows: tuple[ManifestRow, ...], n_entries: tuple[ProtectedPath, ...]) -> bool:
+    by_path = {row.path: (row.base, row.head) for row in rows}
+    return all(by_path.get(entry.path) == (entry.base, entry.head) for entry in n_entries)
+
+
 def resolve_protected_changes(
     root: Path,
     base_tip: str,
@@ -149,15 +196,20 @@ def resolve_protected_changes(
 ) -> tuple[SlopGuardConfig, TrustScan, list[Finding], tuple[str, ...], tuple[str, ...]]:
     """Evaluate N and W against `slop-guard.approval` and return the active policy and findings."""
     root = root.resolve()
-    n_findings = check_protected_config_changes(trust, base_tip, config, extended=protect_configs)
+    n_entries = collect_protected_paths(trust, base_tip, config, extended=protect_configs)
+    n_findings = build_protected_findings(root, config, n_entries)
+    n_paths = frozenset(entry.path for entry in n_entries)
     record = read_approval_table(root, engine="python")
     if record.status == "ok" and record.table is not None:
         candidate = _try_collect_approved_diff(root, base_tip, config, trust)
         if candidate is not None:
-            head, head_trust, rows, digest = candidate
-            if rows and matches_approval(record.table, rows, digest):
+            merged_head, head_trust, rows, digest, added = candidate
+            if (
+                rows
+                and _covers_n(rows, n_entries)
+                and matches_approval(record.table, rows, digest, required_paths=n_paths)
+            ):
                 allowed = tuple(row.path for row in rows)
-                merged_head, added = _approved_head_sources(root, config, head)
                 return merged_head, head_trust, [], allowed, added
     return config, trust, _unapproved_findings(n_findings, record), (), ()
 
@@ -200,13 +252,15 @@ def run_approve(
 
     out.write(f"Protected changes vs {base_ref}:\n")
     for row in rows:
-        out.write(f"  {row.status:<8} {row.path}\n")
-    diff_paths = " ".join(shlex.quote(row.path) for row in rows)
-    out.write(
-        f"Review with: git --literal-pathspecs -C {shlex.quote(str(resolved_root))} "
-        f"diff --no-relative --ignore-submodules=none {shlex.quote(base_ref)} -- {diff_paths}\n"
-    )
-    out.write("Read any untracked files directly. Git diff omits them.\n")
+        out.write(f"  {row.status:<8}  {row.path}\n")
+    file_rows = [row for row in rows if not row.is_root]
+    if file_rows:
+        diff_paths = " ".join(shlex.quote(row.path) for row in file_rows)
+        out.write(
+            f"Review with: git --literal-pathspecs -C {shlex.quote(str(resolved_root))} "
+            f"diff --no-relative --ignore-submodules=none {shlex.quote(base_ref)} -- {diff_paths}\n"
+        )
+        out.write("Read any untracked files directly. Git diff omits them.\n")
     out.flush()
 
     if not is_tty():

@@ -102,7 +102,16 @@ class SlopGuardConfig:
     implicit_test_roots: tuple[str, ...] = ()
     inferred_sources: tuple[str, ...] = ()
     implicit_sources: bool = False
+    implicit_tests: bool = False
     plugin_files: frozenset[str] = frozenset()
+
+
+def _loads_toml(raw: str) -> dict[str, object]:
+    try:
+        return tomllib.loads(raw)
+    except RecursionError as exc:
+        msg = "TOML input exceeds maximum nesting depth"
+        raise ValueError(msg) from exc
 
 
 def _as_str_tuple(
@@ -138,7 +147,7 @@ def _waiver_text(value: object) -> str:
 
 
 def _parse_waivers(raw_toml: str) -> tuple[Waiver, ...]:
-    data = tomllib.loads(raw_toml)
+    data = _loads_toml(raw_toml)
     if set(data) - {"waiver"}:
         msg = "Expected only [[waiver]] tables in waivers.toml"
         raise ValueError(msg)
@@ -249,9 +258,9 @@ def parse_config_text(
 ) -> SlopGuardConfig:
     """Parse `slop-guard.toml` `[python]` or `[tool.slop-guard]` and optional `waivers.toml`."""
     ctx = ParseContext() if context is None else context
-    parsed_pyproject = tomllib.loads(pyproject_text or "")
+    parsed_pyproject = _loads_toml(pyproject_text or "")
     policy_path, section = _extract_policy_section(
-        parsed_pyproject, tomllib.loads(slop_guard_toml_text or "")
+        parsed_pyproject, _loads_toml(slop_guard_toml_text or "")
     )
     _validate_section_keys(section)
     exclude_paths = _as_str_tuple(section.get("exclude_paths"), DEFAULT_EXCLUDE_PATHS)
@@ -262,6 +271,7 @@ def parse_config_text(
         test_roots=test_roots,
         inferred_sources=layout.sources,
         implicit_sources="source_roots" not in section,
+        implicit_tests="test_roots" not in section,
         existing_test_roots=_existing_tests(test_roots, ctx, exclude_paths),
         base_files=ctx.tree_files,
         implicit_test_roots=_conventional_tests(layout) if implicit else (),

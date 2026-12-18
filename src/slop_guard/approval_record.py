@@ -11,6 +11,7 @@ import stat
 import tempfile
 import tomllib
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -34,8 +35,17 @@ class ManifestRow:
     head: str
 
     @property
+    def is_root(self) -> bool:
+        """Return True when this row records an inferred root addition or removal."""
+        return self.base == "root" or self.head == "root"
+
+    @property
     def status(self) -> str:
         """Describe how the path changed between base and working tree."""
+        if self.base == "-" and self.head == "root":
+            return "new root"
+        if self.base == "root" and self.head == "-":
+            return "removed root"
         if self.base == "-" and self.head != "-":
             return "added"
         if self.base != "-" and self.head == "-":
@@ -110,8 +120,16 @@ def parse_approval_table(engine: str, raw: object) -> ApprovalTable:
 
 
 def _read_raw_toml(path: Path) -> dict[str, object]:
-    raw_text = path.read_bytes().decode("utf-8")
-    data = tomllib.loads(raw_text)
+    raw_bytes = path.read_bytes()
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        msg = f"{APPROVAL_FILENAME} must not begin with a UTF-8 byte order mark"
+        raise ValueError(msg)
+    raw_text = raw_bytes.decode("utf-8")
+    try:
+        data = tomllib.loads(raw_text)
+    except RecursionError as exc:
+        msg = f"{APPROVAL_FILENAME} exceeds maximum nesting depth"
+        raise ValueError(msg) from exc
     unknown = sorted(set(data) - set(_ENGINES))
     if unknown:
         msg = f"Unknown top-level key(s) in {APPROVAL_FILENAME}: {', '.join(unknown)}"
@@ -233,9 +251,19 @@ def write_approval_record(root: Path, table: ApprovalTable, *, engine: str = "py
     return path
 
 
-def matches_approval(table: ApprovalTable, rows: Sequence[ManifestRow], digest: str) -> bool:
-    """Return True when the table's digest and sorted paths match W exactly."""
+def matches_approval(
+    table: ApprovalTable,
+    rows: Sequence[ManifestRow],
+    digest: str,
+    *,
+    required_paths: AbstractSet[str] = frozenset(),
+) -> bool:
+    """Return True when the table's digest and sorted paths match W and W covers N."""
     expected_paths = tuple(
         row.path for row in sorted(rows, key=lambda item: item.path.encode("utf-8"))
     )
-    return table.digest == digest and table.paths == expected_paths
+    return (
+        table.digest == digest
+        and table.paths == expected_paths
+        and required_paths <= frozenset(expected_paths)
+    )

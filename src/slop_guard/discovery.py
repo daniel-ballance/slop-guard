@@ -23,6 +23,9 @@ NON_SOURCE_DIRS: frozenset[str] = frozenset(
 
 def norm_rel(raw: str) -> str:
     """Validate one policy value and canonicalize relative path components."""
+    if "\x00" in raw:
+        msg = f"Expected a valid repository-relative path without NUL byte: {raw!r}"
+        raise ValueError(msg)
     path = Path(raw.strip().replace("\\", "/"))
     if path.anchor or PureWindowsPath(raw.strip()).drive or ".." in path.parts or not path.parts:
         msg = f"Expected a nonempty repository-relative path without traversal: {raw!r}"

@@ -41,21 +41,32 @@ _APPROVE_DESCRIPTION = (
 )
 
 
-def _is_disallowed_symlink(component: Path, top: Path | None, boundary: Path) -> bool:
+def _is_disallowed_symlink(
+    component: Path,
+    top: Path | None,
+    boundary: Path,
+    *,
+    allow_repo_symlink: bool,
+) -> bool:
     if not component.is_symlink():
         return False
     target = component.resolve()
+    parent_resolved = component.parent.resolve()
+    parent_top = git_top_level(parent_resolved)
+    if parent_top is not None:
+        return not (
+            allow_repo_symlink
+            and top is not None
+            and parent_top == top
+            and target.is_relative_to(top)
+        )
     points_to_allowed_target = target in boundary.parents or (
         top is not None and target.is_relative_to(top)
     )
-    return (
-        not points_to_allowed_target
-        or component.parent.resolve().is_relative_to(boundary)
-        or any((ancestor / ".git").exists() for ancestor in component.parents)
-    )
+    return not points_to_allowed_target or parent_resolved.is_relative_to(boundary)
 
 
-def _root(path: str) -> Path:
+def _root(path: str, *, allow_repo_symlink: bool = False) -> Path:
     cwd = Path.cwd()
     logical = Path(os.environ.get("PWD", ""))
     if logical.is_absolute() and logical.is_dir() and logical.samefile(cwd):
@@ -70,7 +81,7 @@ def _root(path: str) -> Path:
     component = Path(root.anchor)
     for part in root.parts[1:]:
         component /= part
-        if _is_disallowed_symlink(component, top, boundary):
+        if _is_disallowed_symlink(component, top, boundary, allow_repo_symlink=allow_repo_symlink):
             msg = f"Expected a directory without a symlink: {path!r}"
             raise ValueError(msg)
     return resolved
@@ -80,7 +91,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     gate_config = validate_gate_args(
         args.junit, args.min_tests, args.mutmut_results, args.mutmut_min_score
     )
-    root = _root(args.path)
+    root = _root(args.path, allow_repo_symlink=True)
     result = evaluate_check(
         root,
         base_ref=args.base,
@@ -302,7 +313,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _cmd_approve(args: argparse.Namespace) -> int:
-    return run_approve(_root(args.path), args.base)
+    return run_approve(_root(args.path, allow_repo_symlink=True), args.base)
 
 
 def _dispatch(args: argparse.Namespace) -> int:

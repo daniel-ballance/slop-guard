@@ -523,7 +523,7 @@ def test_approved_inference_preserves_and_discloses(repo, capsys):
     assert main(["check", str(repo), "--base", "HEAD", "--protect-configs", "--json"]) == 1
     out = capsys.readouterr()
     data = json.loads(out.out)
-    assert data["config_changes_allowed"] == ["uv.lock"]
+    assert data["config_changes_allowed"] == ["src/", "uv.lock"]
     assert data["inferred_roots_added"] == ["src"]
     assert "src" in out.err
     assert {v["path"] for v in data["violations"]} == {"pkg_a/__init__.py"}
