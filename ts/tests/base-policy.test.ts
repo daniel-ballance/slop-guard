@@ -209,23 +209,18 @@ it.each(["slop-guard.toml", "waivers.toml", "pnpm-lock.yaml"])(
     }
     const symlinkError = { code: 2, stderr: expect.stringMatching(/symlink/i) };
     expect(run(["check", root])).toMatchObject(symlinkError);
-    const mismatch = {
+    const blocked = {
       code: 1,
       json: {
         policy_source: "base",
         violations: [
-          { path: file, blocking: true },
-          {
-            path: "slop-guard.approval",
-            blocking: true,
-            message: expect.stringContaining("covers different changes"),
-          },
+          { path: file, rule: "protected-config-modified", blocking: true },
           { path: file, rule: "escaping-symlink", blocking: true },
         ],
       },
     };
     expect(run([...args, "--json"])).toMatchObject(
-      file === "pnpm-lock.yaml" ? symlinkError : mismatch,
+      file === "pnpm-lock.yaml" ? symlinkError : blocked,
     );
   },
 );
@@ -321,10 +316,12 @@ it("returns a clean diagnostic for malformed or escaping compiler inheritance", 
   recordApproval(root);
   for (const doc of ["{", '{"extends":"../outside"}']) {
     fs.writeFileSync(path.join(root, "tsconfig.json"), doc);
-    for (const args of [["approve"], ["check", "--protect-configs"]]) {
-      const result = run([...args, root, "--base", "HEAD"]);
-      expect(result.code).toBe(2);
-      expect(result.stderr).not.toMatch(/\n\s+at /);
-    }
+    const approval = run(["approve", root, "--base", "HEAD"]);
+    expect(approval.code).toBe(2);
+    expect(approval.stderr).not.toMatch(/\n\s+at /);
+    const check = run(["check", "--protect-configs", root, "--base", "HEAD"]);
+    expect(check.code).toBe(1);
+    expect(check.stdout).toContain("protected-config-modified");
+    expect(check.stderr).not.toMatch(/\n\s+at /);
   }
 });

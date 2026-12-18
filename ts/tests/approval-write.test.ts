@@ -91,13 +91,19 @@ it("reads UTF-8 bytes without newline translation and rejects unknown top-level 
   }
 });
 
-it("rejects a control character in a path only found when validating the full record", () => {
+it("ignores a failed full diff but rejects a control character for explicit approval", () => {
   const root = repo('[ts]\nextra_protected_paths=["gates/"]');
   fs.mkdirSync(path.join(root, "gates"));
   fs.writeFileSync(path.join(root, "gates/ok"), "ok");
   recordApproval(root);
   fs.writeFileSync(path.join(root, "gates/bad\x7f"), "bad");
-  expect(capture()(["check", root, "--base", "HEAD"])).toMatchObject({
+  const run = capture();
+  const args = ["check", root, "--base", "HEAD", "--json"];
+  const result = run(args);
+  expect(result).toMatchObject({ code: 0, json: { policy_source: "base" } });
+  fs.unlinkSync(path.join(root, APPROVAL_FILE));
+  expect(run(args)).toEqual(result);
+  expect(run(["approve", root, "--base", "HEAD"])).toMatchObject({
     code: 2,
     stderr: expect.stringContaining("ASCII control"),
   });

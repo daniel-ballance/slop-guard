@@ -143,16 +143,15 @@ function checkApproval(root: string, context: Base, changes: readonly Finding[])
   if (!record) return denied();
   const mismatch =
     "The record covers different changes. An owner must re-run slop-guard-ts approve --base <ref> at a terminal and commit slop-guard.approval.";
-  let head;
   try {
-    head = loadConfig(root);
+    const head = loadConfig(root);
+    const expected = approvalFor(fullDiff(root, context, head));
+    if (!expected.paths.length || !matchesApproval(record, expected)) return denied(mismatch);
+    const config = approvedConfig(root, context.base, head);
+    return { approved: { config, paths: expected.paths }, blocking: [] };
   } catch {
-    return denied(mismatch);
+    return denied();
   }
-  const expected = approvalFor(fullDiff(root, context, head));
-  if (!expected.paths.length || !matchesApproval(record, expected)) return denied(mismatch);
-  const config = approvedConfig(root, context.base, head);
-  return { approved: { config, paths: expected.paths }, blocking: [] };
 }
 
 function selectBase(root: string, ref: string, options: CheckOptions) {

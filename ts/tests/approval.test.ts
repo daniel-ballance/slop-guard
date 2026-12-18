@@ -447,17 +447,14 @@ it("drops deleted inferred source roots after approved workspace removal", () =>
   });
 });
 
-it("treats an unreadable head policy as a mismatch only when approval is needed", () => {
+it("keeps ordinary findings unchanged when the head policy cannot load", () => {
   const root = repo("[ts]");
   write(root, policy, "[ts]\n");
   recordApproval(root);
   write(root, policy, "[ts");
   expect(evaluateCheck(root, undefined, options)).toMatchObject({
     policySource: "base",
-    violations: [
-      { path: policy },
-      { path: APPROVAL_FILE, message: expect.stringContaining("covers different changes") },
-    ],
+    violations: [{ path: policy, rule: "protected-config-modified", blocking: true }],
   });
   write(root, policy, "[ts]");
   write(root, "package.json", '{"workspaces":["!unsupported"]}');
@@ -466,4 +463,32 @@ it("treats an unreadable head policy as a mismatch only when approval is needed"
     policySource: "base",
     configChangesAllowed: [],
   });
+});
+
+it.each([
+  ["tsconfig.json", "{ broken"],
+  ["tsconfig.json", '{"extends":"../outside.json"}'],
+  ["packages/b/tsconfig.json", "{ broken"],
+])("ignores a stale record when %s contains %s", (file, content) => {
+  const root = repo("[ts]");
+  write(root, "package.json", '{"workspaces":["packages/*"]}');
+  write(root, "tsconfig.json", "{}");
+  commit(root);
+  write(root, ".editorconfig", "root = true");
+  recordApproval(root);
+  commit(root);
+  fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  write(root, file, content);
+  const run = capture();
+  const check = () =>
+    [[], ["--protect-configs"]].map((flags) =>
+      run(["check", root, "--base", "HEAD", "--json", ...flags]),
+    );
+  const withRecord = check();
+  expect(run(["approve", root, "--base", "HEAD"]).code).toBe(2);
+  fs.unlinkSync(path.join(root, APPROVAL_FILE));
+  expect(withRecord).toEqual(check());
+  expect(withRecord.map((result) => result.code)).toEqual(
+    file === "tsconfig.json" ? [0, 1] : [1, 1],
+  );
 });
