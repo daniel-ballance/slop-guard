@@ -8,11 +8,11 @@ import { commitReader } from "../git-snapshot.ts";
 import { protectExtends } from "./config-extends.ts";
 import { weakenedShimPaths } from "./shim-metadata.ts";
 
-function protectedDiskFiles(root: string, paths: Iterable<string>) {
+function protectedDiskFiles(root: string, paths: readonly string[], exact: Iterable<string> = []) {
   const files = new Set<string>();
   const seen = new Set<string>();
   const queue: string[] = [];
-  for (const file of paths) {
+  for (const file of [...paths, ...exact]) {
     let prefix = "";
     for (const part of file.split("/")) {
       prefix = path.posix.join(prefix, part);
@@ -22,7 +22,7 @@ function protectedDiskFiles(root: string, paths: Iterable<string>) {
         files.add(prefix);
         break;
       }
-      if (prefix === file) queue.push(prefix);
+      if (prefix === file && paths.includes(file)) queue.push(prefix);
     }
   }
   for (const dir of queue) {
@@ -50,17 +50,18 @@ function protectedDiff(
     const head = protectedDiskFiles(root, paths);
     for (const file of protectExtends([...head], paths, disk)) protectedPaths.add(file);
   }
-  const current = protectedDiskFiles(root, protectedPaths);
+  const current = protectedDiskFiles(root, paths, protectedPaths);
   const allPaths = [...protectedPaths];
   for (const file of files) {
-    if (isUnderAny(file, allPaths) && !current.has(file)) changes.add(file);
+    if ((protectedPaths.has(file) || isUnderAny(file, paths)) && !current.has(file))
+      changes.add(file);
   }
   for (const file of current) {
     if (changes.has(file)) continue;
     const text = disk(file);
     if (text === null || text !== read(file)) changes.add(file);
   }
-  return allPaths;
+  return { allPaths, paths, protectedPaths };
 }
 
 /**
@@ -77,13 +78,18 @@ export function checkProtectedConfigChanges(
   const policies = ["slop-guard.toml", "waivers.toml"];
   const files = listGitTreeFiles(root, baseSha);
   const candidates = new Set(changed.scoped);
-  const paths = protectedDiff(root, commitReader(root, baseSha, config, false), candidates, {
-    files,
-    paths: protectConfigs
-      ? [...new Set([...config.protectedPaths, ...(head?.protectedPaths ?? [])])]
-      : policies,
-    approved: !!head,
-  });
+  const { allPaths, paths, protectedPaths } = protectedDiff(
+    root,
+    commitReader(root, baseSha, config, false),
+    candidates,
+    {
+      files,
+      paths: protectConfigs
+        ? [...new Set([...config.protectedPaths, ...(head?.protectedPaths ?? [])])]
+        : policies,
+      approved: !!head,
+    },
+  );
   const tracked = new Set(files);
   const shimChanges = new Set(changed.scoped);
   for (const file of protectedDiskFiles(root, config.shimPaths)) {
@@ -93,15 +99,16 @@ export function checkProtectedConfigChanges(
   for (const file of weakened) candidates.add(file);
   if (protectConfigs) {
     for (const file of changed.repoWide) candidates.add(file);
-    for (const file of ignoredRootConfigs(root, paths)) candidates.add(file);
+    for (const file of ignoredRootConfigs(root, allPaths)) candidates.add(file);
   }
   return [...candidates]
     .filter(
       (file) =>
         weakened.has(file) ||
         policies.includes(file) ||
+        protectedPaths.has(file) ||
         isUnderAny(file, paths) ||
-        paths.some((protectedPath) => protectedPath.startsWith(file + "/")),
+        allPaths.some((protectedPath) => protectedPath.startsWith(file + "/")),
     )
     .toSorted()
     .map((file) =>

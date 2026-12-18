@@ -274,3 +274,21 @@ it("checks a package import redirected from a trusted local file to fs", () => {
     expect.objectContaining({ rule: "domain-purity" }),
   );
 });
+
+it("protects surviving shim changes after deletion even with a changed tag and body", () => {
+  const root = repo('shim_paths=["src/_shims"]');
+  const old = "src/_shims/old.ts";
+  put(root, old, shim("review-by: 2020-01-01"));
+  const baseRef = commit(root);
+  fs.unlinkSync(path.join(root, old));
+  const moved = "src/_shims/moved.ts";
+  put(
+    root,
+    moved,
+    shim("review-by: 2027-06-01").replace("SHIM(dep)", "SHIM(other-dep)").replace("=", "= "),
+  );
+  expect(
+    evaluateCheck(root, undefined, { baseRef, protectConfigs: true, todayIso: "2026-12-17" })
+      .violations,
+  ).toContainEqual(expect.objectContaining({ path: moved, rule: "protected-config-modified" }));
+});

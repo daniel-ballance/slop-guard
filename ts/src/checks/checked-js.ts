@@ -11,15 +11,21 @@ export function checkDirective(parsed: ParsedSource, start: number): boolean {
 }
 
 function hasAnyType(doc: string) {
-  for (const tag of doc.matchAll(
-    /@(?:arg(?:ument)?|param|prop(?:erty)?|returns?|type(?:def)?|satisfies|template|this|extends|implements|throws?|yields?|enum)\s*\{/g,
+  const types = doc
+    .replace(/^[ \t]*\*[ \t]?/gm, "")
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, '""');
+  for (const tag of types.matchAll(
+    /@(?:arg(?:ument)?|param|prop(?:erty)?|returns?|type(?:def)?|satisfies|template|this|extends|augments|implements|throws?|yields?|enum)\s*\{/g,
   )) {
     const start = tag.index + tag[0].length;
     let depth = 1;
-    for (let end = start; end < doc.length; end++) {
-      if (doc[end] === "{") depth++;
-      if (doc[end] === "}" && --depth === 0) {
-        if (/\bany\b/.test(doc.slice(start, end))) return true;
+    for (let end = start; end < types.length; end++) {
+      if (types[end] === "{") depth++;
+      if (types[end] === "}" && --depth === 0) {
+        const expression = types
+          .slice(start, end)
+          .replace(/([{,;]\s*)(?:any|Function)\s*\??\s*:/g, "$1key:");
+        if (/\b(?:any|Function)\b|\*/.test(expression)) return true;
         break;
       }
     }

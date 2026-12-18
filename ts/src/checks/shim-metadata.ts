@@ -59,31 +59,8 @@ function readHead(root: string, file: string): ParsedSource | null {
   return parseSource(file, fs.readFileSync(current, "utf8"));
 }
 
-function body(parsed: ParsedSource): string {
-  const first = parsed.comments[0];
-  return parsed.text.slice(extractLeadingJsDoc(parsed) === null ? 0 : first?.end).trim();
-}
-
-function priorShim(root: string, sha: string, file: string, files: ReadonlySet<string>) {
-  if (!files.has(file)) return null;
-  const text = gitShowOptionalAtCommit(root, sha, file);
-  if (!text) return null;
-  const parsed = parseSource(file, text);
-  const before = trigger(parsed);
-  return before && { before, body: body(parsed) };
-}
-
-function matchesDeletion(
-  head: ParsedSource,
-  packages: ReadonlySet<string>,
-  bodies: ReadonlySet<string>,
-) {
-  const after = trigger(head);
-  return (after && packages.has(after.pkg)) || bodies.has(body(head));
-}
-
 /**
- * Pair edited moves by package even when Git cannot recognize the rename.
+ * A deletion can hide a move even when both the tag and body have changed.
  */
 export function weakenedShimPaths(
   root: string,
@@ -97,23 +74,25 @@ export function weakenedShimPaths(
   const renames = gitDiffRenames(root, baseSha);
   const shim = (file: string) =>
     isUnderAny(file, config.shimPaths) && /\.(?:[cm]?[jt]sx?|svelte)$/i.test(file);
-  const deleted = new Set<string>();
-  const bodies = new Set<string>();
-  const surviving = new Map<string, ParsedSource>();
+  function prior(old: string) {
+    if (!files.has(old) || !shim(old)) return null;
+    const text = gitShowOptionalAtCommit(root, baseSha, old);
+    return text && trigger(parseSource(old, text));
+  }
+  const deleted = changed.some((file) => shim(file) && files.has(file) && !readHead(root, file));
+
   for (const file of changed) {
     const old = renames.get(file) ?? file;
-    if (!shim(old)) continue;
+    if (!shim(old) && !shim(file)) continue;
     const head = readHead(root, file);
-    if (head) surviving.set(file, head);
-    const prior = priorShim(root, baseSha, old, files);
-    if (!prior) continue;
-    if (!head) {
-      deleted.add(prior.before.pkg);
-      bodies.add(prior.body);
-    } else if (weakened(prior.before, trigger(head))) paths.add(file);
+    if (!head) continue;
+    if (deleted && shim(file)) {
+      paths.add(file);
+      continue;
+    }
+    const before = prior(old);
+    if (before && weakened(before, trigger(head))) paths.add(file);
   }
-  for (const [file, head] of surviving) {
-    if (matchesDeletion(head, deleted, bodies)) paths.add(file);
-  }
+
   return paths;
 }

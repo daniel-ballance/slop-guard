@@ -1,3 +1,4 @@
+import { commitReader } from "../src/git-snapshot.ts";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -383,4 +384,32 @@ it("refuses production re-exports reaching sibling test modules from a member", 
       protectConfigs: true,
     }).violations,
   ).toContainEqual(expect.objectContaining({ rule: "layer-boundary-violation", blocking: true }));
+});
+
+it("omits symbolic links from batched and on-demand commit reads", () => {
+  const root = repo();
+  fs.symlinkSync("a.ts", path.join(root, "src/link.ts"));
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "link");
+  for (const source of [false, true])
+    expect(commitReader(root, "HEAD", loadConfig(root), source)("src/link.ts")).toBeNull();
+});
+it("allows only the root editorconfig by default", () => {
+  const root = repo({ ".editorconfig": "root = true", "src/.editorconfig": "" });
+  expect(scanWorkingTree(root, loadConfig(root)).findings.map((f) => f.path)).toEqual([
+    "src/.editorconfig",
+  ]);
+});
+it("protects extensionless extends candidates without sweeping directory contents", () => {
+  const root = repo({
+    "tsconfig.json": '{"extends":"./cfgdir"}',
+    "cfgdir/tsconfig.json": "{}",
+    "cfgdir/readme.txt": "old",
+    "slop-guard.toml": '[ts]\nextra_allowed_tool_configs=["cfgdir/tsconfig.json"]',
+  });
+  put(root, { "cfgdir/readme.txt": "new" });
+  const options = { baseRef: "HEAD", allowConfigChanges: true };
+  expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual([]);
+  put(root, { "cfgdir.json": "{}" });
+  expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual(["cfgdir.json"]);
 });

@@ -27,6 +27,9 @@ function readGroup(root: string, group: readonly Blob[], cache: Map<string, stri
   }
 }
 
+function regularBlob(mode: string | undefined, type: string | undefined) {
+  return mode !== "120000" && type === "blob";
+}
 function shouldRead(name: string, config: SlopGuardConfig, roots: readonly string[]) {
   return (
     isUnderAny(name, config.protectedPaths) ||
@@ -52,8 +55,8 @@ export function commitReader(root: string, sha: string, config: SlopGuardConfig,
     if (!entry) continue;
     const tab = entry.indexOf("\t");
     const name = entry.slice(tab + 1);
-    const [, type, id, length] = entry.slice(0, tab).split(/\s+/);
-    if (type !== "blob" || !id) continue;
+    const [mode, type, id, length] = entry.slice(0, tab).split(/\s+/);
+    if (!id || !regularBlob(mode, type)) continue;
     names.add(name);
     if (!shouldRead(name, config, roots)) continue;
     const size = Number(length);

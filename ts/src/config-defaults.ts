@@ -100,6 +100,7 @@ export const KNOWN_TS_CONFIG_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const SHARED_TOOL_CONFIG_FILES: readonly string[] = [
+  ".editorconfig",
   "package.json",
   "pnpm-workspace.yaml",
   "slop-guard.toml",

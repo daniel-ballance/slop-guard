@@ -359,3 +359,29 @@ it("ignores runner filter documentation in production", () => {
   const root = initGitRepo({ "src/a.ts": 'export const HELP="Do not pass --test-only to CI";' });
   expect(evaluateCheck(root).violations).toEqual([]);
 });
+
+it("rejects unchecked JSDoc types while accepting a property named any", () => {
+  const root = initGitRepo({
+    "slop-guard.toml": '[ts]\nallowed_js_paths=["src/"]',
+    "src/a.ts": "export {};",
+  });
+  const docs = [
+    "@type {*}",
+    "@type {Function}",
+    '@type {{ a: "}" } & any}',
+    "\n * @type\n * {any}\n ",
+    "@augments {any}",
+    "@type {{ any: string }}",
+  ];
+  for (const [i, doc] of docs.entries())
+    fs.writeFileSync(
+      path.join(root, `src/type${i}.js`),
+      `// @ts-check\n/** ${doc} */\nexport const value = {};\n`,
+    );
+  for (const options of [{}, { baseRef: "HEAD" }])
+    expect(
+      evaluateCheck(root, undefined, options)
+        .violations.filter((f) => f.rule === "no-untyped-js-in-src")
+        .map((f) => f.path),
+    ).toEqual([0, 1, 2, 3, 4].map((i) => `src/type${i}.js`));
+});
