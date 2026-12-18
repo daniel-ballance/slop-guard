@@ -57,7 +57,7 @@ function applyWaivers(
   const expiredFindings: Finding[] = [];
 
   for (const waiver of waivers) {
-    if (todayIso > waiver.expires) {
+    if (todayIso >= waiver.expires) {
       expiredFindings.push(
         createFinding({
           rule: "waiver-expired",

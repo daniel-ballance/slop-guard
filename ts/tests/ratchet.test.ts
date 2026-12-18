@@ -110,9 +110,14 @@ describe("git-base differential ratchet, strict git trust, and waivers", () => {
     expect(active.ok).toBe(true);
     expect(active.waivedCount).toBe(1);
 
-    const expired = evaluateCheck(repo, config, { todayIso: "2026-12-25" });
-    expect(expired.ok).toBe(false);
-    expect(expired.violations.some((v) => v.rule === "waiver-expired")).toBe(true);
+    const lastDay = evaluateCheck(repo, config, { todayIso: "2026-12-19" });
+    expect(lastDay.ok).toBe(true);
+
+    for (const todayIso of ["2026-12-20", "2026-12-25"]) {
+      const expired = evaluateCheck(repo, config, { todayIso });
+      expect(expired.ok).toBe(false);
+      expect(expired.violations.some((v) => v.rule === "waiver-expired")).toBe(true);
+    }
 
     fs.writeFileSync(path.join(repo, "slop-guard.toml"), "[ts]\nmax_file_loc = 9999\n", "utf8");
     const protectedFail = evaluateCheck(repo, config, {

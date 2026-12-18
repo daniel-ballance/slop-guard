@@ -146,7 +146,7 @@ function evaluateReviewDate(
       }),
     ];
   }
-  if (todayIso > reviewDate) {
+  if (todayIso >= reviewDate) {
     return [
       createFinding({
         rule: "shim-retirement-due",

@@ -163,6 +163,12 @@ describe("shim quarantine, lockfile resolution, and test-integrity checks", () =
     expect(dateRules).toContain("src/_shims/bad-reason.ts:shim-missing-remove-when");
     expect(dateRules).toContain("src/_shims/no-doc.ts:shim-missing-tag");
     expect(dateFindings.some((f) => f.path === "src/_shims/active-date.ts")).toBe(false);
+    const dueOn = (todayIso: string): boolean =>
+      scanWorkingTree(dateRepo, dateConfig, todayIso).findings.some(
+        (f) => f.path === "src/_shims/active-date.ts" && f.rule === "shim-retirement-due",
+      );
+    expect(dueOn("2027-01-14")).toBe(false);
+    expect(dueOn("2027-01-15")).toBe(true);
 
     const monoLock = [
       "lockfileVersion: '9.0'",

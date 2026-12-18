@@ -28,8 +28,8 @@ jobs:
         uses: daniel-ballance/slop-guard/ts@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5
         with:
           path: .
-          base-ref: ${{ github.event.pull_request.base.sha || github.event.before }}
-          protect-configs: "true"
+          base-ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || '' }}
+          protect-configs: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
 
   project-execution:
     name: Build, typecheck, lint, tests, and live proof

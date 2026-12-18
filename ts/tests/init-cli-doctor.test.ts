@@ -231,8 +231,16 @@ it("uses the released action pin in generated and reference workflows", () => {
   for (const file of [
     path.join(root, ".github/workflows/slop-guard-ts.yml"),
     path.resolve(import.meta.dirname, "../../reference-ts/.github/workflows/ci.yml"),
-  ])
-    expect(fs.readFileSync(file, "utf8")).toContain(expected);
+  ]) {
+    const workflow = fs.readFileSync(file, "utf8");
+    expect(workflow).toContain(expected);
+    expect(workflow).toContain(
+      "base-ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || '' }}",
+    );
+    expect(workflow).toContain(
+      "protect-configs: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}",
+    );
+  }
 });
 
 it("protects the packaged composite action in the scanner policy", () => {
