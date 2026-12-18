@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "slop-guard"
-version = "0.1.0"
+version = "0.2.0"
 description = "Deterministic structural guardrails, anti-gaming checks, and git-base differential ratchets for agentic Python repositories."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -142,7 +142,16 @@ addopts = [
 source_roots = ["src"]
 test_roots = ["tests"]
 exclude_paths = ["artifacts", "mutants", "reference", "reference-ts", "skills", "ts"]
-allowed_tool_configs = ["pyproject.toml", "tach.toml"]
+allowed_tool_configs = [
+  "pyproject.toml",
+  "tach.toml",
+  "reference/.pre-commit-config.yaml",
+  "reference/pyproject.toml",
+  "reference/sgconfig.yml",
+  "reference/tach.toml",
+  "reference-ts/slop-guard.toml",
+  "ts/slop-guard.toml",
+]
 guardrails_test_exempt_paths = ["tests/test_checks.py"]
 max_file_loc = 350
 max_function_loc = 60

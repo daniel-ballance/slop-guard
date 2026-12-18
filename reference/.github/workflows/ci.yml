@@ -29,10 +29,8 @@ jobs:
         uses: ./
         with:
           python-version: "3.15"
-          slop-guard-spec: "slop-guard==0.1.0"
           path: "reference"
           base-ref: "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}"
-          policy-ref: "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}"
 
   tier-2-and-live:
     runs-on: ubuntu-latest

@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
 from slop_guard.findings import Finding
 
-DOCTYPE_ENTITY_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 SKIPPED_STATUSES = frozenset({"skipped", "notrun", "disabled", "ignored"})
 FAILED_STATUSES = frozenset({"failed", "failure"})
 ERROR_STATUSES = frozenset({"error", "errored"})
@@ -69,25 +67,22 @@ def _junit_finding(rule: str, xml_name: str, message: str, metric: int | None = 
     )
 
 
-def _classify_testcase(elem: ET.Element) -> tuple[bool, bool, bool]:
+def _classify_testcase(elem: ET.Element) -> tuple[bool, int, bool]:
     skipped = False
-    failed = False
+    failed = 0
     errored = False
     for child in elem:
         local = _local_tag(child.tag)
         if local == "skipped":
             skipped = True
         elif local in FAILURE_TAGS:
-            failed = True
+            failed += 1
         elif local in ERROR_TAGS:
             errored = True
-    raw_status = elem.attrib.get("status", "").strip().lower()
-    if raw_status in SKIPPED_STATUSES:
-        skipped = True
-    elif raw_status in FAILED_STATUSES:
-        failed = True
-    elif raw_status in ERROR_STATUSES:
-        errored = True
+    statuses = {elem.attrib.get(key, "").strip().lower() for key in ("status", "result")}
+    skipped |= bool(statuses & SKIPPED_STATUSES)
+    failed = max(failed, int(bool(statuses & FAILED_STATUSES)))
+    errored |= bool(statuses & ERROR_STATUSES)
     return skipped, failed, errored
 
 
@@ -95,29 +90,37 @@ def _tally_direct_testcases(
     suite: ET.Element,
     xml_name: str,
     findings: list[Finding],
+    seen_ids: set[tuple[str, str]],
 ) -> _SubtreeCounts:
     counts = _SubtreeCounts()
-    seen_ids: set[str] = set()
     for child in suite:
         if _local_tag(child.tag) != "testcase":
             continue
         counts.tests += 1
         tc_name = child.attrib.get("name", "").strip()
         tc_class = child.attrib.get("classname", "").strip()
-        if tc_name:
-            identity = f"{tc_class}::{tc_name}"
+        if not tc_name:
+            findings.append(
+                _junit_finding(
+                    "junit-inconsistent-counts",
+                    xml_name,
+                    "Every JUnit testcase needs a nonempty name.",
+                )
+            )
+        else:
+            identity = (tc_class, tc_name)
             if identity in seen_ids:
                 findings.append(
                     _junit_finding(
                         "junit-inconsistent-counts",
                         xml_name,
-                        f"Duplicate JUnit <testcase> identity {identity!r} within the same suite.",
+                        f"Duplicate JUnit <testcase> identity {identity!r} in this report.",
                     )
                 )
             seen_ids.add(identity)
         skipped, failed, errored = _classify_testcase(child)
         counts.skipped += int(skipped)
-        counts.failures += int(failed)
+        counts.failures += failed
         counts.errors += int(errored)
     return counts
 
@@ -132,7 +135,7 @@ def _parse_header_attr(
     if raw is None:
         return None
     stripped = raw.strip()
-    if stripped.isdigit():
+    if stripped.isascii() and stripped.isdigit():
         return int(stripped)
     findings.append(
         _junit_finding(
@@ -142,6 +145,19 @@ def _parse_header_attr(
         )
     )
     return None
+
+
+def _header_agrees(attr: str, declared: int, counted: int) -> bool:
+    """Accept a `tests` header above the named cases, and exact outcome headers.
+
+    pytest adds passing subtests to the suite total without writing a testcase for
+    them. Floors and outcomes are judged on the testcases actually present, so a
+    larger declared total buys nothing. A header with no cases at all stays a
+    mismatch, as does a total below the cases present.
+    """
+    if attr == "tests" and counted > 0:
+        return declared >= counted
+    return declared == counted
 
 
 def _check_declared_headers(
@@ -159,7 +175,7 @@ def _check_declared_headers(
     )
     for attr, expected in pairs:
         declared = _parse_header_attr(elem, attr, xml_name, findings)
-        if declared is not None and declared != expected:
+        if declared is not None and not _header_agrees(attr, declared, expected):
             findings.append(
                 _junit_finding(
                     "junit-inconsistent-counts",
@@ -176,40 +192,39 @@ def _evaluate_suite(
     elem: ET.Element,
     xml_name: str,
     findings: list[Finding],
+    seen_ids: set[tuple[str, str]],
 ) -> _SubtreeCounts:
-    totals = _tally_direct_testcases(elem, xml_name, findings)
+    totals = _tally_direct_testcases(elem, xml_name, findings, seen_ids)
+    disabled = _parse_header_attr(elem, "disabled", xml_name, findings)
+    statuses = {elem.attrib.get(key, "").strip().lower() for key in ("status", "result")}
+    totals.skipped += int(bool(statuses & SKIPPED_STATUSES))
+    totals.failures += int(bool(statuses & FAILED_STATUSES))
+    totals.errors += int(bool(statuses & ERROR_STATUSES))
+    totals.skipped += disabled or 0
     for child in elem:
         local = _local_tag(child.tag)
-        if local in ERROR_TAGS:
+        if local == "skipped":
+            totals.skipped += 1
+        elif local in ERROR_TAGS:
             totals.errors += 1
         elif local in FAILURE_TAGS:
             totals.failures += 1
         elif local in {"testsuite", "testsuites"}:
-            totals.add(_evaluate_suite(child, xml_name, findings))
+            totals.add(_evaluate_suite(child, xml_name, findings, seen_ids))
     _check_declared_headers(elem, totals, _local_tag(elem.tag), xml_name, findings)
     return totals
 
 
+class _ReportBuilder(ET.TreeBuilder):
+    def doctype(self, _name: str, _pubid: str | None, _system: str | None) -> None:
+        msg = "JUnit XML must not contain a document type declaration"
+        raise ET.ParseError(msg)
+
+
 def _load_junit_root(junit_path: Path) -> tuple[ET.Element | None, list[Finding]]:
-    if not junit_path.is_file():
-        return None, [
-            _junit_finding(
-                "junit-malformed-xml",
-                junit_path.name,
-                f"JUnit XML file not found: {junit_path!s}.",
-            )
-        ]
     xml_text = junit_path.read_text(encoding="utf-8")
-    if DOCTYPE_ENTITY_RE.search(xml_text):
-        return None, [
-            _junit_finding(
-                "junit-malformed-xml",
-                junit_path.name,
-                "JUnit XML contains forbidden DOCTYPE or ENTITY declaration.",
-            )
-        ]
     try:
-        root = ET.fromstring(xml_text)
+        root = ET.fromstring(xml_text, parser=ET.XMLParser(target=_ReportBuilder()))
     except ET.ParseError as exc:
         return None, [
             _junit_finding(
@@ -275,7 +290,7 @@ def evaluate_junit_xml(
         return JUnitSummary(tests=0, skipped=0, failures=0, errors=0), load_errors
 
     findings: list[Finding] = []
-    totals = _evaluate_suite(root, junit_path.name, findings)
+    totals = _evaluate_suite(root, junit_path.name, findings, set())
     summary = JUnitSummary(
         tests=totals.tests,
         skipped=totals.skipped,

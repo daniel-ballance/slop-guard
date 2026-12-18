@@ -52,7 +52,7 @@ def test_flat_layout_auto_detects_without_src_dir(tmp_path: Path):
     assert scan_repository(repo, cfg) == []
 
 
-def test_uv_workspace_monorepo_auto_detects_members_and_ignores_node_modules(tmp_path: Path):
+def test_plain_workspace_discovery_skips_node_modules(tmp_path: Path):
     repo = _make_repo(
         tmp_path,
         {

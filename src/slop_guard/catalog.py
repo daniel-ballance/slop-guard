@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from slop_guard.mutation_rules import MUTATION_RULES
+
 
 @dataclass(frozen=True, slots=True)
 class RuleDoc:
-    """Human- and agent-readable explanation for one guardrail rule."""
-
     rule: str
     summary: str
     why: str
@@ -24,16 +24,23 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         fix="Configure `source_roots` in `slop-guard.toml` or `[tool.slop-guard]`.",
         grandfatherable=False,
     ),
+    "missing-test-tree": RuleDoc(
+        "missing-test-tree",
+        "A trusted Python test root is missing or empty.",
+        "Removing a suite bypasses its static checks.",
+        "Restore the suite or have owners review the root change.",
+        grandfatherable=False,
+    ),
     "empty-src-tree": RuleDoc(
         rule="empty-src-tree",
-        summary="No Python files were discovered under configured source roots.",
+        summary="A source root has no Python files.",
         why="Scanning zero files cannot establish compliance.",
         fix="Verify `source_roots` and `exclude_paths` in policy configuration.",
         grandfatherable=False,
     ),
     "escaping-symlink": RuleDoc(
         rule="escaping-symlink",
-        summary="Symlink detected inside scanned source or test roots.",
+        summary="Symlink detected in source, tests, tool configuration or a lockfile.",
         why="Symlinks can pull untrusted code outside the repository or disguise files.",
         fix="Replace symlinks with real tracked files inside the repository.",
         grandfatherable=False,
@@ -47,9 +54,9 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "no-shadow-tool-config": RuleDoc(
         rule="no-shadow-tool-config",
-        summary="Unallowlisted tool configuration file found outside root configs.",
+        summary="Tool configuration is absent from the trusted allowlist.",
         why="Subdirectory ruff.toml, pytest.ini, or ty.toml files silently disable root rules.",
-        fix="Delete the nested config and consolidate tool settings in allowlisted root files.",
+        fix="Remove it or seek owner approval for its exact path in allowed_tool_configs.",
         grandfatherable=False,
     ),
     "no-embedded-git-repo": RuleDoc(
@@ -70,7 +77,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         rule="protected-config-modified",
         summary="Protected rubric, lockfile, or workflow path was modified.",
         why="Prevent agents from weakening guardrails, workflows, or tool configs in PRs.",
-        fix="Revert config edits or pass `--allow-config-changes` after human review.",
+        fix="Revert edits or use --allow-config-changes after owner review of head policy.",
         grandfatherable=False,
     ),
     "engine-version-mismatch": RuleDoc(
@@ -82,9 +89,9 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "no-hash-comments": RuleDoc(
         rule="no-hash-comments",
-        summary="Inline `#` comment detected in source code.",
+        summary="A `#` comment detected in source code.",
         why="Agents use inline comments as permission slips and `# noqa`/`# type: ignore` escapes.",
-        fix="Fix the root cause, use docstrings/types for intent, or quarantine workarounds.",
+        fix="Remove comments even in shims. Express intent with names, types or docstrings.",
     ),
     "no-bare-string-comment": RuleDoc(
         rule="no-bare-string-comment",
@@ -172,7 +179,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "no-dynamic-import": RuleDoc(
         rule="no-dynamic-import",
-        summary="Dynamic import (`importlib` / `__import__`) used outside composition root.",
+        summary="Dynamic import outside configured bootstrap or shim code.",
         why="Dynamic imports silently bypass static layer boundary checkers like Tach.",
         fix="Use static imports or move dynamic plugin loading into configured bootstrap paths.",
     ),
@@ -202,9 +209,9 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "shim-init-exports-only": RuleDoc(
         rule="shim-init-exports-only",
-        summary="Shim package `__init__.py` contains logic instead of pure re-exports.",
+        summary="Shim initializer or stub contains logic.",
         why="Every shim must live in its own tagged module with an explicit retirement trigger.",
-        fix="Keep `__init__.py` to imports + `__all__` and put shim logic in a named module.",
+        fix="Use only sibling shim imports and unannotated literal `__all__` assignments.",
     ),
     "shim-missing-tag": RuleDoc(
         rule="shim-missing-tag",
@@ -224,11 +231,19 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         why="Unverifiable prose shims live forever.",
         fix="Specify `Remove when: <pkg> >= <version>` or `Remove when: review-by: YYYY-MM-DD`.",
     ),
+    "shim-invalid-threshold": RuleDoc(
+        "shim-invalid-threshold",
+        "Shim retirement version cannot be verified.",
+        "An invalid version could defer retirement forever.",
+        "Use a valid PEP 440 version or a dated review.",
+        grandfatherable=False,
+    ),
     "shim-unknown-package": RuleDoc(
         rule="shim-unknown-package",
         summary="Shim references a package not found in `uv.lock`.",
         why="Typos in package names disable automated retirement checks.",
-        fix="Use the exact package name from `uv.lock` or a `review-by: YYYY-MM-DD` deadline.",
+        fix="Restore the package in the project uv.lock. Without a lock use review-by.",
+        grandfatherable=False,
     ),
     "shim-retirement-due": RuleDoc(
         rule="shim-retirement-due",
@@ -251,21 +266,28 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "no-unapproved-test-skip": RuleDoc(
         rule="no-unapproved-test-skip",
-        summary="Unapproved `skip`, `xfail`, or `importorskip` found in tests.",
+        summary="Unapproved pytest or unittest skip or expected failure found in tests.",
         why="Agents can silence failing tests by skipping them instead of fixing the bug.",
         fix="Fix the underlying failure or record a dated waiver in `waivers.toml`.",
     ),
     "no-test-collection-tampering": RuleDoc(
         rule="no-test-collection-tampering",
-        summary="`collect_ignore` or `pytest_collection_modifyitems` detected in tests.",
+        summary="Test collection or execution controls detected in tests or conftest.py.",
         why="Collection hooks can silently drop failing tests from CI runs.",
-        fix="Remove collection-dropping hooks and run the full test suite.",
+        fix="Remove the control or review the exact hook name in allowed_pytest_hooks.",
+        grandfatherable=False,
+    ),
+    "unresolved-test-read": RuleDoc(
+        "unresolved-test-read",
+        "Static resolution of a test read exceeded 64 paths or 4096 characters.",
+        "A truncated set of candidates may hide a read of Python source.",
+        "Simplify the read target or review the expression for a dated waiver.",
     ),
     "no-source-scraping-tests": RuleDoc(
         rule="no-source-scraping-tests",
         summary="Behavioral test reads or inspects production source text.",
         why="Source-scraping tests assert syntax rather than runtime behavior.",
-        fix="Assert observable behavior through public APIs instead.",
+        fix="Run the script or call public APIs and check outputs or fixture data.",
     ),
     "waiver-expired": RuleDoc(
         rule="waiver-expired",
@@ -283,7 +305,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "junit-inconsistent-counts": RuleDoc(
         rule="junit-inconsistent-counts",
-        summary="JUnit XML header counts disagree with actual `<testcase>` children or duplicates.",
+        summary="JUnit header counts disagree with the `<testcase>` children, or names repeat.",
         why="Header-only counts or duplicate testcase names can forge test execution metrics.",
         fix="Emit unmodified JUnit XML with unique testcase identities and matching counts.",
         grandfatherable=False,
@@ -310,3 +332,12 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         grandfatherable=False,
     ),
 }
+
+for _rule, _summary, _fix in MUTATION_RULES:
+    RULE_CATALOG[_rule] = RuleDoc(
+        _rule,
+        _summary,
+        "The score must account for every mutant exactly once.",
+        _fix,
+        grandfatherable=False,
+    )

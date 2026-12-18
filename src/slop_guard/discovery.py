@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import fnmatch
-from pathlib import Path
+import os
+from dataclasses import dataclass
+from pathlib import Path, PureWindowsPath
+
+from slop_guard.defaults import GLOBAL_EXCLUDED_SEGMENTS
 
 NON_SOURCE_DIRS: frozenset[str] = frozenset(
     {
@@ -18,8 +22,12 @@ NON_SOURCE_DIRS: frozenset[str] = frozenset(
 
 
 def norm_rel(raw: str) -> str:
-    """Normalize a repository-relative POSIX path without leading or trailing slashes."""
-    return raw.strip().replace("\\", "/").strip("/")
+    """Validate one policy value and canonicalize relative path components."""
+    path = Path(raw.strip().replace("\\", "/"))
+    if path.anchor or PureWindowsPath(raw.strip()).drive or ".." in path.parts or not path.parts:
+        msg = f"Expected a nonempty repository-relative path without traversal: {raw!r}"
+        raise ValueError(msg)
+    return path.as_posix()
 
 
 def _workspace_member_patterns(parsed_pyproject: dict[str, object]) -> list[str]:
@@ -35,22 +43,25 @@ def _workspace_member_patterns(parsed_pyproject: dict[str, object]) -> list[str]
     members = ws.get("members", [])
     if not isinstance(members, list):
         return []
-    return [norm_rel(p) for p in members if isinstance(p, str) and p.strip()]
+    return [
+        norm_rel(p) for p in members if isinstance(p, str) and p.strip() and Path(p.strip()).parts
+    ]
 
 
 def workspace_member_dirs_from_tree(
     tree_files: tuple[str, ...],
     parsed_pyproject: dict[str, object],
+    excludes: tuple[str, ...],
 ) -> list[str]:
     """Resolve uv workspace member directories strictly from a git tree file list."""
     patterns = _workspace_member_patterns(parsed_pyproject)
     if not patterns:
         return []
-    dirs: set[str] = set()
-    for rel in tree_files:
-        parts = norm_rel(rel).split("/")
-        for depth in range(1, len(parts)):
-            dirs.add("/".join(parts[:depth]))
+    dirs = {
+        rel.removesuffix("/pyproject.toml")
+        for rel in tree_files
+        if rel.endswith("/pyproject.toml") and not is_path_excluded(rel, excludes)
+    }
     matched: set[str] = set()
     for pat in patterns:
         depth = pat.count("/")
@@ -60,68 +71,92 @@ def workspace_member_dirs_from_tree(
     return sorted(matched)
 
 
-def workspace_member_dirs(root: Path, parsed_pyproject: dict[str, object]) -> list[str]:
-    """Resolve uv workspace member directories from the local filesystem."""
-    matched: set[str] = set()
-    for pattern in _workspace_member_patterns(parsed_pyproject):
-        for candidate in sorted(root.glob(pattern)):
-            if candidate.is_dir():
-                matched.add(candidate.relative_to(root).as_posix())
-    return sorted(matched)
+def is_path_excluded(rel_path: str, exclude_paths: tuple[str, ...]) -> bool:
+    """Return True when rel_path matches a root-anchored exclude or ignored segment."""
+    return any(
+        rel_path == prefix or rel_path.startswith(f"{prefix}/") for prefix in exclude_paths
+    ) or any(part in GLOBAL_EXCLUDED_SEGMENTS for part in rel_path.split("/"))
 
 
-def detect_source_roots_from_tree(
-    tree_files: tuple[str, ...],
-    exclude_paths: tuple[str, ...],
-    parsed_pyproject: dict[str, object],
-) -> tuple[str, ...]:
-    """Infer source roots strictly from an immutable git commit tree."""
-    file_set = {norm_rel(item) for item in tree_files}
-    ws_dirs = workspace_member_dirs_from_tree(tree_files, parsed_pyproject)
-    if ws_dirs:
-        return tuple(
-            f"{member}/src" if any(f.startswith(f"{member}/src/") for f in file_set) else member
-            for member in ws_dirs
-        )
-    if any(f.startswith("src/") for f in file_set):
-        return ("src",)
-    excluded = set(exclude_paths) | NON_SOURCE_DIRS
-    detected = sorted(
-        {
-            f.split("/", 1)[0]
-            for f in file_set
-            if f.endswith("/__init__.py")
-            and f.count("/") == 1
-            and not f.startswith(".")
-            and f.split("/", 1)[0] not in excluded
-        }
+def disk_files(root: Path, excludes: tuple[str, ...]) -> tuple[str, ...]:
+    """Collect paths for layout inference without following links or entering caches."""
+    files: list[str] = []
+    for parent, dirs, names in os.walk(root):
+        rel = Path(parent).relative_to(root)
+        dirs[:] = [d for d in dirs if not is_path_excluded((rel / d).as_posix(), excludes)]
+        files.extend((rel / name).as_posix() for name in names)
+    return tuple(files)
+
+
+@dataclass(frozen=True, slots=True)
+class Layout:
+    sources: tuple[str, ...]
+    tests: tuple[str, ...]
+    projects: tuple[str, ...]
+    locks: tuple[str, ...]
+
+
+def discover_layout(
+    files: tuple[str, ...] | None, members: list[str], excludes: tuple[str, ...]
+) -> Layout:
+    """Use the same project and test conventions for disk and immutable trees."""
+    if files is None:
+        return Layout(("src",), ("tests",), (), ())
+    paths = {p for p in files if not is_path_excluded(p, excludes)}
+    dirs = {
+        parent.as_posix()
+        for p in paths
+        if p.endswith((".py", ".pyi"))
+        for parent in Path(p).parents
+    }
+    projects = sorted(
+        p.removesuffix("/pyproject.toml") for p in paths if p.endswith("/pyproject.toml")
     )
-    return tuple(detected)
+    sources = {
+        f"{m}/src" if f"{m}/src" in dirs else m
+        for m in members
+        if any(
+            p.startswith(f"{m}/")
+            and p.endswith((".py", ".pyi"))
+            and "tests" not in Path(p).relative_to(m).parts
+            and p != f"{m}/conftest.py"
+            for p in paths
+        )
+    }
+    if "src" in dirs:
+        sources.add("src")
+    elif not members:
+        sources.update(
+            p.split("/")[0]
+            for p in paths
+            if p.endswith("/__init__.py")
+            and p.count("/") == 1
+            and not p.startswith(".")
+            and p.split("/")[0] not in NON_SOURCE_DIRS
+        )
+    sources.update(f"{m}/src" for m in projects if f"{m}/src" in dirs)
+    tests = {d for d in dirs if Path(d).name == "tests"}
+    scripts = {
+        Path(p).parent.as_posix()
+        for p in paths
+        if p.endswith((".py", ".pyi")) and Path(p).parent.name == "scripts"
+    }
+    sources.update(
+        d
+        for d in scripts
+        if d != "scripts"
+        and not any(t.startswith(f"{d}/") for t in tests)
+        and "tests" not in Path(d).parts
+        and not any(d.startswith(f"{source}/") for source in sources)
+    )
+    locks = tuple(sorted(p for p in paths if Path(p).name == "uv.lock"))
+    return Layout(tuple(sorted(sources)), tuple(sorted(tests)), tuple(projects), locks)
 
 
 def detect_source_roots(
-    root: Path,
-    exclude_paths: tuple[str, ...],
-    *,
-    parsed_pyproject: dict[str, object] | None = None,
+    root: Path, exclude_paths: tuple[str, ...], *, parsed_pyproject: dict[str, object] | None = None
 ) -> tuple[str, ...]:
-    """Infer source roots (uv workspace members, src/, or flat packages) when omitted."""
-    if parsed_pyproject is not None:
-        ws_dirs = workspace_member_dirs(root, parsed_pyproject)
-        if ws_dirs:
-            return tuple(
-                f"{member}/src" if (root / member / "src").is_dir() else member
-                for member in ws_dirs
-            )
-    if (root / "src").is_dir():
-        return ("src",)
-    excluded = set(exclude_paths) | NON_SOURCE_DIRS
-    detected = [
-        child.name
-        for child in sorted(root.iterdir())
-        if child.is_dir()
-        and not child.name.startswith(".")
-        and child.name not in excluded
-        and (child / "__init__.py").is_file()
-    ]
-    return tuple(detected)
+    """Infer configured workspace members, packages and standalone scripts."""
+    files = disk_files(root, exclude_paths)
+    members = workspace_member_dirs_from_tree(files, parsed_pyproject or {}, exclude_paths)
+    return discover_layout(files, members, exclude_paths).sources

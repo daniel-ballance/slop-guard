@@ -1,5 +1,6 @@
 """Dogfood tests proving slop-guard passes its own strict rules and guards reference/."""
 
+import sys
 from pathlib import Path
 
 from slop_guard.config import load_config
@@ -18,4 +19,9 @@ def test_slop_guard_dogfoods_cleanly_on_itself():
 def test_slop_guard_passes_cleanly_on_reference_service():
     config = load_config(REFERENCE)
     findings = scan_repository(REFERENCE, config)
+    if sys.version_info < (3, 15):
+        assert [(f.rule, f.path, f.line, f.blocking) for f in findings] == [
+            ("syntax-error", "src/refsvc/bootstrap/cli.py", 6, True)
+        ]
+        return
     assert findings == [], "\n".join(f.format() for f in findings)

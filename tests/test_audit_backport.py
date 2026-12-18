@@ -81,7 +81,7 @@ def test_symlinks_embedded_git_and_tracked_gitignored_files_are_blocked(tmp_path
 
 def test_polyglot_slop_guard_toml_and_unknown_key_validation(tmp_path: Path):
     repo = _init_clean_git_repo(tmp_path)
-    cfg = load_config(repo, policy_ref="main")
+    cfg = load_config(repo, base_ref="main")
     assert cfg.source_roots == ("src",)
     assert cfg.policy_sha is not None
 
@@ -96,8 +96,7 @@ def test_protected_config_diff_and_git_trust_errors(tmp_path: Path, capsys):
         encoding="utf-8",
     )
 
-    cfg = load_config(repo, policy_ref="main")
-    blocked = evaluate_check(repo, cfg, base_ref="main", protect_configs=True)
+    blocked = evaluate_check(repo, base_ref="main", protect_configs=True)
     assert not blocked.ok
     assert any(
         v.rule == "protected-config-modified" and v.path == "slop-guard.toml"
@@ -110,8 +109,6 @@ def test_protected_config_diff_and_git_trust_errors(tmp_path: Path, capsys):
             str(repo),
             "--base",
             "main",
-            "--policy-ref",
-            "main",
             "--protect-configs",
             "--allow-config-changes",
         ]
@@ -119,8 +116,8 @@ def test_protected_config_diff_and_git_trust_errors(tmp_path: Path, capsys):
     assert rc_allowed == 0
     capsys.readouterr()
 
-    with pytest.raises(GitTrustError, match="requires --base"):
-        evaluate_check(repo, cfg, protect_configs=True)
+    with pytest.raises(GitTrustError, match="require --base"):
+        evaluate_check(repo, protect_configs=True)
 
     rc_bad_ref = main(["check", str(repo), "--base=--invalid-ref"])
     assert rc_bad_ref == 2
@@ -131,7 +128,7 @@ def test_protected_config_diff_and_git_trust_errors(tmp_path: Path, capsys):
     capsys.readouterr()
 
 
-def test_policy_ref_uses_immutable_tree_for_default_source_roots(tmp_path: Path):
+def test_base_ref_uses_immutable_tree_for_default_source_roots(tmp_path: Path):
     repo = tmp_path / "flat"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
@@ -146,7 +143,7 @@ def test_policy_ref_uses_immutable_tree_for_default_source_roots(tmp_path: Path)
     (repo / "src").mkdir()
     (repo / "src/decoy.py").write_text("B = 2\n", encoding="utf-8")
 
-    trusted = load_config(repo, policy_ref="main")
+    trusted = load_config(repo, base_ref="main")
     assert trusted.source_roots == ("realpkg",)
 
 

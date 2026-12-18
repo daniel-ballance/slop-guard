@@ -11,22 +11,25 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
+from slop_guard.checks.imports import module_parts
 from slop_guard.config import SlopGuardConfig
 from slop_guard.findings import Finding
 from slop_guard.syntax import docstring_expr_ids, path_matches_prefix
 
-SHIM_TAG_RE = re.compile(r"\bSHIM\((?P<pkg>[A-Za-z0-9][A-Za-z0-9._-]*)\):\s*(?P<reason>.+)")
-REMOVE_WHEN_RE = re.compile(r"\bRemove when:\s*(?P<cond>.+)", re.IGNORECASE)
+SHIM_TAG_RE = re.compile(r"\bSHIM\((?P<pkg>[A-Za-z0-9][A-Za-z0-9._-]*)\):[ \t]*(?P<reason>.*)")
+REMOVE_WHEN_RE = re.compile(
+    r"\bRemove when:[ \t]*(?P<cond>.*?)(?=\bRemove when:|$)", re.IGNORECASE | re.MULTILINE
+)
 PLACEHOLDER_RE = re.compile(
     r"^(?:never|todo|tbd|later|eventually|someday|unknown|n/?a|none|fixme|permanent|\?+)[\s.!?]*$"
     r"|^.*>=\s*(?:x(?:\.y)?|tbd|todo|\?+)\s*$",
     re.IGNORECASE,
 )
 NUMERIC_THRESHOLD_RE = re.compile(
-    r"^(?P<pkg>[A-Za-z0-9][A-Za-z0-9._-]*)\s*>=\s*(?P<ver>[0-9][0-9A-Za-z.+-]*)(?:\s+.*)?$",
+    r"^(?P<pkg>[A-Za-z0-9][A-Za-z0-9._-]*)\s*>=\s*(?P<ver>[0-9]\S*)(?:\s+.*)?$",
     re.IGNORECASE,
 )
-REVIEW_BY_RE = re.compile(r"^review-by:\s*(?P<iso>\d{4}-\d{2}-\d{2})(?:\s+.*)?$", re.IGNORECASE)
+REVIEW_BY_RE = re.compile(r"^review-by:\s*(?P<iso>\d{4}-\d{2}-\d{2})\.?(?:\s+.*)?$", re.IGNORECASE)
 
 
 def _normalize_pkg(name: str) -> str:
@@ -35,11 +38,14 @@ def _normalize_pkg(name: str) -> str:
 
 def load_locked_versions(lock_path: Path) -> tuple[bool, dict[str, list[Version]]]:
     """Parse PEP 440 package versions from `uv.lock`."""
-    if not lock_path.is_file():
+    if lock_path.is_symlink() or not lock_path.is_file():
         return False, {}
     data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     versions: dict[str, list[Version]] = defaultdict(list)
     for pkg in data.get("package", []):
+        if not isinstance(pkg, dict):
+            msg = f"Malformed package record in {lock_path}"
+            raise TypeError(msg)
         name = pkg.get("name")
         raw_version = pkg.get("version")
         if isinstance(name, str) and isinstance(raw_version, str):
@@ -52,18 +58,28 @@ def load_locked_versions(lock_path: Path) -> tuple[bool, dict[str, list[Version]
 
 
 def _is_all_export_assign(stmt: ast.stmt) -> bool:
-    if isinstance(stmt, ast.Assign):
-        return (
-            len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], ast.Name)
-            and stmt.targets[0].id == "__all__"
-        )
-    if isinstance(stmt, ast.AnnAssign):
-        return isinstance(stmt.target, ast.Name) and stmt.target.id == "__all__"
-    return False
+    return (
+        isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name)
+        and stmt.targets[0].id == "__all__"
+        and isinstance(stmt.value, (ast.Tuple, ast.List))
+        and all(isinstance(v, ast.Constant) and isinstance(v.value, str) for v in stmt.value.elts)
+    )
 
 
-def _check_shim_init(rel: str, tree: ast.Module) -> list[Finding]:
+def _sibling_import(stmt: ast.stmt, package: str) -> bool:
+    if isinstance(stmt, ast.ImportFrom):
+        if stmt.level:
+            return stmt.level == 1
+        return stmt.module == package or (stmt.module or "").startswith(f"{package}.")
+    return isinstance(stmt, ast.Import) and all(
+        alias.name.startswith(f"{package}.") for alias in stmt.names
+    )
+
+
+def _check_shim_init(rel: str, tree: ast.Module, config: SlopGuardConfig) -> list[Finding]:
+    package = ".".join(module_parts(rel, config)[:-1])
     doc_ids = docstring_expr_ids(tree)
     return [
         Finding(
@@ -72,15 +88,13 @@ def _check_shim_init(rel: str, tree: ast.Module) -> list[Finding]:
             line=stmt.lineno,
             fingerprint=type(stmt).__name__,
             message=(
-                "_shims/__init__.py may only re-export symbols via imports and `__all__`; "
-                "place shim code in a named module with SHIM(pkg): + Remove when:."
+                "Shim initializers may only use sibling imports and unannotated `__all__`. "
+                "Place shim code in a named module with SHIM(pkg): + Remove when:."
             ),
         )
         for stmt in tree.body
         if not (
-            id(stmt) in doc_ids
-            or isinstance(stmt, (ast.Import, ast.ImportFrom))
-            or _is_all_export_assign(stmt)
+            id(stmt) in doc_ids or _sibling_import(stmt, package) or _is_all_export_assign(stmt)
         )
     ]
 
@@ -95,26 +109,28 @@ def _check_threshold(
 ) -> list[Finding]:
     cond = threshold.group(0)
     t_pkg = _normalize_pkg(threshold.group("pkg"))
-    try:
-        t_ver = Version(threshold.group("ver"))
-    except InvalidVersion:
-        return [
-            Finding(
-                rule="shim-missing-remove-when",
-                path=rel,
-                line=1,
-                fingerprint=f"{pkg}:{cond}",
-                message=f"SHIM({pkg}) has invalid PEP 440 version in `{cond}`.",
-            )
-        ]
-    if has_lock and t_pkg not in locked_versions:
+    if not has_lock or t_pkg not in locked_versions:
         return [
             Finding(
                 rule="shim-unknown-package",
                 path=rel,
                 line=1,
                 fingerprint=t_pkg,
-                message=f"SHIM({pkg}) references `{t_pkg}` which is not present in uv.lock.",
+                blocking=True,
+                message=f"Missing {t_pkg!r} in uv.lock. Restore it or use a dated review.",
+            )
+        ]
+    try:
+        t_ver = Version(threshold.group("ver").removesuffix("."))
+    except InvalidVersion:
+        return [
+            Finding(
+                rule="shim-invalid-threshold",
+                blocking=True,
+                path=rel,
+                line=1,
+                fingerprint=f"{pkg}:{cond}",
+                message=f"SHIM({pkg}) has invalid PEP 440 version in `{cond}`.",
             )
         ]
     installed = locked_versions.get(t_pkg, [])
@@ -210,6 +226,20 @@ def _check_remove_condition(
     ]
 
 
+def _tag_conditions(doc: str, matches: list[re.Match[str]], index: int) -> list[str]:
+    start = matches[index].start() if index else 0
+    end = matches[index + 1].start() if index + 1 < len(matches) else len(doc)
+    return [m.group("cond").strip() for m in REMOVE_WHEN_RE.finditer(doc, start, end)] or [""]
+
+
+def _checks_package(pkg: str, conditions: list[str]) -> bool:
+    return any(
+        (match := NUMERIC_THRESHOLD_RE.fullmatch(c)) is not None
+        and _normalize_pkg(match.group("pkg")) == pkg
+        for c in conditions
+    )
+
+
 def _validate_shim_tags(
     rel: str,
     doc: str,
@@ -219,22 +249,28 @@ def _validate_shim_tags(
     locked_versions: dict[str, list[Version]],
 ) -> list[Finding]:
     findings: list[Finding] = []
-    remove_matches = list(REMOVE_WHEN_RE.finditer(doc))
     for idx, match in enumerate(shim_matches):
         pkg = match.group("pkg").strip()
         norm_pkg = _normalize_pkg(pkg)
-        if has_lock and norm_pkg not in locked_versions:
+        conditions = _tag_conditions(doc, shim_matches, idx)
+        if (
+            has_lock
+            and any(NUMERIC_THRESHOLD_RE.fullmatch(c) for c in conditions)
+            and norm_pkg not in locked_versions
+            and not _checks_package(norm_pkg, conditions)
+        ):
             findings.append(
                 Finding(
                     rule="shim-unknown-package",
                     path=rel,
                     line=1,
                     fingerprint=norm_pkg,
+                    blocking=True,
                     message=f"SHIM({pkg}) references package not present in uv.lock.",
                 )
             )
-        reason = match.group("reason").strip()
-        if PLACEHOLDER_RE.fullmatch(reason):
+        reason = match.group("reason").lower().partition("remove when:")[0].strip()
+        if not reason or PLACEHOLDER_RE.fullmatch(reason):
             findings.append(
                 Finding(
                     rule="shim-invalid-reason",
@@ -244,16 +280,12 @@ def _validate_shim_tags(
                     message=f"SHIM({pkg}) must explain a concrete upstream limitation.",
                 )
             )
-        cond = remove_matches[idx].group("cond").strip() if idx < len(remove_matches) else ""
-        findings.extend(
-            _check_remove_condition(
-                rel,
-                pkg,
-                cond,
-                has_lock=has_lock,
-                locked_versions=locked_versions,
+        for cond in conditions:
+            findings.extend(
+                _check_remove_condition(
+                    rel, pkg, cond, has_lock=has_lock, locked_versions=locked_versions
+                )
             )
-        )
     return findings
 
 
@@ -291,8 +323,8 @@ def check_shim_policy(
                 message="SHIM(...) workarounds must live inside configured `shim_paths`.",
             )
         ]
-    if Path(rel).name == "__init__.py":
-        return _check_shim_init(rel, tree)
+    if Path(rel).name in {"__init__.py", "__init__.pyi"}:
+        return _check_shim_init(rel, tree, config)
     if not shim_matches:
         return [
             Finding(

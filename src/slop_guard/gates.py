@@ -43,17 +43,19 @@ def _parse_mutmut_counts(results_stdout: str) -> dict[str, int]:
         "no_tests": 0,
         "other": 0,
     }
-    for line in results_stdout.splitlines():
-        if ": killed" in line:
-            counts["killed"] += 1
-        elif ": survived" in line:
-            counts["survived"] += 1
-        elif ": timeout" in line:
-            counts["timeout"] += 1
-        elif ": no tests" in line:
-            counts["no_tests"] += 1
-        elif ": " in line:
+    seen: set[str] = set()
+    for raw in results_stdout.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        mutant, _, outcome = line.partition(": ")
+        mutant = mutant.strip()
+        if not mutant or mutant in seen:
             counts["other"] += 1
+            continue
+        seen.add(mutant)
+        key = "no_tests" if outcome == "no tests" else outcome
+        counts[key if key in counts else "other"] += 1
     return counts
 
 
@@ -61,6 +63,7 @@ def evaluate_mutmut_output(
     results_stdout: str,
     *,
     min_score: float = 0.80,
+    report_name: str = "mutmut results",
 ) -> tuple[MutmutSummary, list[Finding]]:
     """Parse `mutmut results --all true`, counting all outcomes in the score denominator."""
     counts = _parse_mutmut_counts(results_stdout)
@@ -79,7 +82,7 @@ def evaluate_mutmut_output(
         return summary, [
             Finding(
                 rule="mutmut-zero-mutants",
-                path="pyproject.toml",
+                path=report_name,
                 line=1,
                 blocking=True,
                 message="Mutmut executed 0 mutants — refusing false-green pass.",
@@ -89,7 +92,7 @@ def evaluate_mutmut_output(
     findings = [
         Finding(
             rule=f"mutmut-{bad_key.replace('_', '-')}",
-            path="pyproject.toml",
+            path=report_name,
             line=1,
             metric_value=counts[bad_key],
             blocking=True,
@@ -102,10 +105,10 @@ def evaluate_mutmut_output(
         findings.append(
             Finding(
                 rule="mutmut-score-below-threshold",
-                path="pyproject.toml",
+                path=report_name,
                 line=1,
                 blocking=True,
-                message=f"Mutation score {score:.2%} is below threshold {min_score:.0%}.",
+                message=f"Mutation score {score:.2%} is below threshold {min_score:.2%}.",
             )
         )
     return summary, findings

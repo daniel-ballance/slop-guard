@@ -6,7 +6,7 @@ Concrete implementation spec for [CONCEPT.md](./CONCEPT.md) targeting **Python 3
 
 | Capability | Status | Where Verified |
 | :--- | :--- | :--- |
-| **Standalone `slop-guard` CLI & Differential Ratchet** (`init`, `check --base --policy-ref`, `explain`, `doctor`, JUnit + mutmut gates, isolated `uvx` execution, Python 3.12+) | **Implemented & verified live** | [src/slop_guard/](./src/slop_guard/) + 60 tests in [tests/](./tests/) + [action.yml](./action.yml) + [slop-guard-adopt](./skills/slop-guard-adopt/SKILL.md) |
+| **Standalone `slop-guard` CLI & Differential Ratchet** (`init`, `check --base`, `explain`, `doctor`, JUnit + mutmut gates, isolated `uvx` execution, Python 3.12+) | **Implemented & verified live** | [src/slop_guard/](./src/slop_guard/) + regression tests in [tests/](./tests/) + [action.yml](./action.yml) + [slop-guard-adopt](./skills/slop-guard-adopt/SKILL.md) |
 | **Core Python 3.15 stack** (`uv`, `uv_build`, `ruff ALL`, `ty`, `tach` `root_module = "forbid"`, `ast-grep`, `rumdl`, `vulture`) | **Implemented & verified live** | [reference/](./reference/) Tier 1 / Tier 2 |
 | **Structural guardrails** (comment ban, shadow-config ban, domain allowlist, canonical `_shims/` + `packaging.version` + budget, anti-monolith, anti-gaming) | **Implemented & verified live** | Consumed via isolated `uvx slop-guard` in [reference/](./reference/) (zero duplicated scripts) |
 | **Web API + HTML + SQLAlchemy 2.1 CAS + Alembic** (optimistic concurrency, `lazy="raise"`, FK/WAL pragmas, query budgets, `/health` DB readiness) | **Implemented & verified live** | [reference/src/refsvc/](./reference/src/refsvc/) + integration & live suites |
@@ -24,14 +24,79 @@ Do **not** install `slop-guard` inside the guarded repository's `pyproject.toml`
 ```bash
 uvx --python 3.12 slop-guard doctor                                          # Inspect layout & tools
 uvx --python 3.12 slop-guard init --dry-run --github                         # Preview non-destructive setup
-uvx --python 3.12 slop-guard init --github                                   # Add [tool.slop-guard] + CI caller
-uvx --python 3.12 slop-guard check --base origin/main --policy-ref origin/main  # Differential ratchet
+uvx --python 3.12 slop-guard init --github                                   # Add Python policy and CI caller
+uvx --python 3.12 slop-guard check --base origin/main                      # Differential ratchet
 uvx --python 3.12 slop-guard explain no-shadow-tool-config                   # Prescriptive rule docs
 ```
 
-* **Zero baseline-file churn:** `--base origin/main` compares merge-base vs. head under the exact same engine version and immutable base policy (`--policy-ref origin/main` read via `git show`). Legacy files may shrink, never grow; new violations fail anywhere; fixes erase their allowance automatically on merge; parse errors, shadow configs, expired shims, and expired `waivers.toml` entries are never grandfathered.
+* **Zero baseline-file churn:** `--base origin/main` compares merge-base vs. head under the exact same engine version and selected policy. Legacy files may shrink, never grow; new violations fail anywhere; fixes erase their allowance automatically on merge; parse errors, shadow configs, expired shims, and expired `waivers.toml` entries are never grandfathered.
 * **Two-job CI integrity:** Run [action.yml](./action.yml) in a trusted static job (base policy, no PR dependency installation) alongside a separate project execution job running the PR's coherent `pyproject.toml` + `uv.lock`.
 * **Thin opt-in skill:** [skills/slop-guard-adopt/SKILL.md](./skills/slop-guard-adopt/SKILL.md) guides agents through progressive brownfield onboarding without duplicating guardrail logic in prose.
+
+### Mixed repositories and first adoption
+
+Run from the repository root with an isolated engine pinned to a reviewed commit. Choose an interpreter that can parse the target Python grammar. The engine supports Python 3.12+, while the reference service uses Python 3.15 syntax. A directory argument scopes policy, source discovery, and the Git baseline to that directory. Report filenames are relative to the caller's working directory.
+
+`doctor` lists discovered projects, source and test roots, and missing configured directories. Discovery considers uv workspace manifests, root packages, nested projects with a sibling `src/`, standalone nested Python `scripts/` directories and `tests/` directories. Only directories containing Python modules or stubs qualify as inferred roots. A flat uv workspace member containing only tests contributes no source root. A member's top-level `conftest.py` is checked as test code. Top-level `scripts/` stays out of source discovery. Set explicit paths for unconventional layouts. A missing or empty source root blocks the scan. Removing all Python files from a test root present in the base policy tree also blocks the scan.
+
+`init` appends a missing `[python]` table to an existing `slop-guard.toml`, preserving a sibling `[ts]` table. With no root Python manifest it creates `slop-guard.toml`. With just a root `pyproject.toml`, it appends `[tool.slop-guard]`. When collection controls already exist, `init` writes their exact names together with the defaults in a sorted `allowed_pytest_hooks` list and displays it for owner review. Approving that list permits those forms throughout the repository. Existing Python policy is left intact. If both tables exist, `[python]` takes precedence. Inspect generated files, including any inferred roles, manifest allowlist and the pinned action version, before committing. The workflow takes the highest numeric Python 3 minor in root and nested project `.python-version` files, with a minimum of 3.12. Override it with `--github --python-version 3.15`. Generated allowlists include existing default tools, detected project manifests for review, `slop-guard.toml` and `waivers.toml`. Existing workflows and CODEOWNERS files are preserved. If the repository uses `CODEOWNERS` or `docs/CODEOWNERS`, the initializer suggests a snippet for that file.
+
+```toml
+[python]
+source_roots = ["scripts/pareto/src", ".pi/skills/pareto/scripts"]
+test_roots = ["scripts/pareto/tests", "global/tests"]
+domain_paths = ["scripts/pareto/src/pareto/boundaries.py"]
+allowed_tool_configs = ["slop-guard.toml", "waivers.toml", "scripts/pareto/pyproject.toml"]
+```
+
+* `allowed_tool_configs` replaces the defaults. List each approved file by exact repository-relative path, including the root policy itself. Without an explicit list the default admits conventional root files and manifests present in declared uv workspace members. Discovering another project grants no permission to override tools. Review its entire manifest, including Ruff, ty, pytest and build settings, as part of policy adoption. The guard does not merge or compare those tools' rules. A new subdirectory manifest still blocks even under an approved project.
+* Use repository-relative paths. The engine normalizes separators and dot components and rejects absolute paths, parent traversal and values resolving to the repository root. A single file in `domain_paths` grants no permission to import its siblings.
+* Source exclusions do not suppress trust checks. The engine checks excluded directories for embedded repositories, directory symlinks, shadow configs (including `.ignore` and `.rgignore`) and pytest hooks. The trust walk and protected diff always include tracked paths and walk their parent directories. An untracked `.gitignore` in any such directory is protected. A directory with no tracked descendants is skipped together with its own `.gitignore` when a trusted tree rule ignores it, its own `.gitignore` ignores the directory itself, or its name is `.venv`, `venv`, `node_modules`, `.tox`, `.nox`, `mutants`, `__pycache__`, `.mypy_cache`, `.pytest_cache` or `.ruff_cache`. Outside Git only the cache names apply. The trusted tree is B for unapproved comparisons and the worktree for plain checks and approved changes. Personal exclusions in `.git/info/exclude` and global Git configuration cannot suppress the walk or cause `tracked-gitignored-file`. Repository `.gitignore` files need no tool configuration allowlist entry.
+* A plain `check` scans the full working tree under its local policy. Both config flags require `--base`. With `--base B`, pin B to an immutable SHA supplied by trusted automation. The engine reads policy, waivers, root discovery, role paths, allowlists, approved manifests and lock locations from B. It compares structural debt at the merge base and head under that one policy. A head-only exemption cannot authorize itself.
+* Any change from B to the checked tree in `slop-guard.toml`, `waivers.toml` or the root `[tool.slop-guard]` table blocks, including additions and deletions. For first adoption, an owner reviews the new policy and re-runs the same gate with `--allow-config-changes`. Existing debt is measured under the new policy.
+* `--protect-configs` extends protection to tool configurations, approved nested manifests, ignore files, `conftest.py`, `.python-version`, `uv.lock` and `protected_paths` (including `scripts/check.sh`, `scripts/check.py` and `.github` by default).
+* `--allow-config-changes` grants blanket approval to the diff being checked at run time. **The caller must bind owner approval to the exact current head SHA**, verify the checkout matches it, and invalidate approval on every edit. With `--allow-config-changes` the engine always computes the full protected diff as if `--protect-configs` were set. It discloses every differing protected path on stderr and in `config_changes_allowed`, including lockfiles, nested manifests, tool configs and gate scripts. When these paths differ it suppresses only the protected-diff findings and uses head policy for both scans. Base-tree comparisons remain in force. For example, a test root retained by the approved policy must still contain tests if it contained non-excluded Python files at B. When the selected policy omits `source_roots`, both scans retain every root inferred at B. Approval may add inferred roots. The engine lists each addition on stderr and in `inferred_roots_added`. The engine checks shadow configs against the selected policy. With no protected changes the flag has no effect.
+* Blocking findings cannot be waived, disabled or grandfathered. They include test collection tampering, syntax errors, symlinks in scanned roots and tool files, embedded Git repositories, and tracked ignored files even under excluded directories. Each `[[waiver]]` needs exactly `rule`, `path`, `reason` (nonempty strings) and an ISO `expires` date. Waivers cover the named path and descendants until the start of that date in UTC. Waived findings do not count as resolved. `required_version` accepts a PEP 440 specifier or a bare minimum version.
+
+The generated workflow pins the last verified release by commit SHA. After merging this breaking change, verify the released action and update `ACTION_REF` in a follow-up commit. The v0.1.0 action is incompatible with the new inputs. Update generated workflows to the verified 0.2.0 SHA before enabling them.
+
+### Test runner integrity
+
+Any Python executed during a test session can change what the session reports. The gates provide these guarantees in order.
+
+1. Owner approval of the exact protected diff is the trust boundary for hooks and plugins. With `--protect-configs`, changes to `conftest.py` or pytest configuration block until approved.
+2. The JUnit gate verifies that the named tests ran with no skips or failures as reported. A passing case can still have its assertions disabled at run time.
+3. The mutation gate checks whether tests detect changed behavior, including when tests pass without checking anything.
+4. The static rule `no-test-collection-tampering` is best-effort defence in depth. It detects the forms below early. Reflection and names constructed at run time are beyond its reach.
+
+The rule blocks even pre-existing controls. Each diagnostic supplies the exact entry an owner may review in `allowed_pytest_hooks`. An explicit list replaces the defaults `pytest_addoption`, `pytest_report_header`, `pytest_assertrepr_compare`, `pytest_make_parametrize_id` and `pytest_terminal_summary`. Unknown forms and wildcard entries are configuration errors (exit 2).
+
+* In `conftest.py` and local plugins named by literal `pytest_plugins` declarations or pytest `addopts` with `-p`, module and class bindings of `pytest_*` hooks and `load_tests` include definitions, assignments and imported hook names. Function locals, parameters, loop targets and ordinary module imports such as `import pytest_asyncio` are outside this check. Only `conftest.py` controls `collect_ignore` and `collect_ignore_glob`.
+* Test modules also check module-level `pytest_plugins`, false or unproved `__test__` switches and statically empty parameter sets (`empty parametrization`). An ordinary test helper named `pytest_*` is permitted.
+* In `conftest.py`, the rule detects star imports (`import.star`), calls to `builtins.exec`, `builtins.eval` and `builtins.compile`, and module writes via `builtins.setattr` and `object.__setattr__`. Namespace writes use the exact prefix `globals`, `locals`, `vars`, `module.__dict__` or `sys.modules` followed by `.write`, `.update`, `.setdefault` or `.ior` (for `|=`). Simple aliases are followed.
+* Across these files, calls to `pluginmanager.register`, `pluginmanager.unregister`, `pluginmanager.set_blocked`, `pluginmanager.import_plugin` and individual `pluginmanager.consider_*` methods are checked. A parameter or attribute named `pluginmanager` in an allowed hook needs its own `pluginmanager` entry. Assignments through fixture `request` or the parameters `item`, `pyfuncitem` and `node` to `obj`, `runtest`, `_obj`, `function` or `_request` use the parameter and final attribute, for example `request.obj` for `request.node.obj`.
+
+### Known limitations
+
+* Empty parameter sets expressed as `range(0, 0)`, `list(())` or `iter([])` may escape static detection. JUnit still checks reported skips.
+* A variable starred iterable in `Path(*PARTS)` may hide a read. A variable extension in `Path(__file__).with_suffix(EXT)` may cause a false positive even when `EXT` is `.json`.
+* A Windows-style root workspace member written with a trailing backslash (`.\`) may fail validation on Linux. Use `.` or `./`.
+* Attribute docstrings used by Sphinx or following PEP 257 may trigger `no-bare-string-comment`. Discovery can include `.github/workflows/scripts` as a source root. PEP 263 encoding cookies parse but still count as comments under `no-hash-comments`.
+
+### Independent test and mutation reports
+
+Generate fresh reports in trusted automation outside the checkout. Use one `--junit` per report. Either supply one `--min-tests` for each in order, or omit all floors to require at least one execution in each. Repeating the same report, including through a hard link, is an error. Case identities must be unique across all suites within one report. Each report must reconcile named test cases with its own headers and have zero skips, errors and failures. A native `unittest` run emits no XML. Run it separately or use an XML runner. pytest counts successful `unittest.subTest` iterations in the header without writing cases for them. A header total above the named cases is accepted. Floors count named cases only. Multiple failure elements inside one named case count as separate failures. Both suite and case outcomes honor `status` and `result`. A header without cases, a lower total, or any skip, error or failure count that differs from the cases, blocks.
+
+```bash
+slop-guard check . --base "$base_sha" --protect-configs \
+  --junit "$reports/pareto.xml" --min-tests 298 \
+  --junit "$reports/global.xml" --min-tests 14 \
+  --mutmut-results "$reports/mutmut.txt" --mutmut-min-score 0.538
+```
+
+Use one complete `mutmut results --all true` report, including survivors. The example floor reflects seven kills out of thirteen mutants in one small module. Ratchet it up as coverage improves. Missing reports, duplicate identifiers, malformed rows, unknown outcomes and thresholds supplied without their report cannot pass. The default mutation threshold is 0.80. Report validation cannot establish artifact provenance.
+
+Exit codes are 0 for success, 1 for violations and 2 for usage, configuration or operational errors. With `--json`, check results include counts, findings, the merge-base `base_sha`, `policy_source` (`worktree`, `base` or `head`), `policy_sha` (B for base policy, otherwise null), `config_changes_allowed` (approved differing paths) and `inferred_roots_added` (new inferred source roots under approval). Both lists default to empty. A single JUnit summary uses `gates.junit`. Multiple summaries use `gates.junit_reports` keyed by report path. Text diagnostics for operational errors go to stderr.
 
 ---
 
@@ -164,12 +229,12 @@ Key details proven live on CPython 3.15 + Ruff 0.17 + `ty` 1.3/1.4:
 
 ### 3. Strict Comment Ban, Shadow-Config Ban & Ara/Hypragent `_shims/` Quarantine
 
-* **Zero `#` comments in `src/`** (both `.py` and `.pyi`), enforced by `tokenize.generate_tokens` in `scripts/guardrails.py`. This bans excuse comments, `# noqa`, `# type: ignore`, and `#!` shebangs (use `[project.scripts]` entrypoints instead).
-* **Shadow-config allowlist:** Reject any stray tool configuration file (`ruff.toml`, `pytest.ini`, `ty.toml`, `uv.toml`, `.rumdl.toml`, `setup.cfg`, `tox.ini`, nested `pyproject.toml`) outside the allowlisted repository-root files so agents cannot silently override lint/test settings in subdirectories.
-* **Domain import allowlist:** Enforce pure `domain/` modules via an explicit **allowlist** (pure stdlib + `pydantic` + `<pkg>.domain`) rather than a denylist (which misses `pathlib`, `sqlite3`, `importlib`, etc.).
+* **Zero `#` comments in `src/`** (both `.py` and `.pyi`), enforced by `tokenize.generate_tokens` in the engine. This bans excuse comments, `# noqa`, `# type: ignore`, and `#!` shebangs (use `[project.scripts]` entrypoints instead).
+* **Shadow-config allowlist:** Reject any stray tool configuration file (`ruff.toml`, `pytest.ini`, `pytest.toml`, `.pytest.toml`, `ty.toml`, `uv.toml`, `.rumdl.toml`, `setup.cfg`, `tox.ini`, nested `pyproject.toml`) outside the exact approved paths so agents cannot silently override lint/test settings in subdirectories.
+* **Domain import allowlist:** Apply the same check to absolute imports and resolved relative imports. Enforce pure `domain/` modules via an explicit **allowlist** (pure stdlib + `pydantic` + `<pkg>.domain`) rather than a denylist (which misses `pathlib`, `sqlite3`, `importlib`, etc.).
 * **Close the bare-string & escape-hatch bypasses:** Reject non-docstring bare string statements in `src/`. Outside canonical `src/<pkg>/_shims/` (never nested `domain/_shims/`), ban `typing.Any` (including in `.pyi` stubs), `typing.cast`, `object.__setattr__` (direct, aliased, or via `getattr`), `.__dict__`, `.model_construct()`, and monkey-patching imported objects (`pkg.x = ...`, `setattr(pkg, ...)`, `vars(pkg)[...] = ...`).
 * **The sole sanctioned outlet (`src/<pkg>/_shims/`):**
-  * Enforce exact canonical path `src/<pkg>/_shims/`, restrict `_shims/__init__.py` to re-exports (`imports` + `__all__`) only, and cap total shim modules with a human-owned budget (`MAX_SHIM_FILES`).
+  * Enforce exact canonical path `src/<pkg>/_shims/`, restrict shim package initializers and their stubs to sibling imports within the same shim package and unannotated literal string lists or tuples for `__all__`, and cap shim modules and stubs with the human-owned `max_shim_files` budget. Set it to zero to prohibit new shim modules.
 
   * Each upstream bug, missing export, or typing gap gets one isolated module inside `_shims/`, protected by `.github/CODEOWNERS`, with a module docstring declaring:
 
@@ -184,6 +249,8 @@ Key details proven live on CPython 3.15 + Ruff 0.17 + `ty` 1.3/1.4:
   * Placeholders (`TBD`, `never`, `later`, `???`, `N/A`, `>= X.Y`) and non-verifiable prose fail CI.
 
   * **Automated retirement gate (`packaging.version.Version`):** Require every `Remove when:` to specify either a machine-checkable `<pkg> >= <version>` (verifying `<pkg>` actually exists in `uv.lock` with PEP 440 version comparison including pre-/post-releases) or a dated `review-by: YYYY-MM-DD` expiry. CI fails automatically the moment the threshold or deadline is reached so dead shims get `git rm`'d.
+
+  * Lockfile selection uses the nearest ancestor `uv.lock` present in the selected policy tree. A head-only lock can redirect lookups only when owner approval lists that path in the protected diff. The scan reads the version in each compared tree. With multiple resolutions the threshold is due when all locked versions reach it. Numeric thresholds require known locked packages. A dated review alone needs no locked package, including for Python and standard library shims. For a project without a lock, use a dated review. Each tag needs a concrete reason and its own condition. Every listed condition is checked.
 
   * Keep core/domain modules **100% shim-free** (`tach`-enforced).
 
@@ -216,7 +283,8 @@ addopts = ["--strict-markers", "--strict-config", "--timeout=30"]
 ```
 
 * **Per-tier timeouts & worker limits:** Keep `--timeout=30` for fast unit suites; pass `--timeout=120` for integration/container/Hypothesis suites. Bound `pytest-xdist` workers (`-n 2` or `-n 4`, not blind `-n auto`) and **never** run `inline-snapshot` or `testcontainers` integration suites under unbounded `xdist` without a template-DB isolation strategy (`inline-snapshot` disables itself under `xdist`).
-* **Anti–test-gaming (`scripts/guardrails.py` + JUnit gate):** Ban `inspect.getsource`/`getsourcelines`/`getfile`, scraping `src/` via `.read_text()`/`.read_bytes()`/`open(...__file__...)`, cross-test imports (`test_*`), bare/called/variable `pytest.mark.skip`/`xfail`/`importorskip`, `collect_ignore`/`pytest_collection_modifyitems` tampering, and `PYTEST_CURRENT_TEST`/`pytest` imports inside `src/`. Exempt only exact `tests/test_guardrails.py`. In Tier 2, enforce `--cov-fail-under=85`, parse JUnit XML asserting **`skipped == 0`** + test-count ratchet floor, never pass `--snapshot-update`, and require regression tests for `fix:` PRs to fail on the base branch.
+* **Test integrity** covers pytest and unittest skips and expected failures, cross-test imports resolving to local `test_*` modules in test roots, and production references to pytest or `PYTEST_CURRENT_TEST`. Exact trusted `guardrails_test_exempt_paths` bypass skip, cross-test import and source-read checks. File size and collection controls still apply. In Tier 2, enforce `--cov-fail-under=85`, zero JUnit skips and test-count floors. Never pass `--snapshot-update`. Require regression tests for `fix:` PRs to fail on the base branch.
+* **Source reads** include inspection APIs and direct or aliased reads of Python source (`.py` and `.pyi`) through loops, comprehensions, `open`, `Path.open`, `read_text` and `read_bytes`. Resolve paths relative to the test file or repository root. A temporary fixture directory named `src` alone does not establish a source read. Static path resolution is best-effort. Each expression retains up to 64 candidate paths of at most 4096 characters. A retained source path triggers `no-source-scraping-tests`. Truncation without a known source path triggers `unresolved-test-read`, which participates in the differential ratchet and can be grandfathered.
 * **Generic OTel + `logfire-sdk` testing:**
   * Use **`opentelemetry-api` only** inside pure libraries (never configure the SDK in a library).
   * In apps, bridge stdlib `logging` via `logfire.LogfireLoggingHandler` + scoped `WARNING+` stderr handler, configure `send_to_logfire=False`, non-blocking **`BatchSpanProcessor(OTLPSpanExporter(...))`** (with explicit `force_flush()` in lifespan shutdown—never synchronous `SimpleSpanProcessor` on async request paths), and `logfire.ScrubbingOptions(extra_patterns=..., transform_string=...)` to scrub both sensitive keys AND PII/emails/Bearer tokens under safe keys.
