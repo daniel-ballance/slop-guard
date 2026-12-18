@@ -265,9 +265,9 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "no-test-collection-tampering": RuleDoc(
         rule="no-test-collection-tampering",
-        summary="Pytest collection controls detected in tests.",
+        summary="Test collection or execution controls detected in tests or conftest.py.",
         why="Collection hooks can silently drop failing tests from CI runs.",
-        fix="Remove collection-dropping hooks and run the full test suite.",
+        fix="Remove test-hiding hooks and empty parameter sets and run the full suite.",
     ),
     "no-source-scraping-tests": RuleDoc(
         rule="no-source-scraping-tests",

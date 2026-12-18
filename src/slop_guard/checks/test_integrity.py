@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import ast
 
+from slop_guard.checks.bindings import Bindings, assignment_name, assignments
 from slop_guard.checks.source_reads import SourceReads
 from slop_guard.config import SlopGuardConfig
 from slop_guard.findings import Finding
-from slop_guard.syntax import build_aliases, build_symbol_map, dotted_name
 
 SKIP_TARGETS = frozenset(
     {
@@ -23,34 +23,63 @@ SKIP_TARGETS = frozenset(
         "unittest.skipUnless",
         "unittest.expectedFailure",
         "unittest.SkipTest",
-        "self.skipTest",
+        "pytest.exit",
+        "_pytest.outcomes.exit",
+        "_pytest.outcomes.skip",
+        "_pytest.outcomes.xfail",
+        "_pytest.outcomes.importorskip",
+        "_pytest.outcomes.Skipped",
+        "_pytest.outcomes.XFailed",
+        "_pytest.outcomes.Exit",
     }
 )
-COLLECTION_TAMPER_NAMES = frozenset({"collect_ignore", "collect_ignore_glob"})
+COLLECTION_TAMPER_NAMES = frozenset(
+    {
+        "collect_ignore",
+        "collect_ignore_glob",
+        "load_tests",
+        "pytest_collection_modifyitems",
+        "pytest_collection_finish",
+        "pytest_ignore_collect",
+        "pytest_collect_directory",
+        "pytest_collect_file",
+        "pytest_pycollect_makeitem",
+        "pytest_runtest_protocol",
+        "pytest_runtest_call",
+        "pytest_runtest_makereport",
+        "pytest_configure",
+    }
+)
+
+
+def _skip(node: ast.expr, bindings: Bindings) -> str:
+    if isinstance(node, ast.Attribute) and node.attr == "skipTest" and node in bindings.callees:
+        return "skipTest"
+    for name in sorted(bindings.names(node)):
+        if name.replace("unittest.case.", "unittest.") in SKIP_TARGETS:
+            return name
+    return ""
 
 
 def _check_skip_or_scrape(
     rel: str,
     reads: SourceReads,
     node: ast.AST,
-    aliases: dict[str, str],
     sym: str,
 ) -> list[Finding]:
     findings: list[Finding] = []
-    if isinstance(node, (ast.Attribute, ast.Name)):
-        dotted = dotted_name(node, aliases)
-        if dotted in SKIP_TARGETS:
-            findings.append(
-                Finding(
-                    rule="no-unapproved-test-skip",
-                    path=rel,
-                    line=node.lineno,
-                    symbol=sym,
-                    fingerprint=dotted,
-                    message=f"{dotted} is blocked by default to prevent silent test weakening.",
-                )
+    if isinstance(node, ast.expr) and (dotted := _skip(node, reads.bindings)):
+        findings.append(
+            Finding(
+                rule="no-unapproved-test-skip",
+                path=rel,
+                line=node.lineno,
+                symbol=sym,
+                fingerprint=dotted,
+                message=f"{dotted} is blocked by default to prevent silent test weakening.",
             )
-    if isinstance(node, ast.expr) and (source_tool := reads.detect(node, aliases)):
+        )
+    if isinstance(node, ast.expr) and (source_tool := reads.detect(node)):
         findings.append(
             Finding(
                 rule="no-source-scraping-tests",
@@ -96,36 +125,46 @@ def _check_cross_test_import(rel: str, node: ast.AST, sym: str) -> list[Finding]
     return []
 
 
-def _check_collection_tamper(rel: str, node: ast.AST, sym: str) -> list[Finding]:
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in {
-        "pytest_collection_modifyitems",
-        "pytest_ignore_collect",
-    }:
-        return [
-            Finding(
-                rule="no-test-collection-tampering",
-                path=rel,
-                line=node.lineno,
-                symbol=sym,
-                fingerprint=node.name,
-                message="Tampering with pytest test collection is forbidden.",
-            )
-        ]
-    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        return [
-            Finding(
-                rule="no-test-collection-tampering",
-                path=rel,
-                line=node.lineno,
-                symbol=sym,
-                fingerprint=target.id,
-                message=f"Setting {target.id!r} to drop tests is forbidden.",
-            )
-            for target in targets
-            if isinstance(target, ast.Name) and target.id in COLLECTION_TAMPER_NAMES
-        ]
-    return []
+def _empty_parameters(node: ast.Call, bindings: Bindings) -> bool:
+    if "pytest.mark.parametrize" not in bindings.names(node.func):
+        return False
+    values = (
+        node.args[1]
+        if len(node.args) > 1
+        else next((kw.value for kw in node.keywords if kw.arg == "argvalues"), None)
+    )
+    return isinstance(values, (ast.List, ast.Tuple)) and not values.elts
+
+
+def _control(node: ast.AST, bindings: Bindings) -> str:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return node.name if node.name in COLLECTION_TAMPER_NAMES else ""
+    if isinstance(node, ast.Call) and _empty_parameters(node, bindings):
+        return "empty parametrization"
+    for target, value in assignments(node):
+        name = assignment_name(target)
+        if name in COLLECTION_TAMPER_NAMES:
+            return name
+        if name == "__test__" and isinstance(value, ast.Constant) and value.value is False:
+            return name
+    return ""
+
+
+def _check_collection_tamper(
+    rel: str, node: ast.AST, bindings: Bindings, sym: str
+) -> list[Finding]:
+    if not (name := _control(node, bindings)):
+        return []
+    return [
+        Finding(
+            rule="no-test-collection-tampering",
+            path=rel,
+            line=getattr(node, "lineno", 1),
+            symbol=sym,
+            fingerprint=name,
+            message=f"Test collection or execution control {name!r} is forbidden.",
+        )
+    ]
 
 
 def check_test_file(
@@ -150,13 +189,11 @@ def check_test_file(
     if rel in set(config.guardrails_test_exempt_paths):
         return findings
 
-    aliases = build_aliases(tree)
-    sym_map = build_symbol_map(tree)
-    reads = SourceReads(config.source_roots, sym_map)
-    reads.collect(tree)
+    bindings = Bindings(tree)
+    reads = SourceReads(config.source_roots, bindings, rel)
     for node in ast.walk(tree):
-        sym = sym_map.get(id(node), "")
+        sym = bindings.symbols.get(id(node), "")
         findings.extend(_check_cross_test_import(rel, node, sym))
-        findings.extend(_check_collection_tamper(rel, node, sym))
-        findings.extend(_check_skip_or_scrape(rel, reads, node, aliases, sym))
+        findings.extend(_check_collection_tamper(rel, node, bindings, sym))
+        findings.extend(_check_skip_or_scrape(rel, reads, node, sym))
     return findings

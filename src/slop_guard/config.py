@@ -223,7 +223,9 @@ def parse_config_text(
     """Parse `slop-guard.toml` `[python]` or `[tool.slop-guard]` and optional `waivers.toml`."""
     ctx = ParseContext() if context is None else context
     parsed_pyproject = tomllib.loads(pyproject_text or "")
-    policy_path, section = _extract_policy_section(parsed_pyproject, tomllib.loads(slop_guard_toml_text or ""))
+    policy_path, section = _extract_policy_section(
+        parsed_pyproject, tomllib.loads(slop_guard_toml_text or "")
+    )
     _validate_section_keys(section)
     exclude_paths = _as_str_tuple(section.get("exclude_paths"), DEFAULT_EXCLUDE_PATHS)
     layout, default_configs = _layout(ctx, parsed_pyproject, exclude_paths)

@@ -13,7 +13,9 @@ from slop_guard.findings import RULE_CATALOG
 from slop_guard.gates import evaluate_junit_xml, evaluate_mutmut_output
 from slop_guard.scan import scan_repository
 
-CONFIG = SlopGuardConfig(source_roots=("scripts/p/src", ".pi/skills/p/scripts", "flatpkg"))
+CONFIG = SlopGuardConfig(
+    source_roots=("src", "global/pkg", "scripts/p/src", ".pi/skills/p/scripts", "flatpkg")
+)
 
 
 def _rules(text: str):
@@ -26,7 +28,7 @@ def test_execute_script_and_read_outputs_or_fixtures():
     text = """
 from pathlib import Path
 import runpy
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 def test_execute():
     path = ROOT / "scripts/p/src/p/main.py"
     runpy.run_path(str(path))
@@ -56,7 +58,7 @@ def test_output(tmp_path):
         'from pathlib import Path as P\nP.read_bytes(P("src/app.py"))',
         'Path("src/p/tmp_path.py").read_text()',
         "origin=app.__file__\nPath(origin).read_bytes()",
-        'SCRIPTS=Path(__file__).parents[3]/".pi/skills/p/scripts"\n(SCRIPTS/"refresh.py").read_bytes()',
+        'SCRIPTS=Path(__file__).parents[2]/".pi/skills/p/scripts"\n(SCRIPTS/"refresh.py").read_bytes()',
         'open("flatpkg/model.py")',
         'Path(__file__).parent.parent.joinpath("pkg/model.py").read_text()',
         "from inspect import getsource as source\nsource(app)",
