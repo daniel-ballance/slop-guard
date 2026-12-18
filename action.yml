@@ -26,10 +26,6 @@ inputs:
     description: "Fail when protected rubric, lockfile, or workflow paths changed relative to base-ref."
     required: false
     default: "false"
-  allow-config-changes:
-    description: "Approve this diff and use head policy for both scans when protected paths change."
-    required: false
-    default: "false"
   junit-path:
     description: "Optional JUnit XML report path to enforce zero skips and minimum test count."
     required: false
@@ -72,7 +68,6 @@ runs:
         SG_PATH: ${{ inputs.path }}
         SG_BASE: ${{ inputs.base-ref }}
         SG_PROTECT: ${{ inputs.protect-configs }}
-        SG_ALLOW_CONFIG: ${{ inputs.allow-config-changes }}
         SG_JUNIT: ${{ inputs.junit-path }}
         SG_MIN_TESTS: ${{ inputs.min-tests }}
         SG_JUNIT_PATHS: ${{ inputs.junit-paths }}
@@ -88,9 +83,6 @@ runs:
         fi
         if [ "$SG_PROTECT" = "true" ]; then
           args+=(--protect-configs)
-        fi
-        if [ "$SG_ALLOW_CONFIG" = "true" ]; then
-          args+=(--allow-config-changes)
         fi
         junit_paths=()
         while IFS= read -r line || [ -n "$line" ]; do
