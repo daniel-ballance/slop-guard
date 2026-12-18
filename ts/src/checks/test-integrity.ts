@@ -90,11 +90,13 @@ function scrape(node: AstNode, b: Bindings, config: SlopGuardConfig): string | n
 export function checkTestIntegrity(
   parsed: ParsedSource,
   config: SlopGuardConfig,
+  production = false,
 ): readonly Finding[] {
   const b = bindingsFor(parsed.program);
   const findings = runnerChecks(parsed, b);
   if (isUnderAny(parsed.relPath, config.guardrailsTestExemptPaths)) return findings;
-  for (const comment of parsed.comments) {
+  const checked = production && !isUnderAny(parsed.relPath, config.shimPaths);
+  for (const comment of checked ? [] : parsed.comments) {
     if (SUPPRESSION.test(comment.value)) {
       findings.push(
         createFinding({

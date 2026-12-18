@@ -224,13 +224,14 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
   findings.push(...checkReactGuardrails(sources, config));
 
   for (const parsed of tests) {
-    if (!production.has(parsed.relPath)) {
+    const isProduction = production.has(parsed.relPath);
+    if (!isProduction) {
       findings.push(...checkFileStructure(parsed, config, true));
       findings.push(
         ...checkEscapes(parsed, config).filter((f) => f.rule === "no-ambient-escape-outside-shims"),
       );
     }
-    findings.push(...checkTestIntegrity(parsed, config));
+    findings.push(...checkTestIntegrity(parsed, config, isProduction));
   }
 
   const filtered = filterDisabledRules(findings, config.disabledRules).toSorted(

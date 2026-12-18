@@ -114,3 +114,10 @@ it("follows JSONC compiler inheritance for workspace and root aliases without fo
   expect(findings.find((f) => f.rule === "layer-boundary-violation")?.blocking).toBe(true);
   expect(findings.map((f) => f.rule)).toContain("no-any-outside-shims");
 });
+it("reports each suppression once when a test module also receives production checks", () => {
+  const findings = scan({
+    "src/a.ts": 'export * from "./b.test.ts";',
+    "src/b.test.ts": "// Stryker disable all\nexport const x=1;",
+  });
+  expect(findings.filter((f) => f.rule === "no-inline-suppression")).toHaveLength(1);
+});
