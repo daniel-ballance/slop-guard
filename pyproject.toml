@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "slop-guard"
-version = "0.2.0"
+version = "0.3.0"
 description = "Deterministic structural guardrails, anti-gaming checks, and git-base differential ratchets for agentic Python repositories."
 readme = "README.md"
 requires-python = ">=3.12"

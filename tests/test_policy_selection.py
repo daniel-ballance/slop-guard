@@ -90,7 +90,7 @@ def test_policy_diff_always_blocks(repo, snapshot, operation, capsys):
 
 def test_approved_policy_applies_to_both_trees(repo: Path, capsys):
     policy = repo / "slop-guard.toml"
-    policy.write_text('[python]\nmax_file_loc=1\nrequired_version="0.2.0"')
+    policy.write_text('[python]\nmax_file_loc=1\nrequired_version="0.3.0"')
     args = ["check", str(repo), "--json"]
     assert main(args) == 1
     full = json.loads(capsys.readouterr().out)
@@ -110,7 +110,7 @@ def test_approved_policy_applies_to_both_trees(repo: Path, capsys):
     assert policy.name in out.err
     assert "slop-guard.approval" in out.err
     assert "head policy" in out.err
-    policy.write_text('[python]\nrequired_version="<0.2"')
+    policy.write_text('[python]\nrequired_version="<0.3"')
     _approve(repo)
     assert main(args) == 1
     assert json.loads(capsys.readouterr().out)["violations"][0]["rule"] == "engine-version-mismatch"

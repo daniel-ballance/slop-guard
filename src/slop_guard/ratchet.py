@@ -24,7 +24,7 @@ from slop_guard.git import (
 )
 from slop_guard.scan import scan_repository
 
-ENGINE_VERSION = "0.2.0"
+ENGINE_VERSION = "0.3.0"
 
 
 def _check_required_version(required: str | None, policy_path: str | None) -> Finding | None:
