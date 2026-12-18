@@ -17,7 +17,12 @@ from slop_guard.git import (
     git_top_level,
     untracked_protected_paths,
 )
-from slop_guard.git_objects import git_core_file_mode, git_entry_at_commit, git_worktree_entry
+from slop_guard.git_objects import (
+    git_core_file_mode,
+    git_entry_at_commit,
+    git_unmerged_paths,
+    git_worktree_entry,
+)
 from slop_guard.syntax import path_matches_prefix
 
 
@@ -138,6 +143,23 @@ def _candidate_repo_paths(
     return candidates
 
 
+def _changed_paths_with_unmerged(
+    root: Path, top: Path | None, base_sha: str
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    diff_scoped, diff_wide = git_diff_changed_paths(root, base_sha)
+    lookup_dir = top if top is not None else root
+    unmerged_wide = git_unmerged_paths(lookup_dir)
+    if not unmerged_wide:
+        return diff_scoped, diff_wide
+    rel_root = root.relative_to(top) if top is not None and top != root else Path()
+    prefix = "" if rel_root == Path() else f"{rel_root.as_posix()}/"
+    unmerged_scoped = {path[len(prefix) :] for path in unmerged_wide if path.startswith(prefix)}
+    return (
+        tuple(sorted(set(diff_scoped) | unmerged_scoped)),
+        tuple(sorted(set(diff_wide) | unmerged_wide)),
+    )
+
+
 def collect_protected_paths(
     trust: TrustScan,
     base_sha: str,
@@ -149,11 +171,11 @@ def collect_protected_paths(
     """Collect changed protected paths sorted by UTF-8 bytes, excluding slop-guard.approval."""
     root = trust.root.resolve()
     policy = _policy_changes(root, base_sha)
-    diff_paths = git_diff_changed_paths(root, base_sha)
+    top = git_top_level(root)
+    diff_paths = _changed_paths_with_unmerged(root, top, base_sha)
     scoped = diff_paths[0]
     root_changed = policy.union({"slop-guard.toml", "waivers.toml"}.intersection(scoped))
     top_changed: set[str] = set()
-    top = git_top_level(root)
     if extended:
         ext_root, top_changed, top = _extended_protected_paths(trust, config, head, diff_paths)
         root_changed.update(ext_root)

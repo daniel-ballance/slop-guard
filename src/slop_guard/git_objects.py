@@ -16,6 +16,20 @@ _EXEC_MODE = b"100755"
 type _IndexEntries = dict[bytes, list[tuple[bytes, bytes, bytes]]]
 
 
+def git_unmerged_paths(base_dir: Path) -> set[str]:
+    """Return repository-relative paths that currently have unresolved index stages."""
+    proc = run_git_bytes(base_dir, ["ls-files", "--unmerged", "-z"])
+    if proc.returncode != 0:
+        error = proc.stderr.decode(errors="replace").strip()
+        msg = f"Failed to list unmerged index paths: {error}"
+        raise GitTrustError(msg)
+    return {
+        os.fsdecode(entry.split(b"\t", 1)[1])
+        for entry in proc.stdout.split(b"\0")
+        if b"\t" in entry
+    }
+
+
 def git_core_file_mode(base_dir: Path) -> bool:
     """Return repository-local `core.fileMode` (True when unset)."""
     proc = run_git_bytes(base_dir, ["config", "--type=bool", "--get", "core.fileMode"])
