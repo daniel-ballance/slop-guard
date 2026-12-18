@@ -11,8 +11,8 @@ import pytest
 from slop_guard.approval import (
     ApproveStreams,
     collect_protected_diff,
-    git_blob_id_at_commit,
-    git_worktree_blob_id,
+    git_entry_at_commit,
+    git_worktree_entry,
     run_approve,
 )
 from slop_guard.approval_record import (
@@ -25,7 +25,7 @@ from slop_guard.approval_record import (
 )
 from slop_guard.cli import main
 
-SHARED_VECTOR_DIGEST = "sha256:eec7adecaac2643cf47f50f69d31a89a645ab7b45fdf00c979bef57583e61602"
+SHARED_VECTOR_DIGEST = "sha256:f7caa699a16ea44ea34bb7006c89248db3e0ac266a06c495b1bcd1a17cbe43b7"
 TS_DIGEST = "sha256:" + "a" * 64
 
 
@@ -70,20 +70,20 @@ def repo(tmp_path: Path) -> Path:
 
 def test_shared_digest_test_vector_and_path_validation():
     rows = [
-        ManifestRow("z.lock", "257cc5642cb1a054f08cc83f2d943e56fd3ebe99", "-"),
-        ManifestRow("a.toml", "-", "3b18e512dba79e4c8300dd08aeb37f8e728b8dad"),
+        ManifestRow("z.lock", "120000:257cc5642cb1a054f08cc83f2d943e56fd3ebe99", "-"),
+        ManifestRow("a.toml", "-", "100644:3b18e512dba79e4c8300dd08aeb37f8e728b8dad"),
         ManifestRow(
             "dir/b.json",
-            "95d09f2b10159347eece71399a7e2e907ea3df4f",
-            "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+            "100644:95d09f2b10159347eece71399a7e2e907ea3df4f",
+            "100755:e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
         ),
     ]
     assert [row.status for row in rows] == ["deleted", "added", "modified"]
     expected_manifest = (
-        "a.toml\t-\t3b18e512dba79e4c8300dd08aeb37f8e728b8dad\n"
-        "dir/b.json\t95d09f2b10159347eece71399a7e2e907ea3df4f\t"
-        "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n"
-        "z.lock\t257cc5642cb1a054f08cc83f2d943e56fd3ebe99\t-\n"
+        "a.toml\t-\t100644:3b18e512dba79e4c8300dd08aeb37f8e728b8dad\n"
+        "dir/b.json\t100644:95d09f2b10159347eece71399a7e2e907ea3df4f\t"
+        "100755:e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n"
+        "z.lock\t120000:257cc5642cb1a054f08cc83f2d943e56fd3ebe99\t-\n"
     )
     assert compute_manifest(rows) == expected_manifest
     assert compute_digest(rows) == SHARED_VECTOR_DIGEST
@@ -91,7 +91,7 @@ def test_shared_digest_test_vector_and_path_validation():
     for bad_path in ("a\tb.toml", "a\nb.toml", "a\rb.toml", "a\x7fb.toml", "a\x00b.toml"):
         with pytest.raises(ValueError, match="control characters"):
             compute_manifest(
-                [ManifestRow(bad_path, "-", "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")]
+                [ManifestRow(bad_path, "-", "100644:e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")]
             )
 
 
@@ -338,7 +338,8 @@ def test_approve_command_exits_and_interactive_flow(repo: Path):
     assert "deleted" in out_notty.getvalue()
     assert "uv.lock" in out_notty.getvalue()
     expected_cmd = (
-        f"Review with: git -C {shlex.quote(str(repo.resolve()))} diff HEAD -- "
+        f"Review with: git --literal-pathspecs -C {shlex.quote(str(repo.resolve()))} "
+        "diff --no-relative --ignore-submodules=none HEAD -- "
         "conftest.py slop-guard.toml uv.lock"
     )
     assert expected_cmd in out_notty.getvalue()
@@ -394,28 +395,28 @@ def test_approve_cli_requires_base_and_handles_symlink_and_mode_blobs(repo: Path
     capsys.readouterr()
 
     (repo / "uv.lock").chmod(0o755)
-    assert main(["approve", str(repo), "--base", "HEAD"]) == 0
-    assert capsys.readouterr().out == "No protected changes to approve.\n"
-    assert not (repo / "slop-guard.approval").exists()
     _, _, rows, _ = collect_protected_diff(repo, "HEAD")
-    assert rows == ()
-
-    (repo / "uv.lock").write_text("version = 2\n", encoding="utf-8")
+    assert len(rows) == 1
+    assert rows[0].path == "uv.lock"
+    assert rows[0].status == "modified"
+    assert rows[0].base.startswith("100644:")
+    assert rows[0].head.startswith("100755:")
     assert main(["approve", str(repo), "--base", "HEAD"]) == 2
     assert "interactive terminal" in capsys.readouterr().err
     assert not (repo / "slop-guard.approval").exists()
 
     (repo / "uv.lock").unlink()
     (repo / "uv.lock").symlink_to("missing-target")
-    head_blob = git_worktree_blob_id(repo, "uv.lock")
+    head_entry = git_worktree_entry(repo, "uv.lock")
+    assert head_entry.startswith("120000:")
     _commit(repo)
-    assert git_blob_id_at_commit(repo, "HEAD", "uv.lock") == head_blob
+    assert git_entry_at_commit(repo, "HEAD", "uv.lock") == head_entry
 
     (repo / ".gitignore").write_text("build/\n", encoding="utf-8")
     _commit(repo)
     (repo / ".gitignore").unlink()
     (repo / ".gitignore").mkdir()
-    assert git_worktree_blob_id(repo, ".gitignore") == "-"
+    assert git_worktree_entry(repo, ".gitignore") == "-"
 
 
 def test_explain_and_help_describe_approval_record(capsys):

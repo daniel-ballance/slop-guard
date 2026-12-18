@@ -12,8 +12,8 @@ import pytest
 from slop_guard.approval import (
     ApproveStreams,
     collect_protected_diff,
-    git_blob_id_at_commit,
-    git_worktree_blob_id,
+    git_entry_at_commit,
+    git_worktree_entry,
     run_approve,
 )
 from slop_guard.approval_record import (
@@ -133,8 +133,8 @@ def test_a2_submodule_commit_changes_invalidate_digest(tmp_path: Path, capsys):
     _git(repo, "commit", "-m", "bump to B")
     _, _, rows_b, digest_b = collect_protected_diff(repo, "main")
     assert len(rows_b) == 1
-    assert rows_b[0].base == commits[0]
-    assert rows_b[0].head == commits[1]
+    assert rows_b[0].base == f"160000:{commits[0]}"
+    assert rows_b[0].head == f"160000:{commits[1]}"
 
     rc, _, _ = _approve(repo, "main")
     assert rc == 0
@@ -146,7 +146,7 @@ def test_a2_submodule_commit_changes_invalidate_digest(tmp_path: Path, capsys):
     _git(repo, "update-index", "--cacheinfo", f"160000,{commits[2]},.github/tool")
     _git(repo, "commit", "-m", "bump to C")
     _, _, rows_c, digest_c = collect_protected_diff(repo, "main")
-    assert rows_c[0].head == commits[2]
+    assert rows_c[0].head == f"160000:{commits[2]}"
     assert digest_c != digest_b
     assert main(args) == 1
     assert {v["path"] for v in json.loads(capsys.readouterr().out)["violations"]} == {
@@ -155,8 +155,8 @@ def test_a2_submodule_commit_changes_invalidate_digest(tmp_path: Path, capsys):
     }
 
     _git(repo, "rm", "--cached", ".github/tool")
-    assert git_blob_id_at_commit(repo, "main", ".github/tool") == commits[0]
-    assert git_worktree_blob_id(repo, ".github/tool") == "-"
+    assert git_entry_at_commit(repo, "main", ".github/tool") == f"160000:{commits[0]}"
+    assert git_worktree_entry(repo, ".github/tool") == "-"
 
 
 def test_a2_symlink_raw_bytes_and_intermediate_symlink_directory(tmp_path: Path, capsys):
@@ -197,7 +197,7 @@ def test_a2_symlink_raw_bytes_and_intermediate_symlink_directory(tmp_path: Path,
         .decode("ascii")
         .strip()
     )
-    assert git_worktree_blob_id(repo, ".github/link") == expected_blob
+    assert git_worktree_entry(repo, ".github/link") == f"120000:{expected_blob}"
 
     (repo / ".github/d/a").unlink()
     (repo / ".github/d").rmdir()

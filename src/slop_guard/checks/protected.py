@@ -1,4 +1,4 @@
-"""Protected-config change detection with checked-root-relative paths and git object-id diffing."""
+"""Protected-config change detection with checked-root-relative paths and git entry diffing."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from slop_guard.git import (
     git_top_level,
     untracked_protected_paths,
 )
-from slop_guard.git_objects import git_object_id_at_commit, git_worktree_object_id
+from slop_guard.git_objects import git_core_file_mode, git_entry_at_commit, git_worktree_entry
 from slop_guard.syntax import path_matches_prefix
 
 
@@ -42,7 +42,7 @@ def _policy_changes(root: Path, base_sha: str) -> set[str]:
                     changed.add(name)
             elif base != head:
                 changed.add(name)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             changed.add(name)
     return changed
 
@@ -55,7 +55,7 @@ def _new_policy(path: Path) -> bool:
         if path.name == "pyproject.toml":
             return _policy_table(text) != "null"
         return isinstance(tomllib.loads(text).get("python"), dict)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return False
 
 
@@ -159,36 +159,33 @@ def collect_protected_paths(
         root_changed.update(ext_root)
     candidates = _candidate_repo_paths(root, top, root_changed, top_changed)
     lookup_dir = top if top is not None else root
+    file_mode = git_core_file_mode(lookup_dir) if candidates else None
     entries: list[ProtectedPath] = []
     ordered = sorted(candidates.items(), key=lambda pair: pair[0].encode("utf-8"))
     for display_path, repo_path in ordered:
-        base_oid = git_object_id_at_commit(lookup_dir, base_sha, repo_path)
-        head_oid = git_worktree_object_id(lookup_dir, repo_path)
-        if base_oid == head_oid:
+        base_entry = git_entry_at_commit(lookup_dir, base_sha, repo_path)
+        head_entry = git_worktree_entry(lookup_dir, repo_path, file_mode=file_mode)
+        if base_entry == head_entry:
             continue
         validate_protected_path(display_path)
         entries.append(
             ProtectedPath(
                 path=display_path,
-                base=base_oid,
-                head=head_oid,
+                base=base_entry,
+                head=head_entry,
                 is_policy=display_path in policy,
             )
         )
     return tuple(entries)
 
 
-def check_protected_config_changes(
-    trust: TrustScan,
-    base_sha: str,
+def build_protected_findings(
+    root: Path,
     config: SlopGuardConfig,
-    *,
-    extended: bool,
-    head: SlopGuardConfig | None = None,
+    entries: tuple[ProtectedPath, ...],
 ) -> list[Finding]:
-    """Guard policy itself, optionally also the wider rubric."""
-    root = trust.root.resolve()
-    entries = collect_protected_paths(trust, base_sha, config, extended=extended, head=head)
+    """Build blocking `protected-config-modified` findings for collected protected paths."""
+    root = root.resolve()
     adoption = (
         "The base has no slop-guard policy. This looks like first adoption. "
         "An owner should review the policy file, run `slop-guard approve --base <ref>` "
@@ -211,3 +208,16 @@ def check_protected_config_changes(
         )
         for entry in entries
     ]
+
+
+def check_protected_config_changes(
+    trust: TrustScan,
+    base_sha: str,
+    config: SlopGuardConfig,
+    *,
+    extended: bool,
+    head: SlopGuardConfig | None = None,
+) -> list[Finding]:
+    """Guard policy itself, optionally also the wider rubric."""
+    entries = collect_protected_paths(trust, base_sha, config, extended=extended, head=head)
+    return build_protected_findings(trust.root, config, entries)

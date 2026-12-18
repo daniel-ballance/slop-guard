@@ -6,6 +6,7 @@ from slop_guard.checks.escapes import check_escapes_and_monkey_patches
 from slop_guard.checks.imports import check_imports_and_laziness
 from slop_guard.checks.protected import (
     ProtectedPath,
+    build_protected_findings,
     check_protected_config_changes,
     collect_protected_paths,
 )
@@ -16,6 +17,7 @@ from slop_guard.checks.test_integrity import check_test_file
 __all__ = [
     "ProtectedPath",
     "TrustScan",
+    "build_protected_findings",
     "check_bare_strings",
     "check_comments",
     "check_duplication",

@@ -29,10 +29,16 @@ from slop_guard.config import SlopGuardConfig, load_config
 from slop_guard.defaults import APPROVAL_FILENAME
 from slop_guard.findings import Finding
 from slop_guard.git import rev_parse_commit
-from slop_guard.git_objects import git_object_id_at_commit, git_worktree_object_id
+from slop_guard.git_objects import git_entry_at_commit, git_worktree_entry
 
-git_blob_id_at_commit = git_object_id_at_commit
-git_worktree_blob_id = git_worktree_object_id
+__all__ = [
+    "ApproveStreams",
+    "collect_protected_diff",
+    "git_entry_at_commit",
+    "git_worktree_entry",
+    "resolve_protected_changes",
+    "run_approve",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,8 +203,8 @@ def run_approve(
         out.write(f"  {row.status:<8} {row.path}\n")
     diff_paths = " ".join(shlex.quote(row.path) for row in rows)
     out.write(
-        f"Review with: git -C {shlex.quote(str(resolved_root))} diff "
-        f"{shlex.quote(base_ref)} -- {diff_paths}\n"
+        f"Review with: git --literal-pathspecs -C {shlex.quote(str(resolved_root))} "
+        f"diff --no-relative --ignore-submodules=none {shlex.quote(base_ref)} -- {diff_paths}\n"
     )
     out.write("Read any untracked files directly. Git diff omits them.\n")
     out.flush()

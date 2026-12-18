@@ -1,20 +1,35 @@
-"""Git object-id lookups for commits, index submodules, symlinks, and working-tree files."""
+"""Git entry lookups (`<mode>:<oid>` or `'-'`) for commits, index, symlinks, and worktree."""
 
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 from slop_guard.git import GitTrustError, run_git_bytes
 
 _LS_TREE_FIELDS = 3
 _LS_FILES_STAGE_FIELDS = 3
+_BLOB_MODES = frozenset({b"100644", b"100755", b"120000"})
 _SUBMODULE_MODE = b"160000"
-_COMMIT_ENTRY_KINDS = frozenset({b"blob", b"commit"})
+_EXEC_MODE = b"100755"
+type _IndexEntries = dict[bytes, list[tuple[bytes, bytes, bytes]]]
 
 
-def git_object_id_at_commit(base_dir: Path, commit_sha: str, rel_path: str) -> str:
-    """Return git object id (blob or submodule commit) for `rel_path` at `commit_sha`, or `'-'`."""
+def git_core_file_mode(base_dir: Path) -> bool:
+    """Return repository-local `core.fileMode` (True when unset)."""
+    proc = run_git_bytes(base_dir, ["config", "--type=bool", "--get", "core.fileMode"])
+    if proc.returncode == 0:
+        return proc.stdout.strip().lower() != b"false"
+    if proc.returncode == 1:
+        return True
+    error = proc.stderr.decode(errors="replace").strip()
+    msg = f"Failed to read core.fileMode: {error}"
+    raise GitTrustError(msg)
+
+
+def git_entry_at_commit(base_dir: Path, commit_sha: str, rel_path: str) -> str:
+    """Return `<mode>:<oid>` for `rel_path` at `commit_sha`, or `'-'` if absent or a tree."""
     proc = run_git_bytes(
         base_dir, ["--literal-pathspecs", "ls-tree", "-z", commit_sha, "--", rel_path]
     )
@@ -30,73 +45,139 @@ def git_object_id_at_commit(base_dir: Path, commit_sha: str, rel_path: str) -> s
         if name != target_bytes:
             continue
         parts = header.split()
-        if len(parts) == _LS_TREE_FIELDS and parts[1] in _COMMIT_ENTRY_KINDS:
-            return parts[2].decode("ascii")
+        if len(parts) != _LS_TREE_FIELDS:
+            return "-"
+        mode, kind, oid = parts
+        if (kind == b"blob" and mode in _BLOB_MODES) or (
+            kind == b"commit" and mode == _SUBMODULE_MODE
+        ):
+            return f"{mode.decode('ascii')}:{oid.decode('ascii')}"
         return "-"
     return "-"
 
 
-def _submodule_stage_entries(raw_stdout: bytes, target_bytes: bytes) -> list[tuple[bytes, bytes]]:
-    matches: list[tuple[bytes, bytes]] = []
+def _parse_stage_entries(raw_stdout: bytes, targets: frozenset[bytes]) -> _IndexEntries:
+    entries: _IndexEntries = {}
     for entry in raw_stdout.split(b"\0"):
         if not entry:
             continue
         header, name = entry.split(b"\t", 1)
-        if name != target_bytes:
+        if name not in targets:
             continue
         parts = header.split()
-        if len(parts) == _LS_FILES_STAGE_FIELDS and parts[0] == _SUBMODULE_MODE:
-            matches.append((parts[2], parts[1]))
-    return matches
+        if len(parts) == _LS_FILES_STAGE_FIELDS:
+            entries.setdefault(name, []).append((parts[0], parts[1], parts[2]))
+    return entries
 
 
-def git_index_submodule_commit(base_dir: Path, rel_path: str) -> str | None:
-    """Return index commit id when `rel_path` is a submodule entry in the index, else None."""
+def _query_index_entries(base_dir: Path, rel_paths: tuple[str, ...]) -> _IndexEntries:
+    if not rel_paths:
+        return {}
     proc = run_git_bytes(
-        base_dir, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", rel_path]
+        base_dir, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", *rel_paths]
     )
     if proc.returncode != 0:
         error = proc.stderr.decode(errors="replace").strip()
-        msg = f"Failed to inspect index entry for {rel_path!r}: {error}"
+        msg = f"Failed to inspect index entries: {error}"
         raise GitTrustError(msg)
-    matches = _submodule_stage_entries(proc.stdout, os.fsencode(rel_path))
-    if not matches:
-        return None
-    for stage, oid in matches:
-        if stage == b"0":
-            return oid.decode("ascii")
-    msg = f"Unmerged submodule entry in index for {rel_path!r}"
-    raise GitTrustError(msg)
+    targets = frozenset(os.fsencode(item) for item in rel_paths)
+    return _parse_stage_entries(proc.stdout, targets)
 
 
-def _has_symlink_ancestor(base_dir: Path, rel_path: str) -> bool:
-    current = base_dir
-    for part in rel_path.split("/")[:-1]:
-        if not part:
+def _proper_ancestors(rel_path: str) -> tuple[str, ...]:
+    parts = [part for part in rel_path.split("/") if part]
+    return tuple("/".join(parts[:idx]) for idx in range(1, len(parts)))
+
+
+def _has_symlink_ancestor(base_dir: Path, ancestors: tuple[str, ...]) -> bool:
+    for anc in ancestors:
+        try:
+            anc_stat = (base_dir / anc).lstat()
+        except (FileNotFoundError, NotADirectoryError):
             continue
-        current = current / part
-        if current.is_symlink() or not current.is_dir():
+        if stat.S_ISLNK(anc_stat.st_mode):
             return True
     return False
 
 
-def git_worktree_object_id(base_dir: Path, rel_path: str) -> str:
-    """Return git object id for `rel_path` in the index or working tree, or `'-'` when absent."""
-    submodule_oid = git_index_submodule_commit(base_dir, rel_path)
-    if submodule_oid is not None:
-        return submodule_oid
-    if _has_symlink_ancestor(base_dir, rel_path):
-        return "-"
-    target = base_dir / rel_path
-    if target.is_symlink():
-        link_bytes = os.readlink(os.fsencode(target))
-        proc = run_git_bytes(base_dir, ["hash-object", "--no-filters", "--stdin"], link_bytes)
-    elif target.is_file():
-        proc = run_git_bytes(base_dir, ["hash-object", "--", rel_path])
-    else:
-        return "-"
+def _has_submodule_ancestor(base_dir: Path, ancestors: tuple[str, ...]) -> bool:
+    entries = _query_index_entries(base_dir, ancestors)
+    for anc in ancestors:
+        matches = [
+            stage for mode, _, stage in entries.get(os.fsencode(anc), ()) if mode == _SUBMODULE_MODE
+        ]
+        if not matches:
+            continue
+        if b"0" in matches:
+            return True
+        msg = f"Unmerged submodule entry in index for {anc!r}"
+        raise GitTrustError(msg)
+    return False
+
+
+def _hash_git_object(
+    base_dir: Path, rel_path: str, args: list[str], data: bytes | None = None
+) -> str:
+    proc = run_git_bytes(base_dir, args, data)
     if proc.returncode != 0:
         error = proc.stderr.decode(errors="replace").strip()
         msg = f"Failed to hash {rel_path!r}: {error}"
         raise GitTrustError(msg)
     return proc.stdout.decode("ascii").strip()
+
+
+def _regular_file_mode(
+    base_dir: Path,
+    rel_path: str,
+    target_stat: os.stat_result,
+    *,
+    file_mode: bool | None = None,
+) -> str:
+    use_file_mode = git_core_file_mode(base_dir) if file_mode is None else file_mode
+    if use_file_mode:
+        return "100755" if (target_stat.st_mode & stat.S_IXUSR) else "100644"
+    entries = _query_index_entries(base_dir, (rel_path,)).get(os.fsencode(rel_path), ())
+    if not entries:
+        return "100644"
+    stage0 = [mode for mode, _, stage in entries if stage == b"0"]
+    if not stage0:
+        msg = f"Unmerged index entry for {rel_path!r}"
+        raise GitTrustError(msg)
+    return "100755" if stage0[0] == _EXEC_MODE else "100644"
+
+
+def _index_submodule_entry(base_dir: Path, rel_path: str) -> str:
+    entries = _query_index_entries(base_dir, (rel_path,)).get(os.fsencode(rel_path), ())
+    matches = [(stage, oid) for mode, oid, stage in entries if mode == _SUBMODULE_MODE]
+    if not matches:
+        return "-"
+    for stage, oid in matches:
+        if stage == b"0":
+            return f"160000:{oid.decode('ascii')}"
+    msg = f"Unmerged submodule entry in index for {rel_path!r}"
+    raise GitTrustError(msg)
+
+
+def git_worktree_entry(base_dir: Path, rel_path: str, *, file_mode: bool | None = None) -> str:
+    """Return `<mode>:<oid>` for `rel_path` in the working tree or index, or `'-'`."""
+    ancestors = _proper_ancestors(rel_path)
+    if ancestors and (
+        _has_symlink_ancestor(base_dir, ancestors) or _has_submodule_ancestor(base_dir, ancestors)
+    ):
+        return "-"
+    target = base_dir / rel_path
+    try:
+        target_stat = target.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        target_stat = None
+    if target_stat is not None and stat.S_ISLNK(target_stat.st_mode):
+        link_bytes = os.readlink(os.fsencode(target))
+        oid = _hash_git_object(
+            base_dir, rel_path, ["hash-object", "--no-filters", "--stdin"], link_bytes
+        )
+        return f"120000:{oid}"
+    if target_stat is not None and stat.S_ISREG(target_stat.st_mode):
+        oid = _hash_git_object(base_dir, rel_path, ["hash-object", "--", rel_path])
+        mode = _regular_file_mode(base_dir, rel_path, target_stat, file_mode=file_mode)
+        return f"{mode}:{oid}"
+    return _index_submodule_entry(base_dir, rel_path)

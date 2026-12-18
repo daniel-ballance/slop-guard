@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import IO
 
 _BATCH_FIELDS = 3
+_DIFF_FLAGS: tuple[str, ...] = ("--no-relative", "--ignore-submodules=none")
 HARDENED_GIT_FLAGS: tuple[str, ...] = (
     "-c",
     "core.fsmonitor=false",
@@ -164,7 +165,7 @@ def _record_rename(
 def git_diff_renames(root: Path, base_sha: str) -> dict[str, str]:
     """Map renamed base paths to head paths relative to root using NUL-delimited git diff -M."""
     prefix = _resolve_git_prefix(root)
-    proc = run_git_bytes(root, ["diff", "--name-status", "-M", "-z", base_sha])
+    proc = run_git_bytes(root, ["diff", *_DIFF_FLAGS, "--name-status", "-M", "-z", base_sha])
     if proc.returncode != 0:
         error = proc.stderr.decode(errors="replace").strip()
         msg = f"Failed to compute git rename map from {base_sha}: {error}"
@@ -189,7 +190,8 @@ def git_diff_renames(root: Path, base_sha: str) -> dict[str, str]:
 def git_diff_changed_paths(root: Path, base_sha: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return (scoped, repo_wide) tracked changes using --no-renames."""
     prefix = _resolve_git_prefix(root)
-    proc = run_git_bytes(root, ["diff", "--no-renames", "--name-only", "-z", base_sha])
+    args = ["diff", *_DIFF_FLAGS, "--no-renames", "--name-only", "-z", base_sha]
+    proc = run_git_bytes(root, args)
     if proc.returncode != 0:
         error = proc.stderr.decode(errors="replace").strip()
         msg = f"Failed to list changed paths from {base_sha}: {error}"

@@ -71,7 +71,10 @@ def test_a6_review_command_works_from_checked_root_with_parent_paths(tmp_path: P
     assert rc == 0
     lines = out.splitlines()
     review_line = next(line for line in lines if line.startswith("Review with: "))
-    expected_prefix = f"Review with: git -C {shlex.quote(str(sub.resolve()))} diff main -- "
+    expected_prefix = (
+        f"Review with: git --literal-pathspecs -C {shlex.quote(str(sub.resolve()))} "
+        "diff --no-relative --ignore-submodules=none main -- "
+    )
     assert review_line == f"{expected_prefix}../.github/a .github/a"
     assert lines[lines.index(review_line) + 1] == (
         "Read any untracked files directly. Git diff omits them."
@@ -222,7 +225,10 @@ def test_a11_symlink_checked_root_works_for_check_and_approve(tmp_path: Path, mo
 
     rc, out, _ = _approve(link_sub, "main")
     assert rc == 0
-    assert f"git -C {shlex.quote(str(sub.resolve()))} diff main -- ../.github/a .github/a" in out
+    assert (
+        f"git --literal-pathspecs -C {shlex.quote(str(sub.resolve()))} "
+        "diff --no-relative --ignore-submodules=none main -- ../.github/a .github/a"
+    ) in out
     assert (sub / "slop-guard.approval").is_file()
 
     args = ["check", str(link_sub), "--base", "main", "--protect-configs", "--json"]
