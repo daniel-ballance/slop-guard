@@ -69,3 +69,5 @@ Choose a `--python` interpreter at least as new as the syntax used by the reposi
    ```
 
 6. **Roll out deeper layers in follow-up PRs:** start with policy, workflow, `CODEOWNERS`, and JUnit gating; add `domain_paths` / `tach.toml`, `mutmut` domain mutation floors, and live verification in subsequent PRs.
+
+7. **Opt in to model conformance for a critical state machine.** Use a reviewed guard revision supporting `--conformance-report`. List the manifest, model, graph, adapter files and runner in `protected_paths`, preserving existing defaults. Name individual Python files so bytecode caches stay outside the approval record. Follow the [report contract](../../README.md#version-1-report-contract) and [Python reference](../../SPEC_PYTHON.md#order-conformance). Replay model steps through the service, explore independent traces and require specific negative fixtures to fail. Generate a fresh report outside the checkout and add `--conformance-report "$REPORTS/conformance.json"` to the base-anchored check. Regenerate the model graph in formal CI and require owner review of changes to bounds and evidence.

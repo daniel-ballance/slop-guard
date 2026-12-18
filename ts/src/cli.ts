@@ -12,6 +12,7 @@ import { approve } from "./approve.ts";
 import { renderCheckOutput, renderDoctorText } from "./cli-format.ts";
 import { runDoctor } from "./doctor.ts";
 import { createFinding, RULE_CATALOG, type Finding } from "./findings.ts";
+import { CONFORMANCE_MANIFEST } from "./gates-conformance.ts";
 import { runOptionalGates } from "./gates.ts";
 import { GitTrustError } from "./git.ts";
 import { applyInit } from "./init.ts";
@@ -60,6 +61,7 @@ function runCheckCommand(argv: readonly string[]): number {
       base: { type: "string", multiple: true },
       junit: { type: "string", multiple: true },
       "min-tests": { type: "string", multiple: true },
+      "conformance-report": { type: "string", multiple: true },
       "stryker-report": { type: "string", multiple: true },
       "stryker-min-score": { type: "string", multiple: true },
       "protect-configs": { type: "boolean", default: false },
@@ -78,6 +80,10 @@ function runCheckCommand(argv: readonly string[]): number {
   const gates = runOptionalGates(targetRoot, config, result.discovered, {
     junit: values.junit,
     minTestsRaw: values["min-tests"],
+    conformanceReport: values["conformance-report"],
+    conformanceBase: result.configChangesAllowed.includes(CONFORMANCE_MANIFEST)
+      ? null
+      : (result.policySha ?? values.base?.[0] ?? null),
     strykerReport: values["stryker-report"],
     strykerMinScoreRaw: values["stryker-min-score"],
   });
@@ -202,7 +208,7 @@ const APPROVAL_HELP =
 
 const USAGE: Readonly<Record<string, string>> = {
   check:
-    "[path] [--base <ref> [--protect-configs]] [--junit <xml> [--min-tests <n>]]... [--stryker-report <json> [--stryker-min-score <score>]]",
+    "[path] [--base <ref> [--protect-configs]] [--junit <xml> [--min-tests <n>]]... [--conformance-report <json>] [--stryker-report <json> [--stryker-min-score <score>]]",
   approve: "[path] --base <ref>",
   doctor: "[path]",
   init: "[path] [--dry-run] [--github] [--react] [--node-version <version>]",

@@ -1,57 +1,91 @@
 ---- MODULE OrderState ----
 EXTENDS Naturals
 
-CONSTANTS Actors
+CONSTANTS Actors, MaxAttempts
 
-VARIABLES status, version, owner, dispatches
+VARIABLES status, version, owner, attempts, effects, phase
 
-TypeOK ==
-  /\ status \in {"created", "confirming", "confirmed", "cancelled"}
-  /\ version \in 1..3
-  /\ owner \in Actors \cup {"none"}
-  /\ dispatches \in 0..1
+vars == <<status, version, owner, attempts, effects, phase>>
 
 Init ==
   /\ status = "created"
   /\ version = 1
   /\ owner = "none"
-  /\ dispatches = 0
+  /\ attempts = 0
+  /\ effects = 0
+  /\ phase = "idle"
 
 ReserveConfirm(a) ==
   /\ status = "created"
-  /\ version = 1
+  /\ attempts < MaxAttempts
   /\ status' = "confirming"
-  /\ version' = 2
+  /\ version' = version + 1
   /\ owner' = a
-  /\ dispatches' = dispatches
+  /\ phase' = "reserved"
+  /\ UNCHANGED <<attempts, effects>>
+
+Send ==
+  /\ phase = "reserved"
+  /\ phase' = "sent"
+  /\ attempts' = attempts + 1
+  /\ UNCHANGED <<status, version, owner, effects>>
+
+\* A recipient deduplicates by the stable order ID, including after a lost response.
+Accept ==
+  /\ phase = "sent"
+  /\ phase' = "accepted"
+  /\ effects' = IF effects = 0 THEN effects + 1 ELSE effects
+  /\ UNCHANGED <<status, version, owner, attempts>>
+
+Rollback ==
+  /\ phase \in {"sent", "accepted"}
+  /\ status' = "created"
+  /\ version' = version + 1
+  /\ owner' = "none"
+  /\ phase' = "idle"
+  /\ UNCHANGED <<attempts, effects>>
 
 FinalizeConfirm(a) ==
-  /\ status = "confirming"
-  /\ version = 2
+  /\ phase = "accepted"
   /\ owner = a
-  /\ dispatches = 0
   /\ status' = "confirmed"
-  /\ version' = 3
-  /\ owner' = a
-  /\ dispatches' = 1
+  /\ version' = version + 1
+  /\ phase' = "idle"
+  /\ UNCHANGED <<owner, attempts, effects>>
 
 Cancel(a) ==
   /\ status = "created"
-  /\ version = 1
+  /\ attempts < MaxAttempts
   /\ status' = "cancelled"
-  /\ version' = 2
+  /\ version' = version + 1
   /\ owner' = a
-  /\ dispatches' = dispatches
+  /\ UNCHANGED <<attempts, effects, phase>>
 
 Next ==
-  \E a \in Actors : ReserveConfirm(a) \/ FinalizeConfirm(a) \/ Cancel(a)
+  \/ \E a \in Actors : ReserveConfirm(a) \/ FinalizeConfirm(a) \/ Cancel(a)
+  \/ Send
+  \/ Accept
+  \/ Rollback
+
+TypeOK ==
+  /\ status \in {"created", "confirming", "confirmed", "cancelled"}
+  /\ version \in 1..(2 * MaxAttempts + 1)
+  /\ owner \in Actors \cup {"none"}
+  /\ attempts \in 0..MaxAttempts
+  /\ effects \in 0..attempts
+  /\ phase \in {"idle", "reserved", "sent", "accepted"}
 
 SingleTransitionInvariant ==
-  /\ dispatches <= 1
-  /\ (status = "created") => (version = 1 /\ owner = "none" /\ dispatches = 0)
-  /\ (status = "confirming") => (version = 2 /\ owner /= "none" /\ dispatches = 0)
-  /\ (status = "confirmed") => (version = 3 /\ owner /= "none" /\ dispatches = 1)
-  /\ (status = "cancelled") => (version = 2 /\ owner /= "none" /\ dispatches = 0)
+  /\ effects <= 1
+  /\ (status = "created") <=> (owner = "none")
+  /\ (status = "confirming") <=> (phase # "idle")
+  /\ (status = "confirmed") => (effects = 1 /\ version = 2 * attempts + 1)
+  /\ (status = "created") => (version = 2 * attempts + 1)
+  /\ (status = "cancelled" \/ phase = "reserved") => (version = 2 * attempts + 2)
+  /\ (phase \in {"sent", "accepted"}) => (version = 2 * attempts)
 
-Spec == Init /\ [][Next]_<<status, version, owner, dispatches>>
+TerminalStatesNeverReopen ==
+  [][(status \in {"cancelled", "confirmed"}) => UNCHANGED vars]_vars
+
+Spec == Init /\ [][Next]_vars
 ====

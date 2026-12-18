@@ -42,6 +42,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26"
+      - name: Set up Java 21 for pinned TLC
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: "21"
       - name: Install tmux and Chromium dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
       - name: Frozen install (honoring minimumReleaseAge and allowBuilds)
@@ -49,7 +54,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm exec playwright install --with-deps chromium
       - name: Run full verification and live proof
-        run: node scripts/check.ts --live --mutate
+        run: node scripts/check.ts --live --mutate --formal
       - name: Upload live verification proof artifacts
         if: always()
         uses: actions/upload-artifact@v4

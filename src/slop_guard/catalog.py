@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from slop_guard.mutation_rules import MUTATION_RULES
+from slop_guard.gate_rules import GATE_RULES
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,48 +299,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         fix="Fix the waived violation and delete the expired entry from `waivers.toml`.",
         grandfatherable=False,
     ),
-    "junit-malformed-xml": RuleDoc(
-        rule="junit-malformed-xml",
-        summary="JUnit XML file is missing, malformed, or contains DOCTYPE/ENTITY.",
-        why="Malformed or entity-bearing XML cannot be trusted for test-count verification.",
-        fix="Generate clean JUnit XML directly from pytest (`--junitxml`).",
-        grandfatherable=False,
-    ),
-    "junit-inconsistent-counts": RuleDoc(
-        rule="junit-inconsistent-counts",
-        summary="JUnit header counts disagree with the `<testcase>` children, or names repeat.",
-        why="Header-only counts or duplicate testcase names can forge test execution metrics.",
-        fix="Emit unmodified JUnit XML with unique testcase identities and matching counts.",
-        grandfatherable=False,
-    ),
-    "junit-test-count-drop": RuleDoc(
-        rule="junit-test-count-drop",
-        summary="Executed JUnit testcase count dropped below `--min-tests` floor.",
-        why="Prevents agents from deleting tests to achieve a green CI run.",
-        fix="Restore missing tests or update the floor intentionally after human review.",
-        grandfatherable=False,
-    ),
-    "junit-skipped-tests": RuleDoc(
-        rule="junit-skipped-tests",
-        summary="JUnit XML reported skipped, disabled, or ignored test cases.",
-        why="Skipped tests mask regressions under a green test exit code.",
-        fix="Fix and run all tests; zero skips are allowed in gated runs.",
-        grandfatherable=False,
-    ),
-    "junit-test-failures": RuleDoc(
-        rule="junit-test-failures",
-        summary="JUnit XML reported test failures, errors, or flaky/rerun failures.",
-        why="Failing or erroring test cases must block merge.",
-        fix="Fix the failing tests before merging.",
-        grandfatherable=False,
-    ),
 }
 
-for _rule, _summary, _fix in MUTATION_RULES:
-    RULE_CATALOG[_rule] = RuleDoc(
-        _rule,
-        _summary,
-        "The score must account for every mutant exactly once.",
-        _fix,
-        grandfatherable=False,
-    )
+for _rule, _summary, _why, _fix in GATE_RULES:
+    RULE_CATALOG[_rule] = RuleDoc(_rule, _summary, _why, _fix, grandfatherable=False)

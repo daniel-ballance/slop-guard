@@ -23,15 +23,9 @@ const DepCruiseSchema = z.object({
   }),
 });
 
-const ManifestSchema = z.object({
-  files: z.record(z.string(), z.string()),
-});
-
 const ROOT = path.resolve(import.meta.dirname, "..");
 const TS_PKG_DIR = path.resolve(ROOT, "..", "ts");
 const DEFAULT_SLOP_GUARD_CLI = path.resolve(TS_PKG_DIR, "dist", "cli.js");
-const CACHED_TLC_JAR = path.join(os.homedir(), ".cache", "ara-tla", "tla2tools-1.7.4.jar");
-
 function resolveSlopGuardCli(): string {
   const override = process.env["SLOP_GUARD_TS_BIN"]?.trim();
   if (override !== undefined && override.length > 0) {
@@ -208,49 +202,25 @@ function verifyDependencyCruiserWithCanary(): void {
   );
 }
 
-function verifyFormalManifest(): void {
-  console.log("\n=== Formal verification manifest SHA-256 sync ===");
-  const manifestPath = path.join(ROOT, "verification", "manifest.json");
-  const manifest = ManifestSchema.parse(JSON.parse(fs.readFileSync(manifestPath, "utf8")));
-  for (const [rel, expectedHash] of Object.entries(manifest.files)) {
-    const actualHash = crypto
-      .createHash("sha256")
-      .update(fs.readFileSync(path.join(ROOT, rel)))
-      .digest("hex");
-    if (actualHash !== expectedHash) {
-      throw new Error(
-        `Manifest SHA-256 drift on ${rel}: expected ${expectedHash}, got ${actualHash}`,
-      );
-    }
-  }
-  console.log("verification/manifest.json SHA-256 hashes match.");
-}
-
-function runFormalTlc(): void {
-  console.log("\n=== Formal Tier-3 TLC model check ===");
-  if (!fs.existsSync(CACHED_TLC_JAR)) {
-    throw new Error(`Expected cached TLC jar at ${CACHED_TLC_JAR}`);
-  }
-  const out = execFileSync(
-    "mise",
-    [
-      "exec",
-      "java@temurin-21.0.8+9",
-      "--",
-      "java",
-      "-cp",
-      CACHED_TLC_JAR,
-      "tlc2.TLC",
-      "-deadlock",
-      "-config",
-      "verification/OrderState.cfg",
-      "verification/OrderState.tla",
-    ],
-    { cwd: ROOT, encoding: "utf8" },
-  );
-  console.log(out.trim());
-  if (!out.includes("Model checking completed. No error has been found.")) {
-    throw new Error("TLC did not report clean completion.");
+function checkConformance(cli: string, formal: boolean) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "refsvc-conformance-"));
+  try {
+    const file = path.join(tmp, "orders.json");
+    const output = execFileSync(
+      process.execPath,
+      ["scripts/conformance/main.ts", "--report", file, ...(formal ? ["--formal"] : [])],
+      { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+    );
+    console.log(output.trim().split("\n").at(-1));
+    runStep("Isolated model conformance gate", process.execPath, [
+      cli,
+      "check",
+      ".",
+      "--conformance-report",
+      file,
+    ]);
+  } finally {
+    fs.rmSync(tmp, { force: true, recursive: true });
   }
 }
 
@@ -305,9 +275,6 @@ if (args.has("--mutate")) {
   ]);
 }
 
-if (args.has("--formal")) {
-  verifyFormalManifest();
-  runFormalTlc();
-}
+checkConformance(slopGuardCli, args.has("--formal"));
 
 console.log("\nALL CHECKS PASSED.");

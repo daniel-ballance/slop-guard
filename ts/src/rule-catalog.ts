@@ -175,6 +175,13 @@ const DOMAIN_AND_GATE_RULES: readonly RuleTuple[] = [
     false,
   ],
   [
+    "conformance-gate-failed",
+    "Model conformance evidence is incomplete, stale or inconsistent.",
+    "Covered code, model steps, generated sequences and negative fixtures must agree.",
+    "Reconcile the protected manifest and rerun the conformance harness.",
+    false,
+  ],
+  [
     "stryker-gate-failed",
     "Stryker mutation report failed score, coverage, or integrity gate.",
     "Ensures pure domain logic tests actually catch behavioral mutations.",

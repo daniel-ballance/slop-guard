@@ -35,6 +35,33 @@ jobs:
           uv run --locked rumdl check README.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
           uv run --locked pytest -q
 
+      - name: Set up Java 21 for pinned TLC
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Check Python reference model, trace conformance and proofs
+        working-directory: reference
+        run: uv run --locked --group formal python scripts/check.py --formal
+
+  python-reference-trusted-static:
+    name: Check Python reference against base guardrails
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || github.sha }}
+          path: .trusted-guard
+      - uses: ./.trusted-guard
+        with:
+          python-version: "3.15"
+          path: reference
+          base-ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || '' }}
+          protect-configs: ${{ github.event.created && 'false' || 'true' }}
+
   ts-trusted-static:
     name: Trusted static guardrails (base-pinned scanner + immutable policy)
     runs-on: ubuntu-latest
@@ -85,7 +112,7 @@ jobs:
           fi
 
   ts-project-execution:
-    name: TypeScript slop-guard-ts + reference-ts full execution (Tier 1 + Live + Stryker)
+    name: TypeScript slop-guard-ts + reference-ts full execution (Tier 1 + Live + Stryker + Formal)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -97,6 +124,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "26"
+      - name: Set up Java 21 for pinned TLC
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: "21"
       - name: Install tmux and Playwright Chromium dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
       - name: Install, build, dogfood, and test slop-guard-ts
@@ -109,9 +141,9 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm exec playwright install --with-deps chromium
-      - name: Run full reference-ts verification (Tier 1 + Live + Stryker)
+      - name: Run full reference-ts verification (Tier 1 + Live + Stryker + Formal)
         working-directory: reference-ts
-        run: node scripts/check.ts --live --mutate
+        run: node scripts/check.ts --live --mutate --formal
       - name: Upload live verification proof artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

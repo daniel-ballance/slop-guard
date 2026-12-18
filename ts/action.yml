@@ -22,6 +22,10 @@ inputs:
     description: "Minimum executed test cases when junit is supplied."
     required: false
     default: "1"
+  conformance-report:
+    description: "Optional conformance JSON report, absolute or relative to the checked project."
+    required: false
+    default: ""
   stryker-report:
     description: "Optional path to Stryker mutation JSON report."
     required: false
@@ -72,6 +76,7 @@ runs:
         PROTECT_CONFIGS: ${{ inputs.protect-configs }}
         JUNIT_PATH: ${{ inputs.junit }}
         MIN_TESTS: ${{ inputs.min-tests }}
+        CONFORMANCE_REPORT: ${{ inputs.conformance-report }}
         STRYKER_REPORT: ${{ inputs.stryker-report }}
         STRYKER_MIN_SCORE: ${{ inputs.stryker-min-score }}
         AS_JSON: ${{ inputs.json }}
@@ -87,6 +92,9 @@ runs:
         fi
         if [ -n "${JUNIT_PATH}" ]; then
           ARGS+=(--junit "${JUNIT_PATH}" --min-tests "${MIN_TESTS}")
+        fi
+        if [ -n "${CONFORMANCE_REPORT}" ]; then
+          ARGS+=(--conformance-report "${CONFORMANCE_REPORT}")
         fi
         if [ -n "${STRYKER_REPORT}" ]; then
           ARGS+=(--stryker-report "${STRYKER_REPORT}" --stryker-min-score "${STRYKER_MIN_SCORE}")

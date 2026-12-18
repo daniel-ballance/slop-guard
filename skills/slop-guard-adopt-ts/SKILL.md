@@ -60,3 +60,7 @@ node "$SLOP_GUARD_TS" check . --base origin/main --protect-configs \
 * **Job 1 (Trusted Static):** Run `daniel-ballance/slop-guard/ts@4a0660983b4987a537a64f4a4d12160fcb648abf` with `pnpm/action-setup`, `base-ref` set to the PR base SHA, and `protect-configs: "true"`. Never load `uses: ./ts` from a PR checkout.
 * **Job 2 (Project Execution):** Run `pnpm install --frozen-lockfile`, `tsc`, `oxlint --type-aware --deny-warnings`, `oxfmt --check`, `knip`, and tests emitting JUnit XML; layer in `domain_paths`, `layer_rules`, live verification, and Tier 3 Stryker mutation testing in follow-up PRs.
 * Protect `slop-guard.approval`, `slop-guard.toml`, `waivers.toml`, manifests, lockfiles, configs, `scripts/check.*`, `src/_shims/**`, and `.github/**` via `.github/CODEOWNERS`.
+
+## 6. Optional Model Conformance
+
+For a critical state machine, use a reviewed guard revision supporting `--conformance-report` and follow the [report contract](../../README.md#version-1-report-contract) and [TypeScript reference](../../SPEC_TYPESCRIPT.md#order-conformance). Protect `verification/` and the adapter in `extra_protected_paths` and include new TypeScript scripts in the scanned roots. Replay through the service, exercise independent command sequences and include negative fixtures for known failure modes. Document external assumptions such as recipient deduplication. Generate fresh evidence outside the checkout, pass `--conformance-report "$REPORTS/conformance.json"` to the base-anchored check and regenerate the graph in formal CI.

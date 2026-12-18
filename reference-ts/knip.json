@@ -4,8 +4,9 @@
     "src/interfaces/cli/main.ts",
     "src/interfaces/ui/main.tsx",
     "src/_shims/index.ts",
+    "scripts/conformance/main.ts",
     "scripts/verify-live.ts"
   ],
   "project": ["src/**/*.{ts,tsx}", "tests/**/*.{ts,tsx}", "scripts/**/*.ts"],
-  "ignoreBinaries": ["mise"]
+  "ignoreBinaries": ["java"]
 }

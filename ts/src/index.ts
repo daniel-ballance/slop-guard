@@ -27,6 +27,7 @@ export {
   type JunitSummary,
   type StrykerSummary,
 } from "./gates.ts";
+export { evaluateConformance } from "./gates-conformance.ts";
 export { GitTrustError } from "./git.ts";
 export { applyInit, type InitAction, type InitOptions } from "./init.ts";
 export {
