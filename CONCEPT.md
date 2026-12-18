@@ -64,7 +64,7 @@ Prioritize effort from **top to bottom**—moving guardrails out of expensive, p
 * **Principle:** Shift from enumerating individual examples ("flipping over stones one by one") to verifying **invariants**—rules that must always hold. No technique gives absolute certainty; each builds stronger **evidence under explicit assumptions** (input generators, modeled state bounds, or spec-to-code alignment).
 * **Anti–test-gaming defenses:** Agents can game weak checks by deleting tests, narrowing generators, adding skips/`xfail`, approving snapshots, over-mocking, faking local screenshots, or scraping source files instead of testing behavior. Defend with:
   * Regression tests for bug fixes proven to fail on the base implementation.
-  * CI rules blocking unapproved test deletions, skips, `xfail` additions, lowered thresholds, or snapshot-update mode.
+  * CI rules blocking unapproved test deletions, skips, `xfail` additions, lowered thresholds, or snapshot-update mode, with JUnit report and mutation gates backing up best-effort static detection.
   * Independent acceptance tests for high-risk invariants and negative authorization/adversarial tests.
   * **Independent live verification in CI:** Agents run the reusable live driver locally against the built artifact to prove their work, and CI re-runs the exact same driver independently—stamping proof bundles (`summary.md`, `report.json`, traces, visual/PTY captures, profiles) with exact commit SHA, toolchain, and lockfile provenance.
 * **The Verification Escalation Ladder:**
@@ -99,7 +99,7 @@ Prioritize effort from **top to bottom**—moving guardrails out of expensive, p
 ### 1. The agent cannot edit its own rubric (Guardrail Integrity)
 
 * Protect CI workflows, lint/type/boundary configs, guardrail tests, coverage/mutation thresholds, snapshot baselines, dependency sources, and release permissions via CODEOWNERS / protected paths; require human approval to weaken any check.
-* In CI, run lint/guardrail definitions from the **base branch** (or require explicit owner approval when policy files change).
+* In CI, read lint/guardrail policy from the **base commit**, block policy changes by default, and require explicit owner approval of the reviewed diff before head policy changes take effect.
 * Execute untrusted agent runs in **disposable isolated runners** with restricted egress and no production credentials. Never mount the host Docker socket into an untrusted agent container (root-equivalent on the host).
 
 ### 2. Push every failure *up* the pyramid

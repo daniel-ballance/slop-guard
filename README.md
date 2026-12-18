@@ -4,18 +4,19 @@ Deterministic structural guardrails, anti-gaming checks, and a zero-baseline git
 
 ## Overview
 
-`slop-guard` enforces architectural, structural, and verification boundaries that traditional linters miss—and runs **isolated from the target repository's dependency graph and PR-head configuration** so an automated agent cannot weaken its own rubric.
+`slop-guard` enforces architectural, structural, and verification boundaries that traditional linters miss—and runs **isolated from the target repository's dependency graph and unapproved PR-head policy** so an automated agent cannot weaken its own rubric.
 
-- **Zero-baseline differential ratchet (`--base <ref>`):** Legacy violations in brownfield repos are grandfathered 1-to-1 at their current ceilings and can only stay flat or shrink. New violations and metric regressions fail immediately.
-- **Immutable policy reads (`--policy-ref <ref>`):** Policy (`slop-guard.toml`, `pyproject.toml`, `waivers.toml`) and default source-root discovery are read from the base commit, never the PR head.
-- **Fail-closed trust invariants:** Parse errors, shadow tool configs, escaping or in-repo symlinks, embedded git directories, tracked gitignored files, expired waivers, expired shims, and unauthorized protected-config edits (`--protect-configs`) are **never** grandfathered.
-- **Verification gates:** Structural, entity-disabled JUnit XML test gates (zero skips, count reconciliation, test-count floor) plus total-denominator mutation gates (`mutmut` for Python, `Stryker` for TypeScript).
+- **Plain vs. base-anchored checks (`--base <ref>`):** Without `--base`, `check` scans the working tree under its local policy. With `--base <ref>`, policy (`slop-guard.toml`, `pyproject.toml`, `waivers.toml`), waivers, manifests, and inferred source/test root discovery are read from that commit; structural debt is compared against the merge base under that single policy so legacy debt may stay flat or shrink while new violations and metric regressions fail immediately.
+- **Protected policy and configs (`--protect-configs`):** With `--base`, any addition, edit, or deletion of policy or waiver files always blocks. Adding `--protect-configs` extends protection to lockfiles, tool configurations, `conftest.py`, ignore files, and declared protected paths (including `scripts/check.sh`, `scripts/check.py`, and `.github` by default).
+- **Owner approval (`--allow-config-changes`) and first adoption:** `--allow-config-changes` is an owner's approval of the diff being checked (which automation must bind to the exact head commit). When protected paths differ, it computes the full protected diff as if `--protect-configs` were set, prints every differing protected path to stderr and `config_changes_allowed` (plus any newly inferred roots in `inferred_roots_added` for Python), and applies head policy to both scans so existing debt is grandfathered under the new policy. First adoption uses this same flow: an unapproved `--base` run blocks with a first-adoption guidance message until an owner reviews the new policy and re-runs with `--allow-config-changes`.
+- **Fail-closed trust invariants:** Parse errors, shadow tool configs, escaping or in-repo symlinks, embedded git directories, tracked gitignored files, expired waivers, expired shims, and test-collection tampering (`allowed_pytest_hooks` is how Python repositories with existing pytest hooks adopt) are **never** grandfathered or waived.
+- **Verification gates:** Static detection of test tampering is best-effort defence in depth; the backstops are entity-disabled JUnit XML gates (repeat `--junit` with matching `--min-tests` floors for zero skips and count reconciliation) and total-denominator mutation gates (`--mutmut-results` for Python, `--stryker-report` for TypeScript).
 - **Polyglot support:** A single root `slop-guard.toml` can configure both `[python]` and `[ts]` in mixed monorepos.
 
 ## Repository Layout
 
-- `src/slop_guard/` — Python 3.12+ engine (`packaging`-only core dependency, dogfooded against its own 350-LOC and zero-`#`-comment rules).
-- `ts/` — TypeScript + optional React 19 + Svelte `<script lang="ts">` engine built on `oxc-parser`.
+- `src/slop_guard/` — Python 3.12+ engine (`packaging`-only core dependency, dogfooded against its own 350-LOC and zero-`#`-comment rules). Run it on a Python interpreter at least as new as the syntax of the code it scans, because it parses files with the running interpreter.
+- `ts/` — TypeScript + optional React 19 + Svelte `<script lang="ts">` engine built on `oxc-parser` (Node 22+).
 - `action.yml` and `ts/action.yml` — Isolated composite GitHub Actions for Python and TypeScript.
 - `CONCEPT.md`, `SPEC_PYTHON.md`, `SPEC_TYPESCRIPT.md` — Verification pyramid blueprint and language specifications.
 - `reference/` and `reference-ts/` — Full reference services exercising every verification tier (static, unit/property, live tmux + Playwright/CDP proof, mutation, and formal state checks).
@@ -25,20 +26,42 @@ Deterministic structural guardrails, anti-gaming checks, and a zero-baseline git
 
 ### Python (`slop-guard`)
 
+`slop-guard` requires Python 3.12+ and parses target code with the running interpreter, so choose a `--python` version at least as new as the syntax used by the repository being scanned (for example `3.12` for Python 3.12 code, or `3.15` for Python 3.15 syntax).
+
 ```bash
-uvx --from git+https://github.com/daniel-ballance/slop-guard slop-guard doctor .
-uvx --from git+https://github.com/daniel-ballance/slop-guard slop-guard init . --dry-run --github
-uvx --from git+https://github.com/daniel-ballance/slop-guard slop-guard check . --base origin/main --policy-ref origin/main --protect-configs
-uvx --from git+https://github.com/daniel-ballance/slop-guard slop-guard explain
+# Inspect layout and preview configuration
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard doctor .
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard init . --dry-run --github
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard init . --github
+
+# Blocks on first adoption with guidance and the list of changed protected paths
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard check . --base origin/main --protect-configs
+
+# After an owner reviews the new policy and protected diff, approve the diff
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard check . --base origin/main --protect-configs --allow-config-changes
+
+# List rules or explain one rule in detail
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard explain
 ```
 
 ### TypeScript / React / Svelte (`slop-guard-ts`)
 
 ```bash
-cd ts && pnpm install --frozen-lockfile && pnpm run build
+# Build from a separate pinned checkout of slop-guard
+cd ts && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build
+
+# Inspect layout and preview configuration
 node dist/cli.js doctor /path/to/target
 node dist/cli.js init /path/to/target --dry-run --github
-node dist/cli.js check /path/to/target --base origin/main --policy-ref origin/main --protect-configs
+node dist/cli.js init /path/to/target --github
+
+# Blocks on first adoption with guidance and the list of changed protected paths
+node dist/cli.js check /path/to/target --base origin/main --protect-configs
+
+# After an owner reviews slop-guard.toml and the protected diff, approve the diff
+node dist/cli.js check /path/to/target --base origin/main --protect-configs --allow-config-changes
+
+# List rules or explain one rule in detail
 node dist/cli.js explain
 ```
 
@@ -63,24 +86,31 @@ max_nesting_depth = 4
 
 ### Isolated GitHub Actions Usage
 
-Pin both composite actions to an immutable 40-character commit SHA of `daniel-ballance/slop-guard`:
+Pin both composite actions to an immutable 40-character commit SHA of `daniel-ballance/slop-guard` (`ts/action.yml` expects `pnpm` and Node 22+ on the runner):
 
 ```yaml
 - name: Python slop-guard
-  uses: daniel-ballance/slop-guard@abc26aaa577d0a17653c937bc291f396dab2623f # v0.1.0
+  uses: daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 # 0.2.0
   with:
     python-version: "3.12"
     base-ref: ${{ github.event.pull_request.base.sha }}
-    policy-ref: ${{ github.event.pull_request.base.sha }}
     protect-configs: "true"
 
 - name: TypeScript slop-guard
-  uses: daniel-ballance/slop-guard/ts@abc26aaa577d0a17653c937bc291f396dab2623f # v0.1.0
+  uses: daniel-ballance/slop-guard/ts@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 # 0.2.0
   with:
     base-ref: ${{ github.event.pull_request.base.sha }}
-    policy-ref: ${{ github.event.pull_request.base.sha }}
     protect-configs: "true"
 ```
+
+### Running Locally Without GitHub Actions
+
+Repositories that use a local verification script as their merge gate can enforce the same trust boundary without GitHub Actions. See [`scripts/slop-guard.sh`](https://github.com/daniel-ballance/pi-packages/blob/main/scripts/slop-guard.sh) and [`scripts/mutation.sh`](https://github.com/daniel-ballance/pi-packages/blob/main/scripts/mutation.sh) in `daniel-ballance/pi-packages` for a worked example of this pattern:
+
+1. **Build both engines from one pinned commit outside the checkout:** A wrapper script (such as `scripts/slop-guard.sh`) fetches a single reviewed `slop-guard` commit SHA into a cache directory outside the target repository (for example `${XDG_CACHE_HOME:-$HOME/.cache}/slop-guard/<commit>`), after unsetting `git rev-parse --local-env-vars` so Git hooks do not redirect the fetch. Build `ts/` with `pnpm install --frozen-lockfile --ignore-scripts && pnpm run build` under sanitized npm config (`NPM_CONFIG_USERCONFIG=/dev/null` and `NPM_CONFIG_GLOBALCONFIG=/dev/null`), and create the Python environment in place with `uv sync --project <tool-dir> --locked --no-dev --python <version>` using a Python interpreter at least as new as the repository's syntax. Because both engines live outside the checkout, the diff under review cannot alter the scanner judging it.
+2. **Compare against the merge base:** Resolve the base commit with `git merge-base HEAD origin/main` (overridable via an environment variable such as `SLOP_GUARD_BASE`) and run both engines with `check <repo> --base "$base" --protect-configs`.
+3. **Feed fresh JUnit and mutation reports with floors:** Have the repository's check script write JUnit XML reports to a temporary directory outside the checkout and pass repeated `--junit <file> --min-tests <floor>` arguments to each engine, and run an opt-in mutation script that writes `mutmut results --all true` and Stryker JSON reports and checks them with `--mutmut-results` / `--mutmut-min-score` and `--stryker-report` / `--stryker-min-score`. Protect the gate scripts in `protected_paths` / `extra_protected_paths` so lowering floors or editing the harness blocks.
+4. **Gate policy edits on an owner-only approval variable:** Append `--allow-config-changes` only when an owner explicitly sets an environment variable (such as `SLOP_GUARD_ALLOW_CONFIG_CHANGES=1`) after reviewing the listed protected paths, and state in `AGENTS.md` that agents must ask for that approval and never set the variable themselves.
 
 ## Local Development Verification
 
@@ -95,7 +125,7 @@ uv run --locked rumdl check README.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_T
 uv run --locked pytest
 
 # TypeScript engine
-cd ts && pnpm install --frozen-lockfile && pnpm run check
+cd ts && pnpm install --frozen-lockfile --ignore-scripts && pnpm run check
 
 # TypeScript reference service (static + unit + live Playwright/tmux + Stryker + TLC)
 cd reference-ts && pnpm install --frozen-lockfile && node scripts/check.ts --live --mutate --formal

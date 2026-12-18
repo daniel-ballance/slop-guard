@@ -1,35 +1,63 @@
 ---
 name: slop-guard-adopt
-description: Adopt slop-guard in an existing or new Python repository in minutes using isolated tool execution and a git-base differential ratchet.
+description: Adopt slop-guard in an existing or new Python repository using isolated execution, a git-base differential ratchet, and owner-approved policy changes.
 ---
 
 # Adopt `slop-guard`
 
-Use this skill when onboarding a Python repository (3.12–3.15, greenfield or brownfield) onto `slop-guard` without rewriting legacy code or polluting the app's dependency graph.
+Use this skill to onboard a Python repository (3.12+, greenfield or brownfield) onto `slop-guard` without rewriting legacy code or adding `slop-guard` to the repository's `pyproject.toml` or `uv.lock`.
+
+Choose a `--python` interpreter at least as new as the syntax used by the repository (minimum `3.12`; use e.g. `3.15` for Python 3.15 syntax), because `slop-guard` parses files with the running interpreter.
 
 ## Procedure
 
-1. **Inspect before editing** (isolated tool execution — never add `slop-guard` to the app's runtime dependencies):
+1. **Inspect before editing** (isolated execution from a pinned 0.2.0 commit):
 
    ```bash
-   uvx --python <repo-python> slop-guard doctor
-   uvx --python <repo-python> slop-guard init --dry-run --github
+   SPEC="git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5"
+   uvx --python 3.12 --from "$SPEC" slop-guard doctor .
+   uvx --python 3.12 --from "$SPEC" slop-guard init . --dry-run --github
    ```
+
+   Review discovered `source_roots`, `test_roots`, nested `projects`, and warnings.
 
 2. **Initialize idempotently:**
-   * Run `uvx --python <repo-python> slop-guard init --github` (preserves existing `pyproject.toml`, `ruff`, `pytest`, and workflows).
-   * Inspect `[tool.slop-guard]` in `pyproject.toml`: confirm `source_roots`, `test_roots`, and add optional roles (`domain_paths`, `shim_paths`, `bootstrap_paths`) **only** for boundaries that genuinely exist in the repo.
-   * For brownfield repos with legacy debt, **do not** weaken caps or create a baseline JSON file—use `--base origin/main` differential ratcheting so existing debt is grandfathered while new/growing slop fails immediately.
-
-3. **Verify zero-regression baseline pass:**
 
    ```bash
-   uvx --python <repo-python> slop-guard check --base origin/main --policy-ref origin/main
+   uvx --python 3.12 --from "$SPEC" slop-guard init . --github
    ```
 
-   * If any blocking rule triggers (`no-shadow-tool-config`, `syntax-error`, `shim-retirement-due`), run `uvx slop-guard explain <rule>` and resolve the root cause directly.
+   * Writes `[python]` to `slop-guard.toml` (preserving a sibling `[ts]` table) or `[tool.slop-guard]` to root `pyproject.toml`, plus `.github/workflows/slop-guard.yml` and `.github/CODEOWNERS` (or prints a snippet for an existing `CODEOWNERS` / `docs/CODEOWNERS`).
+   * When pytest collection hooks already exist, `init` writes their exact names (plus defaults) into `allowed_pytest_hooks` and prints a review notice.
+   * Review `source_roots`, `test_roots`, `allowed_tool_configs`, `allowed_pytest_hooks`, and optional roles (`domain_paths`, `shim_paths`, `bootstrap_paths`). Do not weaken caps or add a baseline file for legacy debt—`--base` ratcheting grandfathers existing debt 1-to-1.
 
-4. **Progressive layer rollout (do not boil the ocean on day 1):**
-   * **PR 1 (today):** `[tool.slop-guard]`, thin CI caller workflow, and `CODEOWNERS` on rubric/workflow paths.
-   * **PR 2:** Add `tach.toml` (`root_module = "forbid"`) mapping the repo's real package boundaries.
-   * **PR 3:** Add `verification/feature_map.yaml` and live end-to-end verification flows for the repo's real user journeys.
+3. **Run the unapproved differential check (expected to block on first adoption):**
+
+   ```bash
+   uvx --python 3.12 --from "$SPEC" slop-guard check . --base origin/main --protect-configs
+   ```
+
+   * With `--base`, policy, waivers, manifests, and inferred roots are read from the base commit, so adding policy or workflow files blocks with `protected-config-modified` and a first-adoption guidance message.
+   * Resolve any other blocking findings not addressed by the generated policy (`no-shadow-tool-config`, `syntax-error`, `shim-retirement-due`, `no-test-collection-tampering`); entries written by `init` (such as `allowed_pytest_hooks` or `allowed_tool_configs`) take effect only once approved in step 4. Run `uvx --python 3.12 --from "$SPEC" slop-guard explain <rule>` for remediation guidance.
+
+4. **Request owner approval for the protected diff:**
+
+   **Never pass `--allow-config-changes` on your own authority.** Show the owner the full list of changed protected paths from step 3 (plus any `allowed_pytest_hooks` and `allowed_tool_configs` entries) and ask the owner to review and run (or explicitly approve running):
+
+   ```bash
+   uvx --python 3.12 --from "$SPEC" slop-guard check . --base origin/main --protect-configs --allow-config-changes
+   ```
+
+   Approval prints every differing protected path to stderr (and any newly inferred source roots) and evaluates both base and head under the new policy so legacy debt is grandfathered while new violations fail.
+
+5. **Add JUnit and mutation gates:**
+
+   Static detection of test-collection tampering is best-effort; JUnit and mutation gates are the backstops. Generate fresh reports outside the checkout and pass one `--junit` and `--min-tests` per suite plus `--mutmut-results` (from `mutmut results --all true`) and `--mutmut-min-score` (once the adoption policy is merged to `origin/main`, or alongside owner approval):
+
+   ```bash
+   uvx --python 3.12 --from "$SPEC" slop-guard check . --base origin/main --protect-configs \
+     --junit "$REPORTS/unit.xml" --min-tests 1 \
+     --mutmut-results "$REPORTS/mutmut.txt" --mutmut-min-score 0.80
+   ```
+
+6. **Roll out deeper layers in follow-up PRs:** start with policy, workflow, `CODEOWNERS`, and JUnit gating; add `domain_paths` / `tach.toml`, `mutmut` domain mutation floors, and live verification in subsequent PRs.

@@ -18,7 +18,7 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: "0.11.17"
+          version: "0.13.15"
       - name: Sync and verify Python slop-guard
         env:
           UV_PYTHON: "3.15"
@@ -71,6 +71,7 @@ jobs:
       - name: Enforce immutable base policy on ts/ and reference-ts/
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
@@ -78,9 +79,13 @@ jobs:
           if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_SHA}" ]; then
             node "${BIN}" check ts --base "${BASE_SHA}" --protect-configs
             node "${BIN}" check reference-ts --base "${BASE_SHA}" --protect-configs
+          elif [ "${EVENT_NAME}" = "push" ] && [ "${REF}" = "refs/heads/main" ] && [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
+            # Commits that reached main are owner-approved; disclose any protected diff in the log.
+            node "${BIN}" check ts --base "${BASE_SHA}" --allow-config-changes
+            node "${BIN}" check reference-ts --base "${BASE_SHA}" --allow-config-changes
           elif [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
-            node "${BIN}" check ts --base "${BASE_SHA}"
-            node "${BIN}" check reference-ts --base "${BASE_SHA}"
+            node "${BIN}" check ts --base "${BASE_SHA}" --protect-configs
+            node "${BIN}" check reference-ts --base "${BASE_SHA}" --protect-configs
           else
             node "${BIN}" check ts
             node "${BIN}" check reference-ts
