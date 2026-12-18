@@ -136,3 +136,25 @@ export function diskExclusions(
       : parts.some((segment) => DEPENDENCY_SEGMENTS.has(segment));
   };
 }
+
+export function approvalRootFiles(
+  root: string,
+  visibility: Visibility | null,
+  submodules: ReadonlySet<string>,
+) {
+  const candidates = new Set(
+    names(root, ["ls-files", "--cached", "--others", "--exclude-per-directory=.gitignore", "-z"]),
+  );
+  const parents = directories(candidates);
+  const pending = [""];
+  const files = [...submodules];
+  for (const dir of pending) {
+    for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+      const file = path.posix.join(dir, entry.name);
+      if (submodules.has(file) || visibility?.scoped(file)) continue;
+      if (entry.isDirectory() && parents.has(file)) pending.push(file);
+      if ((entry.isFile() || entry.isSymbolicLink()) && candidates.has(file)) files.push(file);
+    }
+  }
+  return files;
+}

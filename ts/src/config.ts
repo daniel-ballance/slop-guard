@@ -223,16 +223,26 @@ function buildToolConfig(
   };
 }
 
+interface WorkspaceOptions {
+  readonly submodules?: ReadonlySet<string>;
+  readonly inferenceFiles?: readonly string[];
+  readonly workspaceLogLevel?: "error" | "warn";
+}
+
 function workspaceDefaults(
   repoRoot: string | null,
   members: readonly string[],
   treePaths: readonly string[] | null,
-  submodules?: ReadonlySet<string>,
+  { submodules, inferenceFiles }: WorkspaceOptions,
 ): ResolvedDefaults {
+  const visibleMembers = inferenceFiles
+    ? members.filter((dir) => inferenceFiles.some((file) => file.startsWith(dir + "/")))
+    : members;
+  const files = inferenceFiles ?? treePaths;
   const defaultSourceRoots =
-    repoRoot !== null ? detectSourceRoots(repoRoot, members, treePaths, submodules) : ["src"];
+    repoRoot !== null ? detectSourceRoots(repoRoot, visibleMembers, files, submodules) : ["src"];
   const defaultTestRoots =
-    repoRoot !== null ? detectTestRoots(repoRoot, members, treePaths, submodules) : ["tests"];
+    repoRoot !== null ? detectTestRoots(repoRoot, visibleMembers, files, submodules) : ["tests"];
   const memberConfigs = members.flatMap((m) => [`${m}/package.json`, `${m}/tsconfig.json`]);
   const memberLocks = members
     .map((member) => `${member}/package-lock.json`)
@@ -260,14 +270,13 @@ function workspaceDefaults(
  */
 export function parseConfigText(
   configText: string | null,
-  options: {
+  options: WorkspaceOptions & {
     readonly waiversText?: string | null;
     readonly repoRoot?: string | null;
     readonly workspaceYamlText?: string | null;
     readonly packageJsonText?: string | null;
     readonly policySha?: string | null;
     readonly policyTreePaths?: readonly string[] | null;
-    readonly submodules?: ReadonlySet<string>;
   } = {},
 ): SlopGuardConfig {
   const table = extractTsSection(configText);
@@ -281,13 +290,13 @@ export function parseConfigText(
           options.workspaceYamlText ?? null,
           options.packageJsonText ?? null,
           treePaths,
-          options.submodules,
+          options,
         )
       : [];
   return {
     ...buildPathAndRuleConfig(
       tsSection,
-      workspaceDefaults(repoRoot, members, treePaths, options.submodules),
+      workspaceDefaults(repoRoot, members, treePaths, options),
       repoRoot === null ? undefined : { root: repoRoot, files: treePaths },
     ),
     ...buildNumericAndFlagConfig(tsSection),
@@ -317,9 +326,9 @@ export function loadConfig(root: string, baseRef?: string | null): SlopGuardConf
   return loadWorkingConfig(root);
 }
 
-export function loadWorkingConfig(root: string, submodules: ReadonlySet<string> = new Set()) {
+export function loadWorkingConfig(root: string, options: WorkspaceOptions = {}) {
   return parseConfigText(readOptionalFile(path.join(root, "slop-guard.toml")), {
-    submodules,
+    ...options,
     waiversText: readOptionalFile(path.join(root, "waivers.toml")),
     repoRoot: root,
     workspaceYamlText: readOptionalFile(path.join(root, "pnpm-workspace.yaml")),

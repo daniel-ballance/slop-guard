@@ -126,6 +126,15 @@ it("reviews a leading colon literally without expanding a pathspec", () => {
   expect(diff).toContain("-before\n+after");
 });
 
+function cli(root: string, ...args: string[]) {
+  const { status, stdout, stderr } = spawnSync(
+    process.execPath,
+    [path.resolve("dist/cli.js"), ...args],
+    { cwd: root },
+  );
+  return { status, stdout, stderr };
+}
+
 it("keeps Git warnings from a failed full diff out of both CLI output streams", () => {
   const root = repo("[ts]");
   fs.writeFileSync(path.join(root, ".gitattributes"), ".editorconfig filter=notice\n");
@@ -137,24 +146,80 @@ it("keeps Git warnings from a failed full diff out of both CLI output streams", 
   const filter = "echo filter-warning >&2; echo ran >.git/filter-ran; cat";
   execFileSync("git", ["config", "filter.notice.clean", filter], { cwd: root });
   const marker = path.join(root, ".git/filter-ran");
-  const cli = (command: string) => {
-    const { status, stdout, stderr } = spawnSync(
-      process.execPath,
-      [path.resolve("dist/cli.js"), command, "--base", "HEAD"],
-      { cwd: root },
-    );
-    return { status, stdout, stderr };
-  };
-  const approval = cli("approve");
+  const approval = cli(root, "approve", "--base", "HEAD");
   expect(approval.status).toBe(2);
   expect(approval.stderr.toString()).toContain("ASCII control");
   fs.unlinkSync(marker);
-  const withRecord = cli("check");
+  const withRecord = cli(root, "check", "--base", "HEAD");
   expect(withRecord.status).toBe(0);
   expect(withRecord.stderr).toHaveLength(0);
   expect(fs.existsSync(marker)).toBe(true);
   fs.unlinkSync(marker);
   fs.unlinkSync(path.join(root, APPROVAL_FILE));
-  expect(cli("check")).toEqual(withRecord);
+  expect(cli(root, "check", "--base", "HEAD")).toEqual(withRecord);
   expect(fs.existsSync(marker)).toBe(false);
+});
+
+it.each([
+  { broken: false, wide: false },
+  { broken: true, wide: false },
+  { broken: true, wide: true },
+])("keeps workspace warnings out of record verification ($broken, $wide)", ({ broken, wide }) => {
+  const root = repo("[ts]");
+  fs.writeFileSync(path.join(root, ".editorconfig"), "root = true");
+  recordApproval(root);
+  fs.unlinkSync(path.join(root, ".editorconfig"));
+  fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: !unknown [packages/*]\n");
+  if (broken) fs.writeFileSync(path.join(root, "tsconfig.json"), "{ broken");
+  const args = ["check", "--base", "HEAD", ...(wide ? ["--protect-configs"] : [])];
+  const withRecord = cli(root, ...args);
+  fs.unlinkSync(path.join(root, APPROVAL_FILE));
+  expect(withRecord).toEqual(cli(root, ...args));
+  expect(withRecord.status).toBe(wide ? 1 : 0);
+  expect(withRecord.stderr).toHaveLength(0);
+});
+
+it("retains workspace warnings for ordinary checks and explicit approval", () => {
+  const root = repo("[ts]");
+  fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: !unknown [packages/*]\n");
+  for (const args of [["check"], ["approve", "--base", "HEAD"]]) {
+    expect(cli(root, ...args).stderr.toString()).toContain("YAMLWarning: Unresolved tag: !unknown");
+  }
+});
+
+it("still rejects malformed workspace YAML when verifying a record", () => {
+  const root = repo("[ts]");
+  fs.writeFileSync(path.join(root, ".editorconfig"), "root = true");
+  recordApproval(root);
+  fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: [\n");
+  const args = ["check", "--base", "HEAD", "--protect-configs"];
+  const withRecord = cli(root, ...args);
+  fs.unlinkSync(path.join(root, APPROVAL_FILE));
+  expect(withRecord.status).toBe(1);
+  expect(withRecord).toEqual(cli(root, ...args));
+});
+
+it("keeps parser debug output scoped to the ordinary check", () => {
+  const root = repo('[ts]\nshim_paths=["src/shims"]');
+  const shim = path.join(root, "src/shims/dep.ts");
+  fs.mkdirSync(path.dirname(shim));
+  const source = "/** SHIM(dep): adapt dep\n * Remove when: dep >= 1.0.0\n */\nexport {};";
+  fs.writeFileSync(shim, source);
+  commit(root);
+  fs.writeFileSync(path.join(root, ".editorconfig"), "root = true");
+  recordApproval(root);
+  fs.writeFileSync(shim, source.replace("adapt dep", "handle dep"));
+  fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: [packages/*]\n");
+  vi.stubEnv("LOG_TOKENS", "1");
+  vi.stubEnv("LOG_STREAM", "1");
+  vi.stubEnv("NODE_DEBUG", "semver");
+  try {
+    const withRecord = cli(root, "check", "--base", "HEAD");
+    fs.unlinkSync(path.join(root, APPROVAL_FILE));
+    expect(withRecord).toEqual(cli(root, "check", "--base", "HEAD"));
+    expect(withRecord.stderr.toString()).toContain("SEMVER");
+    expect(cli(root, "check").stdout.toString()).toContain("| <DOC>");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

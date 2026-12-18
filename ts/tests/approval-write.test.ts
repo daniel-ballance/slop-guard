@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { approve } from "../src/approve.ts";
 import { evaluateCheck } from "../src/index.ts";
-import { capture, recordApproval, repo } from "./policy-repo.ts";
+import { capture, mismatchMessage, recordApproval, repo } from "./policy-repo.ts";
 
 const { APPROVAL_FILE, readApproval } = records;
 const options = { baseRef: "HEAD", protectConfigs: true };
@@ -146,7 +146,7 @@ it("rejects a matching full diff that lost a protected change after the first sc
     violations: [
       { path: ".editorconfig" },
       { path: "slop-guard.toml" },
-      { path: APPROVAL_FILE, message: expect.stringContaining("covers different changes") },
+      { path: APPROVAL_FILE, message: mismatchMessage },
     ],
   });
   expect(evaluateCheck(root, undefined, options)).toMatchObject({
