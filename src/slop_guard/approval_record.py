@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
+import os
 import re
+import stat
+import tempfile
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from slop_guard.defaults import APPROVAL_FILENAME, validate_protected_path
+from slop_guard.defaults import APPROVAL_FILENAME, has_control_char, validate_protected_path
 
 RECORD_HEADER = (
     "# Written by `slop-guard approve`. An owner records approval here; do not edit by hand."
 )
 _DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
 _ENGINES = ("python", "ts")
+_DEFAULT_RECORD_MODE = 0o644
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +76,20 @@ def compute_digest(rows: Sequence[ManifestRow]) -> str:
     return f"sha256:{hashlib.sha256(manifest.encode('utf-8')).hexdigest()}"
 
 
+def _validate_table_paths(engine: str, paths: Sequence[str]) -> tuple[str, ...]:
+    for item in paths:
+        if has_control_char(item):
+            msg = f"[{engine}].paths entry cannot contain ASCII control characters: {item!r}"
+            raise ValueError(msg)
+    encoded = [item.encode("utf-8") for item in paths]
+    if any(prev >= curr for prev, curr in itertools.pairwise(encoded)):
+        msg = (
+            f"[{engine}].paths must be sorted in strictly ascending UTF-8 order without duplicates"
+        )
+        raise ValueError(msg)
+    return tuple(paths)
+
+
 def parse_approval_table(engine: str, raw: object) -> ApprovalTable:
     """Validate one engine table from `slop-guard.approval`."""
     if not isinstance(raw, dict):
@@ -87,7 +106,17 @@ def parse_approval_table(engine: str, raw: object) -> ApprovalTable:
     if not isinstance(paths, list) or not all(isinstance(item, str) for item in paths):
         msg = f"[{engine}].paths must be an array of strings"
         raise ValueError(msg)
-    return ApprovalTable(digest=digest, paths=tuple(paths))
+    return ApprovalTable(digest=digest, paths=_validate_table_paths(engine, paths))
+
+
+def _read_raw_toml(path: Path) -> dict[str, object]:
+    raw_text = path.read_bytes().decode("utf-8")
+    data = tomllib.loads(raw_text)
+    unknown = sorted(set(data) - set(_ENGINES))
+    if unknown:
+        msg = f"Unknown top-level key(s) in {APPROVAL_FILENAME}: {', '.join(unknown)}"
+        raise ValueError(msg)
+    return data
 
 
 def _load_approval_toml(path: Path) -> tuple[dict[str, object] | None, str | None]:
@@ -96,8 +125,8 @@ def _load_approval_toml(path: Path) -> tuple[dict[str, object] | None, str | Non
     if not path.is_file():
         return None, f"{APPROVAL_FILENAME} must be a regular file"
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8")), None
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return _read_raw_toml(path), None
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as exc:
         return None, str(exc)
 
 
@@ -119,11 +148,12 @@ def read_approval_table(root: Path, engine: str = "python") -> ApprovalReadResul
 
 
 def _render_table(engine: str, table: ApprovalTable) -> str:
+    validated_paths = _validate_table_paths(engine, table.paths)
     lines = [
         f"[{engine}]",
         f"digest = {json.dumps(table.digest, ensure_ascii=False)}",
         "paths = [",
-        *(f"    {json.dumps(item, ensure_ascii=False)}," for item in table.paths),
+        *(f"    {json.dumps(item, ensure_ascii=False)}," for item in validated_paths),
         "]",
     ]
     return "\n".join(lines)
@@ -156,23 +186,41 @@ def _load_other_table(path: Path, other_engine: str) -> ApprovalTable | None:
         msg = f"Expected a regular file at {APPROVAL_FILENAME}"
         raise ValueError(msg)
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = _read_raw_toml(path)
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         msg = f"Cannot preserve existing {APPROVAL_FILENAME}: {exc}"
         raise ValueError(msg) from exc
-    unknown = sorted(set(data) - set(_ENGINES))
-    if unknown:
-        msg = f"Unknown top-level key(s) in {APPROVAL_FILENAME}: {', '.join(unknown)}"
-        raise ValueError(msg)
     if other_engine not in data:
         return None
     return parse_approval_table(other_engine, data[other_engine])
+
+
+def _write_atomic(path: Path, payload: bytes) -> None:
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else _DEFAULT_RECORD_MODE
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{APPROVAL_FILENAME}.",
+        suffix=".tmp",
+        dir=path.parent,
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+        tmp_path.chmod(mode)
+        tmp_path.replace(path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def write_approval_record(root: Path, table: ApprovalTable, *, engine: str = "python") -> Path:
     """Write one engine's table to `<root>/slop-guard.approval`, preserving the other."""
     if engine not in _ENGINES:
         msg = f"Unknown engine table: {engine!r}"
+        raise ValueError(msg)
+    if _DIGEST_RE.fullmatch(table.digest) is None:
+        msg = f"[{engine}].digest must match sha256:<64 lowercase hex digits>"
         raise ValueError(msg)
     other_engine = "ts" if engine == "python" else "python"
     path = root / APPROVAL_FILENAME
@@ -181,7 +229,7 @@ def write_approval_record(root: Path, table: ApprovalTable, *, engine: str = "py
         python=table if engine == "python" else other,
         ts=table if engine == "ts" else other,
     )
-    path.write_text(rendered, encoding="utf-8")
+    _write_atomic(path, rendered.encode("utf-8"))
     return path
 
 

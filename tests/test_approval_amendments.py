@@ -1,7 +1,9 @@
 """Regression tests for approval-record amendments A1 through A13."""
 
+import errno
 import io
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -14,7 +16,14 @@ from slop_guard.approval import (
     git_worktree_blob_id,
     run_approve,
 )
+from slop_guard.approval_record import (
+    ApprovalTable,
+    render_approval_record,
+    write_approval_record,
+)
 from slop_guard.cli import main
+
+TS_DIGEST = "sha256:" + "a" * 64
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -297,3 +306,132 @@ def test_a7_repository_local_clean_filter_works(tmp_path: Path, capsys):
     assert main(["check", str(repo), "--base", "main", "--protect-configs", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["config_changes_allowed"] == [".github/a"]
+
+
+@pytest.mark.parametrize(
+    "bad_paths",
+    [
+        '[".github/zz", ".github/z"]',
+        '[".github/z", ".github/z"]',
+        '[".github/a\\tb"]',
+    ],
+)
+def test_a4_unsorted_duplicate_and_control_paths_malformed_for_own_and_peer(
+    tmp_path: Path, bad_paths: str, capsys
+):
+    repo = _make_repo(tmp_path)
+    _commit(repo)
+    (repo / ".github").mkdir()
+    (repo / ".github/z").write_text("z\n", encoding="utf-8")
+    (repo / ".github/zz").write_text("zz\n", encoding="utf-8")
+
+    own_bad = f'[python]\ndigest = "{TS_DIGEST}"\npaths = {bad_paths}\n'
+    (repo / "slop-guard.approval").write_text(own_bad, encoding="utf-8")
+    assert main(["check", str(repo), "--base", "main", "--protect-configs", "--json"]) == 1
+    by_path = {v["path"]: v for v in json.loads(capsys.readouterr().out)["violations"]}
+    assert "cannot be read" in by_path["slop-guard.approval"]["message"]
+
+    peer_bad = f'[ts]\ndigest = "{TS_DIGEST}"\npaths = {bad_paths}\n'
+    (repo / "slop-guard.approval").write_text(peer_bad, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"UTF-8|control characters"):
+        _approve(repo, "main")
+    assert (repo / "slop-guard.approval").read_text(encoding="utf-8") == peer_bad
+
+
+def test_a4_bare_cr_and_unknown_top_level_table_rejected_while_crlf_accepted(
+    tmp_path: Path, capsys
+):
+    repo = _make_repo(tmp_path)
+    _commit(repo)
+    (repo / ".github").mkdir()
+    (repo / ".github/d").write_text("d\n", encoding="utf-8")
+    rc, _, _ = _approve(repo, "main")
+    assert rc == 0
+    record = repo / "slop-guard.approval"
+    original = record.read_bytes()
+
+    record.write_bytes(original.replace(b"\n", b"\r\n"))
+    args = ["check", str(repo), "--base", "main", "--protect-configs", "--json"]
+    assert main(args) == 0
+    capsys.readouterr()
+    rc, _, _ = _approve(repo, "main")
+    assert rc == 0
+
+    cr_bytes = original.replace(b"\n", b"\r")
+    record.write_bytes(cr_bytes)
+    assert main(args) == 1
+    by_path = {v["path"]: v for v in json.loads(capsys.readouterr().out)["violations"]}
+    assert "cannot be read" in by_path["slop-guard.approval"]["message"]
+    with pytest.raises(ValueError, match="Cannot preserve"):
+        _approve(repo, "main")
+    assert record.read_bytes() == cr_bytes
+
+    extra_bytes = original + b"\n[other]\nvalue = 1\n"
+    record.write_bytes(extra_bytes)
+    assert main(args) == 1
+    by_path = {v["path"]: v for v in json.loads(capsys.readouterr().out)["violations"]}
+    assert "cannot be read" in by_path["slop-guard.approval"]["message"]
+    with pytest.raises(ValueError, match="Unknown top-level"):
+        _approve(repo, "main")
+    assert record.read_bytes() == extra_bytes
+
+
+def test_a5_atomic_write_preserves_existing_on_failure_and_rejects_directory(
+    tmp_path: Path, monkeypatch, capsys
+):
+    repo = _make_repo(tmp_path)
+    _commit(repo)
+    record = repo / "slop-guard.approval"
+    record.mkdir()
+    args = ["check", str(repo), "--base", "main", "--protect-configs", "--json"]
+    assert main(args) == 0
+    capsys.readouterr()
+
+    (repo / ".github").mkdir()
+    (repo / ".github/a").write_text("a\n", encoding="utf-8")
+    assert main(args) == 1
+    by_path = {v["path"]: v for v in json.loads(capsys.readouterr().out)["violations"]}
+    assert "cannot be read" in by_path["slop-guard.approval"]["message"]
+    with pytest.raises(ValueError, match="regular file"):
+        _approve(repo, "main")
+    assert record.is_dir()
+
+    record.rmdir()
+    initial_ts = render_approval_record(ts=ApprovalTable(TS_DIGEST, (".github/a",)))
+    record.write_text(initial_ts, encoding="utf-8")
+    backup = repo / "backup.approval"
+    os.link(record, backup)
+
+    real_fdopen = os.fdopen
+
+    class _FailingStream:
+        def __init__(self, inner: io.BufferedWriter) -> None:
+            self._inner = inner
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self._inner.close()
+
+        def write(self, data: bytes) -> int:
+            self._inner.write(data[:10])
+            raise OSError(errno.EFBIG, "File too large")
+
+        def flush(self) -> None:
+            self._inner.flush()
+
+    def _failing_fdopen(fd: int, _mode: str = "wb"):
+        return _FailingStream(real_fdopen(fd, "wb"))
+
+    monkeypatch.setattr("slop_guard.approval_record.os.fdopen", _failing_fdopen)
+    with pytest.raises(OSError, match="File too large"):
+        write_approval_record(repo, ApprovalTable(TS_DIGEST, (".github/a",)), engine="python")
+    assert record.read_text(encoding="utf-8") == initial_ts
+    assert not list(repo.glob(".slop-guard.approval.*.tmp"))
+
+    monkeypatch.undo()
+    write_approval_record(repo, ApprovalTable(TS_DIGEST, (".github/a",)), engine="python")
+    assert backup.read_text(encoding="utf-8") == initial_ts
+    assert "[python]" in record.read_text(encoding="utf-8")
+    assert "[ts]" in record.read_text(encoding="utf-8")
