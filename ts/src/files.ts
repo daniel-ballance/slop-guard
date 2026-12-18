@@ -4,7 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { GLOBAL_EXCLUDED_SEGMENTS } from "./config-defaults.ts";
+import { diskExclusions } from "./files-visibility.ts";
 import {
   findAncestorPolicyRoot,
   isUnderAny,
@@ -32,20 +32,9 @@ export interface DiscoveredFiles {
 interface WalkContext {
   readonly realRoot: string;
   readonly root: string;
-  readonly excludePaths: readonly string[];
+  readonly excluded: (file: string) => boolean;
   readonly collected: string[];
   readonly symlinkFindings: Finding[];
-}
-
-function isExcludedPath(relPath: string, excludePaths: readonly string[]): boolean {
-  const norm = normalizeRelPath(relPath);
-  if (norm.length === 0) {
-    return false;
-  }
-  if (isUnderAny(norm, excludePaths)) {
-    return true;
-  }
-  return norm.split("/").some((segment) => GLOBAL_EXCLUDED_SEGMENTS.has(segment));
 }
 
 function hasSymlinkComponent(root: string, relPath: string): boolean {
@@ -78,7 +67,7 @@ function processWalkEntry(
   queue: string[],
 ): void {
   const childRel = normalizeRelPath(`${currentRel}/${entry.name}`);
-  if (isExcludedPath(childRel, ctx.excludePaths)) {
+  if (ctx.excluded(childRel)) {
     return;
   }
   if (entry.isSymbolicLink()) {
@@ -162,7 +151,7 @@ function collectDiskRoots(
   const srcCtx: WalkContext = {
     realRoot,
     root,
-    excludePaths: config.excludePaths,
+    excluded: diskExclusions(root, config),
     collected: rawSourceFiles,
     symlinkFindings: findings,
   };
@@ -184,7 +173,7 @@ function collectDiskRoots(
   const testCtx: WalkContext = {
     realRoot,
     root,
-    excludePaths: config.excludePaths,
+    excluded: srcCtx.excluded,
     collected: rawTestFiles,
     symlinkFindings: findings,
   };
@@ -265,9 +254,6 @@ export function partitionTreeFiles(
 
   for (const rawPath of [...treePaths].toSorted()) {
     const relPath = normalizeRelPath(rawPath);
-    if (isExcludedPath(relPath, config.excludePaths)) {
-      continue;
-    }
     const ext = path.extname(relPath).toLowerCase();
     if (isUnderAny(relPath, config.testRoots)) {
       if (TS_EXTENSIONS.has(ext) || JS_EXTENSIONS.has(ext)) {

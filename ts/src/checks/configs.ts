@@ -6,7 +6,7 @@ import { protectExtends } from "./config-extends.ts";
 import { weakenedShimPaths } from "./shim-metadata.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { GLOBAL_EXCLUDED_SEGMENTS } from "../config-defaults.ts";
+import { diskExclusions } from "../files-visibility.ts";
 import { isUnderAny, normalizeRelPath, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import { isRecord } from "../syntax.ts";
@@ -55,17 +55,6 @@ function isShadowConfigName(fileName: string, rel: string): boolean {
   return SHADOW_CONFIG_PATTERNS.some((pattern) => pattern.test(fileName));
 }
 
-function isExcludedConfigPath(relPath: string, excludePaths: readonly string[]): boolean {
-  const norm = normalizeRelPath(relPath);
-  if (norm.length === 0) {
-    return false;
-  }
-  if (isUnderAny(norm, excludePaths)) {
-    return true;
-  }
-  return norm.split("/").some((segment) => GLOBAL_EXCLUDED_SEGMENTS.has(segment));
-}
-
 function isEmbeddedGitDir(absDir: string): boolean {
   const headPath = path.join(absDir, "HEAD");
   const configPath = path.join(absDir, "config");
@@ -98,6 +87,7 @@ function pushShadowFinding(findings: Finding[], childRel: string): void {
 interface ConfigWalkContext {
   readonly root: string;
   readonly config: SlopGuardConfig;
+  readonly excluded: (file: string) => boolean;
   readonly allowedSet: ReadonlySet<string>;
   readonly findings: Finding[];
 }
@@ -117,7 +107,7 @@ function hasUnapprovedOverrides(ctx: ConfigWalkContext, rel: string, entry: fs.D
 
 function handleConfigEntry(ctx: ConfigWalkContext, relDir: string, entry: fs.Dirent): void {
   const childRel = relDir.length === 0 ? entry.name : normalizeRelPath(`${relDir}/${entry.name}`);
-  if (isExcludedConfigPath(childRel, ctx.config.excludePaths)) {
+  if (ctx.excluded(childRel)) {
     return;
   }
   if (entry.isDirectory() && !entry.isSymbolicLink()) {
@@ -139,7 +129,10 @@ function walkConfigsInDir(ctx: ConfigWalkContext, relDir: string): void {
   if (!fs.existsSync(absDir) || !fs.lstatSync(absDir).isDirectory()) {
     return;
   }
-  if (relDir.length > 0 && isEmbeddedGitDir(absDir)) {
+  if (
+    relDir.length > 0 &&
+    (fs.lstatSync(path.join(absDir, ".git"), { throwIfNoEntry: false }) || isEmbeddedGitDir(absDir))
+  ) {
     ctx.findings.push(
       createFinding({
         rule: "no-embedded-git-repo",
@@ -171,6 +164,7 @@ export function checkShadowToolConfigsOnDisk(
     {
       root,
       config,
+      excluded: diskExclusions(root, config),
       allowedSet: new Set(config.allowedToolConfigs.map((item) => normalizeRelPath(item))),
       findings,
     },
@@ -218,23 +212,18 @@ export function checkShadowToolConfigsInTree(
   const allowedSet = new Set(config.allowedToolConfigs.map((item) => normalizeRelPath(item)));
   const findings: Finding[] = [];
   for (const embeddedDir of detectEmbeddedGitDirsInTree(treePaths)) {
-    if (!isExcludedConfigPath(embeddedDir, config.excludePaths)) {
-      findings.push(
-        createFinding({
-          rule: "no-embedded-git-repo",
-          path: embeddedDir,
-          line: 1,
-          blocking: true,
-          message: `Embedded git repository detected at '${embeddedDir}'.`,
-        }),
-      );
-    }
+    findings.push(
+      createFinding({
+        rule: "no-embedded-git-repo",
+        path: embeddedDir,
+        line: 1,
+        blocking: true,
+        message: `Embedded git repository detected at '${embeddedDir}'.`,
+      }),
+    );
   }
   for (const rawPath of [...treePaths].toSorted()) {
     const relPath = normalizeRelPath(rawPath);
-    if (isExcludedConfigPath(relPath, config.excludePaths)) {
-      continue;
-    }
     const baseName = path.posix.basename(relPath);
     if (isShadowConfigName(baseName, relPath) && !allowedSet.has(relPath)) {
       pushShadowFinding(findings, relPath);
@@ -246,16 +235,10 @@ export function checkShadowToolConfigsInTree(
 /**
  * Flag git-tracked files that are matched by .gitignore (silently skipped by oxlint).
  */
-export function checkTrackedGitignoredFiles(
-  root: string,
-  config: SlopGuardConfig,
-): readonly Finding[] {
+export function checkTrackedGitignoredFiles(root: string): readonly Finding[] {
   const findings: Finding[] = [];
   for (const rawPath of listTrackedGitignoredFiles(root)) {
     const relPath = normalizeRelPath(rawPath);
-    if (isExcludedConfigPath(relPath, config.excludePaths)) {
-      continue;
-    }
     findings.push(
       createFinding({
         rule: "tracked-gitignored-file",

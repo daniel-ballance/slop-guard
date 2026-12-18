@@ -273,7 +273,7 @@ export function scanWorkingTree(
     lockfile: loadLockfileFromDisk(root, config.authoritativeLockfile),
     initialFindings: [
       ...checkShadowToolConfigsOnDisk(root, config),
-      ...checkTrackedGitignoredFiles(root, config),
+      ...checkTrackedGitignoredFiles(root),
     ],
     todayIso,
   });

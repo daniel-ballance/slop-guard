@@ -130,8 +130,16 @@ export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
   ".github",
 ];
 
-export const GLOBAL_EXCLUDED_SEGMENTS: ReadonlySet<string> = new Set([
-  ".git",
+export const DEPENDENCY_SEGMENTS: ReadonlySet<string> = new Set([
+  ".venv",
+  "venv",
+  "build",
+  "coverage",
+  "dist",
+  "out",
+  "artifacts",
+  "reports",
+  "target",
   ".hg",
   ".stryker-tmp",
   "node_modules",

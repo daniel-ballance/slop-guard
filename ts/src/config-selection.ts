@@ -1,6 +1,8 @@
 import { checkProtectedConfigChanges } from "./checks/configs.ts";
 import { loadConfig, type SlopGuardConfig } from "./config.ts";
-import { GitTrustError, resolveMergeBase } from "./git.ts";
+import { findUnscannedCodeFiles } from "./unscanned.ts";
+import { createFinding } from "./findings.ts";
+import { GitTrustError, resolveMergeBase, gitDiffChangedPaths, listGitTreeFiles } from "./git.ts";
 import type { CheckOptions } from "./ratchet.ts";
 
 export interface PolicySelection {
@@ -59,5 +61,20 @@ function selectBase(root: string, ref: string, options: CheckOptions) {
     configChangesAllowed: approved ? changes.map((change) => change.path) : [],
     basePolicyMissing: !base.hasTsPolicy,
   };
-  return { policy, blocking: approved ? [] : changes };
+  const blocking = approved ? [] : [...changes];
+  const changed = new Set(gitDiffChangedPaths(root, baseSha).scoped);
+  const tracked = new Set(listGitTreeFiles(root, baseSha));
+  for (const file of findUnscannedCodeFiles(root, policy.config)) {
+    if (!changed.has(file) && tracked.has(file)) continue;
+    blocking.push(
+      createFinding({
+        rule: "missing-src-tree",
+        path: file,
+        line: 1,
+        blocking: true,
+        message: `Changed code '${file}' is outside trusted source and test roots. Add its root in a reviewed policy change.`,
+      }),
+    );
+  }
+  return { policy, blocking };
 }

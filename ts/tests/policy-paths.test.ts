@@ -109,3 +109,90 @@ it("finds declared npm members and multi-segment globs identically on disk and a
   expect(loadConfig(root, "HEAD").sourceRoots).toEqual(["packages/org/member/src", "src"]);
   expect(scanWorkingTree(root, loadConfig(root)).findings).toEqual([]);
 });
+
+it.each(["test", "tests", "__tests__", "new-folder", "packages/a/test"])(
+  "blocks uncovered new code in %s without granting test privileges",
+  (dir) => {
+    const root = repo({
+      "package.json": '{"workspaces":["packages/*"]}',
+      "packages/a/package.json": "{}",
+      "packages/a/src/a.ts": "export const a=1;",
+    });
+    put(root, { [dir + "/hidden.test.ts"]: 'import test from "node:test";test.skip("a",()=>{});' });
+    for (const allowConfigChanges of [false, true]) {
+      const result = evaluateCheck(root, undefined, { baseRef: "HEAD", allowConfigChanges });
+      expect(result.violations).toContainEqual(
+        expect.objectContaining({
+          blocking: true,
+          path: dir + "/hidden.test.ts",
+          message: expect.stringContaining("reviewed policy"),
+        }),
+      );
+    }
+  },
+);
+
+it("does not lose a second test directory or grant privileges when another directory exists", () => {
+  const root = repo({ "test/other.ts": "export {};" });
+  put(root, { "tests/hidden.ts": "export const a:any=1;" });
+  const result = evaluateCheck(root, undefined, { baseRef: "HEAD" });
+  expect(result.violations.map((f) => f.path)).toContain("tests/hidden.ts");
+  put(root, { "slop-guard.toml": '[ts]\ntest_roots=["tests","test"]' });
+  expect(evaluateCheck(root, undefined, { baseRef: "HEAD", allowConfigChanges: true }).ok).toBe(
+    true,
+  );
+});
+
+it("keeps tracked ignored and excluded files visible, including literal backslashes on Linux", () => {
+  const root = repo({
+    ".gitignore": "dist/\nnode_modules/\n.venv/\n",
+    "slop-guard.toml": '[ts]\nexclude_paths=["src/hidden"]',
+  });
+  const files = [
+    "dist/ignore.ts",
+    "src/node_modules/b.ts",
+    "src/hidden/ignore.ts",
+    "scripts/.venv/package.json",
+  ];
+  if (path.sep === "/") files.push("src/h\\ide.ts");
+  for (const file of files)
+    put(root, { [file]: file.endsWith(".ts") ? "export const x:any=1;" : "{}" });
+  git(root, "add", "-f", ".");
+  git(root, "commit", "-qm", "changes");
+  const hits = evaluateCheck(root, undefined, { baseRef: "HEAD^" }).violations.map(
+    (f) => f.rule + ":" + f.path,
+  );
+  expect(hits).toEqual(
+    expect.arrayContaining([
+      "tracked-gitignored-file:dist/ignore.ts",
+      "tracked-gitignored-file:src/node_modules/b.ts",
+      "no-shadow-tool-config:scripts/.venv/package.json",
+      ...files.filter((f) => f.startsWith("src/")).map((f) => "no-any-outside-shims:" + f),
+    ]),
+  );
+});
+
+it.each(["venv", ".venv", "node_modules", "dist"])(
+  "prunes only ignored untracked %s inputs",
+  (name) => {
+    const root = repo({ ".gitignore": name + "/\n" });
+    const dir = "src/" + name;
+    put(root, {
+      [dir + "/lib/package.json"]: "{}",
+      [dir + "/lib/file.ts"]: "export const x:any=1;",
+    });
+    expect(scanWorkingTree(root, loadConfig(root)).findings).toEqual([]);
+    fs.writeFileSync(path.join(root, ".gitignore"), "");
+    expect(scanWorkingTree(root, loadConfig(root)).findings.map((f) => f.rule)).toEqual(
+      expect.arrayContaining(["no-shadow-tool-config", "no-any-outside-shims"]),
+    );
+  },
+);
+
+it("detects real embedded git metadata before pruning it", () => {
+  const root = repo();
+  git(root, "init", "-q", "src/sub");
+  expect(scanWorkingTree(root, loadConfig(root)).findings.map((f) => f.rule)).toContain(
+    "no-embedded-git-repo",
+  );
+});

@@ -4,7 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { GLOBAL_EXCLUDED_SEGMENTS } from "./config-defaults.ts";
+import { diskExclusions } from "./files-visibility.ts";
 import { isUnderAny, normalizeRelPath, type SlopGuardConfig } from "./config.ts";
 
 const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -16,18 +16,8 @@ const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
   ".jsx",
   ".mjs",
   ".cjs",
+  ".svelte",
 ]);
-
-function isExcluded(relPath: string, excludePaths: readonly string[]): boolean {
-  const norm = normalizeRelPath(relPath);
-  if (norm.length === 0) {
-    return false;
-  }
-  if (isUnderAny(norm, excludePaths)) {
-    return true;
-  }
-  return norm.split("/").some((segment) => GLOBAL_EXCLUDED_SEGMENTS.has(segment));
-}
 
 function isCoveredByRoots(relPath: string, config: SlopGuardConfig): boolean {
   return isUnderAny(relPath, config.sourceRoots) || isUnderAny(relPath, config.testRoots);
@@ -36,7 +26,7 @@ function isCoveredByRoots(relPath: string, config: SlopGuardConfig): boolean {
 function processUnscannedEntry(
   relDir: string,
   entry: fs.Dirent,
-  config: SlopGuardConfig,
+  ctx: { config: SlopGuardConfig; excluded: (file: string) => boolean },
   queue: string[],
   found: string[],
 ): void {
@@ -44,7 +34,7 @@ function processUnscannedEntry(
     return;
   }
   const childRel = relDir.length === 0 ? entry.name : normalizeRelPath(`${relDir}/${entry.name}`);
-  if (isExcluded(childRel, config.excludePaths)) {
+  if (ctx.excluded(childRel)) {
     return;
   }
   if (entry.isDirectory()) {
@@ -52,7 +42,7 @@ function processUnscannedEntry(
     return;
   }
   const ext = path.extname(childRel).toLowerCase();
-  if (entry.isFile() && CODE_EXTENSIONS.has(ext) && !isCoveredByRoots(childRel, config)) {
+  if (entry.isFile() && CODE_EXTENSIONS.has(ext) && !isCoveredByRoots(childRel, ctx.config)) {
     found.push(childRel);
   }
 }
@@ -66,6 +56,7 @@ export function findUnscannedCodeFiles(root: string, config: SlopGuardConfig): r
   }
   const found: string[] = [];
   const queue: string[] = [""];
+  const ctx = { config, excluded: diskExclusions(root, config) };
 
   while (queue.length > 0) {
     const relDir = queue.pop();
@@ -77,7 +68,7 @@ export function findUnscannedCodeFiles(root: string, config: SlopGuardConfig): r
       .readdirSync(absDir, { withFileTypes: true })
       .toSorted((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      processUnscannedEntry(relDir, entry, config, queue, found);
+      processUnscannedEntry(relDir, entry, ctx, queue, found);
     }
   }
   return found.toSorted();

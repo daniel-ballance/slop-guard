@@ -179,10 +179,25 @@ export function listTrackedGitignoredFiles(root: string): readonly string[] {
     return [];
   }
   const res = runGit(root, ["ls-files", "-c", "-i", "--exclude-standard", "-z"]);
-  if (!res.ok) {
-    return [];
-  }
+  if (!res.ok) throw new GitTrustError(`Failed to list tracked ignored files: ${res.stderr}`);
   return res.stdout.split("\0").filter((item) => item.length > 0);
+}
+
+/**
+ * Git collapses ignored directories only when no tracked file needs to be visited below them.
+ */
+export function ignoredUntrackedPaths(root: string): ReadonlySet<string> {
+  if (!isGitRepo(root)) return new Set();
+  const res = runGit(root, [
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "--directory",
+    "-z",
+  ]);
+  if (!res.ok) throw new GitTrustError(`Failed to list ignored paths: ${res.stderr}`);
+  return new Set(res.stdout.split("\0").map((item) => item.replace(/\/$/, "")));
 }
 
 function recordRenameEntry(
