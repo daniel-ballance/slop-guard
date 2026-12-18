@@ -1,7 +1,19 @@
 # Written by `slop-guard approve`. An owner records approval here; do not edit by hand.
 
 [ts]
-digest = "sha256:13b18da97d8e63386ea6635f80dab2340948fddc9218bbf37f922ab9401cbcb5"
+digest = "sha256:f3727ad58b7d20de5e762917affcdcebc58b58a2dbbf56a6d75d6f9df97571bb"
 paths = [
+    "../.github/CODEOWNERS",
     "../.github/workflows/ci.yml",
+    ".github/workflows/ci.yml",
+    "knip.json",
+    "scripts/check.ts",
+    "scripts/conformance/main.ts",
+    "scripts/conformance/order-model.ts",
+    "scripts/conformance/order-traces.ts",
+    "slop-guard.toml",
+    "verification/OrderState.cfg",
+    "verification/OrderState.json",
+    "verification/OrderState.tla",
+    "verification/manifest.json",
 ]

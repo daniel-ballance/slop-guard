@@ -5,14 +5,40 @@
       "name": "order_lifecycle_and_pricing",
       "tla_dir": "order_lifecycle",
       "commands": [
+        "uv run --locked --group formal python scripts/check.py --formal",
         "uv run --locked python verification/run_tla.py order_lifecycle",
         "uv run --locked --group formal pytest verification/proofs/",
         "uv run --locked --group formal pytest tests/properties/test_orders_properties.py -k discount --hypothesis-profile=crosshair"
       ],
       "covered_sha256": {
+        "scripts/check.py": "36ee3ee25af9e7c7ecfa18382ebdd7ebf21cbc259b12c8c44a6627d73218a7bc",
         "src/refsvc/db/repository.py": "219bcae45c5634fac53eab0ec451ab99ccf59ada38c3fdcdaaa20ea0ef9d2564",
         "src/refsvc/domain/orders.py": "4943786ba686e8f319cb4a02fc848b108f8483c6b4d34438d86a528eb9989974",
-        "src/refsvc/services/orders.py": "cc27fe0fa5ac185bc52e201ac798679dea41c2c399b7ea7e0e0a7e086488db4a"
+        "src/refsvc/services/orders.py": "cc27fe0fa5ac185bc52e201ac798679dea41c2c399b7ea7e0e0a7e086488db4a",
+        "src/refsvc/db/models.py": "20ba30a842b69bb9d8aae40ab13db61fb68f6cbce9e2a2a0c23a11e0e8dd47ee",
+        "verification/check_sync.py": "8c56c2cbdc86b7d17377bb9b02755c91b06bbec8ffd4ecfb6de041aa9454e8fa",
+        "verification/conformance/__main__.py": "fb715989651c555425f70f6fd8606c57b56e2e9a14f5d633d2b195d708d10bb8",
+        "verification/conformance/adapter.py": "a4907229c0fd66600de45414722998b82c50b05b72edd48ae3b5bffe1d957820",
+        "verification/conformance/explore.py": "db4c5475ae4af5ecfe01f27badedf289d8b5d22c72d4177ad11e9b5cf5f1565e",
+        "verification/conformance/graph.py": "256be60cbd3548a403642e1ae393595814a98868a34a0575bfc2c9f201abf18d",
+        "verification/conformance/negative.py": "996b49f52c4eed78b460fca37d14cbfd205375ed9ed0496d95f847f7b9bf14f7",
+        "verification/conformance/orders.json": "0f672f9a418a024cf0e26234fce6bc9ec707ff009948892b66145ffbe76bcc17",
+        "verification/conformance/replay.py": "d1304e4e0343f0369d69522ac7a401b9eeb7799f52c1d8765832e02fef719c87",
+        "verification/lean/OrderPricing.lean": "05b60008fb40d9b6ec01dd72e407cdd1381edcebbfbf95c3e0b99aca035022c4",
+        "verification/proofs/test_z3_pricing_proofs.py": "10d42f2bc8831391ecea3185b0b4a23c3872709519685dc89592e4473b9c6f3e",
+        "verification/run_tla.py": "3f293f9ea8c1f21040d0e50d33969ebf2cdc5fe818d09fb9f17a5a99e22dd4cd",
+        "verification/tla/order_lifecycle/OrderLifecycle.cfg": "9ea29d0b7182a6725790d79ed847ef01ce8b41587cc0497c11b335a8c57b9642",
+        "verification/tla/order_lifecycle/OrderLifecycle.tla": "450a921681521808a1302426afd43bc6666747f0cccb71a276c6d8b723a464aa",
+        "tests/test_guardrails.py": "d5634f9af79f6a702f8c4b85d13556dcea6555b936f0c95b5dae43b05f62ee36"
+      },
+      "conformance": {
+        "transitions_sha256": "2198fab929ca01f564c52e60c1d531e5f3ce5ccd1244c4d1ed33ccfc41ef0c16",
+        "min_sequences": 32,
+        "negative_fixtures": [
+          "missing-status",
+          "missing-version",
+          "illegal-payment"
+        ]
       }
     }
   ]

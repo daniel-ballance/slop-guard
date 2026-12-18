@@ -1,7 +1,34 @@
 {
-  "files": {
-    "src/domain/order.ts": "57784c2ce0f9fb6912a300d970e1629be8870b7d61ba1f15b0cf1ea56fb41d95",
-    "verification/OrderState.tla": "6ba3e7b305c517be58e6ccd3a036e8dfef08bbd59334c048bd7f67a4e88c404d",
-    "verification/OrderState.cfg": "120230805922fd11e153122f0dd1b49d37514d0b3e3897d4b018f92f5a977b4b"
-  }
+  "version": 1,
+  "areas": [
+    {
+      "name": "order_fulfillment",
+      "covered_sha256": {
+        "migrations/0001_orders.sql": "7cf11f25226ad7119a98f99abd51305f1868c4028f6c6f3c2be49eeb9a1bb679",
+        "src/domain/order.ts": "57784c2ce0f9fb6912a300d970e1629be8870b7d61ba1f15b0cf1ea56fb41d95",
+        "src/domain/ports.ts": "762154e183b1115334e51710e04690070a850f4b725144971a83c2cc88de13f4",
+        "src/services/order-service.ts": "a75696320f7f6635479da360f7e33d9347584b4dc1ee0fc5597d397414ac7dae",
+        "src/db/sqlite-order-repo.ts": "3e5a01c253169700083fa8f180fdd9f47fe759293e8d70e295bd3ba64767e146",
+        "src/clients/fulfillment-client.ts": "a47dc26ad4bc5e8ed0b236d12b84dd83b3b822e9ef398ebea018f7dab45ee4d9",
+        "verification/OrderState.cfg": "b8a5857e7839b474d46a75fd36c4c1e3ff1229c0aaebba906794d3513aeb3cfd",
+        "verification/OrderState.tla": "3b466b27554c6c91ad95126ae3f6ab4adb537eef1564144db61ed75853a107b1",
+        "verification/OrderState.json": "94132bab7dd4bef69084f14e34fd92bc38dc13bb0fea9702f7f42a04e42bbb8f",
+        "scripts/check.ts": "e4bd30070c57de3e43a5729556f999a7d76d0561c51268f6d5614f295dfce272",
+        "scripts/conformance/main.ts": "35706470e18470c0742807c9d307a75496a15220d3ed93e6cc4d02b26c39ba18",
+        "scripts/conformance/order-traces.ts": "2194ea975751ff5b8a053a72357615cba2b055daf6aaddeafdbc1da540a01c43",
+        "scripts/conformance/order-model.ts": "e11dd79b3f9b820cf627b6fddff1f97dfe49b108824540d3a08d993c07ac3827"
+      },
+      "conformance": {
+        "transitions_sha256": "cfb76c273c37f91a0c279a0e8af77d2843692008c94e7d181cf233d6b1705f8b",
+        "negative_fixtures": [
+          "duplicate-effect",
+          "missing-rollback"
+        ],
+        "min_sequences": 72
+      },
+      "commands": [
+        "node scripts/check.ts --live --mutate --formal"
+      ]
+    }
+  ]
 }

@@ -42,6 +42,10 @@ inputs:
     description: "Optional newline-separated minimum test count floors matching junit-paths in order."
     required: false
     default: ""
+  conformance-report:
+    description: "Optional conformance JSON report, absolute or relative to the checked project."
+    required: false
+    default: ""
   mutmut-results:
     description: "Optional path to a `mutmut results --all true` output file."
     required: false
@@ -72,6 +76,7 @@ runs:
         SG_MIN_TESTS: ${{ inputs.min-tests }}
         SG_JUNIT_PATHS: ${{ inputs.junit-paths }}
         SG_JUNIT_MIN_TESTS: ${{ inputs.junit-min-tests }}
+        SG_CONFORMANCE_REPORT: ${{ inputs.conformance-report }}
         SG_MUTMUT_RESULTS: ${{ inputs.mutmut-results }}
         SG_MUTMUT_MIN_SCORE: ${{ inputs.mutmut-min-score }}
       run: |
@@ -125,6 +130,9 @@ runs:
           for floor in "${junit_floors[@]}"; do
             args+=(--min-tests "$floor")
           done
+        fi
+        if [ -n "$SG_CONFORMANCE_REPORT" ]; then
+          args+=(--conformance-report "$SG_CONFORMANCE_REPORT")
         fi
         if [ -n "$SG_MUTMUT_RESULTS" ]; then
           args+=(--mutmut-results "$SG_MUTMUT_RESULTS" --mutmut-min-score "$SG_MUTMUT_MIN_SCORE")

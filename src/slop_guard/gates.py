@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from slop_guard.conformance import MANIFEST, evaluate_conformance
 from slop_guard.findings import Finding
 from slop_guard.junit_gate import JUnitSummary, evaluate_junit_xml
 
@@ -13,6 +15,7 @@ __all__ = [
     "GateConfig",
     "JUnitSummary",
     "MutmutSummary",
+    "add_gate_arguments",
     "evaluate_junit_xml",
     "evaluate_mutmut_output",
     "run_optional_gates",
@@ -27,6 +30,7 @@ class GateConfig:
     junit_reports: tuple[tuple[str, int], ...]
     mutmut_results: str | None
     mutmut_min_score: float
+    conformance_report: str | None = None
 
 
 def _report_identity(path: str) -> tuple[int, int]:
@@ -38,18 +42,48 @@ def _report_identity(path: str) -> tuple[int, int]:
     return info.st_dev, info.st_ino
 
 
+def add_gate_arguments(p_check: argparse.ArgumentParser) -> None:
+    p_check.add_argument(
+        "--junit",
+        action="append",
+        default=[],
+        help="JUnit XML path to gate. Repeat for independent suites.",
+    )
+    p_check.add_argument(
+        "--min-tests",
+        type=int,
+        action="append",
+        help="Repeat once per --junit, in order. Defaults to one per report.",
+    )
+    p_check.add_argument(
+        "--mutmut-results",
+        action="append",
+        help="Optional file containing `mutmut results --all true` output.",
+    )
+    p_check.add_argument(
+        "--conformance-report",
+        action="append",
+        help="Gate model conformance JSON against verification/manifest.json.",
+    )
+    p_check.add_argument("--mutmut-min-score", type=float, action="append")
+
+
 def validate_gate_args(
     junit: list[str],
     min_tests: list[int] | None,
     mutmut_results: list[str] | None,
     mutmut_min_score: list[float] | None,
+    conformance_report: list[str] | None = None,
 ) -> GateConfig:
-    """Validate CLI JUnit and mutmut report arguments and floors."""
+    """Validate optional report arguments and floors."""
     if min_tests is not None and len(min_tests) != len(junit):
         msg = "Supply one --min-tests per --junit report, or omit all floors"
         raise ValueError(msg)
     if mutmut_min_score is not None and mutmut_results is None:
         msg = "--mutmut-min-score requires --mutmut-results"
+        raise ValueError(msg)
+    if conformance_report is not None and len(conformance_report) != 1:
+        msg = "Specify only one --conformance-report per check"
         raise ValueError(msg)
     floors = [1] * len(junit) if min_tests is None else min_tests
     if len({_report_identity(path) for path in junit}) != len(junit):
@@ -72,14 +106,19 @@ def validate_gate_args(
         junit_reports=tuple(zip(junit, floors, strict=True)),
         mutmut_results=results,
         mutmut_min_score=score,
+        conformance_report=conformance_report[0] if conformance_report is not None else None,
     )
 
 
 def run_optional_gates(
     gate_config: GateConfig,
     extra_findings: list[Finding],
+    *,
+    root: Path = Path(),
+    base: str | None = None,
+    approved: tuple[str, ...] = (),
 ) -> dict[str, object]:
-    """Evaluate validated JUnit and mutmut reports and collect findings."""
+    """Evaluate optional reports and collect findings."""
     gate_payload: dict[str, object] = {}
     summaries: dict[str, object] = {}
     for path, floor in gate_config.junit_reports:
@@ -100,6 +139,12 @@ def run_optional_gates(
         )
         gate_payload["mutmut"] = mutmut_summary.to_dict()
         extra_findings.extend(mutmut_findings)
+    if gate_config.conformance_report is not None:
+        summary_by_area, failures = evaluate_conformance(
+            root, root / gate_config.conformance_report, None if MANIFEST in approved else base
+        )
+        gate_payload["conformance"] = summary_by_area
+        extra_findings.extend(failures)
     return gate_payload
 
 

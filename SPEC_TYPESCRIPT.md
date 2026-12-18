@@ -252,7 +252,15 @@ Enabled **only** when a project opts into React (`react = true`):
 
 ### 5. Opt-In Formal Verification (Tier 3 `--formal`)
 
-* Optional TLA+ two-actor CAS model + `verification/manifest.json` SHA-256 drift check invoked explicitly with `--formal` (never required in Tier 1/2 or for repos without concurrent state machines).
+Projects with critical state machines can opt in to the [shared conformance gate](./README.md#model-conformance). The reference opts in on every check. Only `--formal` requires Java and re-exports the model using pinned TLC.
+
+#### Order conformance
+
+The [two-actor model](./reference-ts/verification/OrderState.tla) separates reservation, HTTP send, downstream acceptance, local confirmation and rollback. It bounds dispatch to two attempts. [Replay](./reference-ts/scripts/conformance/) drives the actual order service, SQLite repository and HTTP client with a controlled transport. It checks every graph route, competing confirmation and cancellation during a reservation, and all 72 one- and two-command sequences generated independently of the graph.
+
+The recipient must deduplicate by stable order ID. A lost response can leave an accepted order locally eligible for retry or cancellation. The reference verifies its simulated recipient and detects duplicate effects when deduplication is disabled. It also detects a missing local rollback. An actual downstream system must independently honor the same contract.
+
+After reconciling a model change, run `node scripts/conformance/main.ts --export-graph` in `reference-ts/`. Review the graph and printed `transitions_sha256` before changing the manifest. Run `node scripts/conformance/main.ts --update` to refresh only covered file hashes, then `node scripts/check.ts --live --mutate --formal`.
 
 ---
 

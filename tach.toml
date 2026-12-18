@@ -4,10 +4,10 @@ root_module = "forbid"
 
 [[modules]]
 path = "slop_guard.catalog"
-depends_on = ["slop_guard.mutation_rules"]
+depends_on = ["slop_guard.gate_rules"]
 
 [[modules]]
-path = "slop_guard.mutation_rules"
+path = "slop_guard.gate_rules"
 depends_on = []
 
 [[modules]]
@@ -101,8 +101,12 @@ path = "slop_guard.junit_gate"
 depends_on = ["slop_guard.findings"]
 
 [[modules]]
+path = "slop_guard.conformance"
+depends_on = ["slop_guard.findings", "slop_guard.git"]
+
+[[modules]]
 path = "slop_guard.gates"
-depends_on = ["slop_guard.findings", "slop_guard.junit_gate"]
+depends_on = ["slop_guard.conformance", "slop_guard.findings", "slop_guard.junit_gate"]
 
 [[modules]]
 path = "slop_guard.init"

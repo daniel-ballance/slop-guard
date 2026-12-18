@@ -76,6 +76,26 @@ def run_tier_1() -> None:
     _run(["uv", "run", "--locked", "pytest", "tests/test_guardrails.py", "tests/unit", "-n", "2"])
 
 
+def run_conformance(*, formal: bool = False) -> None:
+    """Generate and gate a fresh report in isolation from the working tree."""
+    with tempfile.TemporaryDirectory(prefix="refsvc-conformance-") as tmp:
+        report = str(Path(tmp) / "orders.json")
+        cmd = [
+            "uv",
+            "run",
+            "--locked",
+            "python",
+            "-m",
+            "verification.conformance",
+            "--report",
+            report,
+        ]
+        if formal:
+            cmd.append("--formal")
+        _run(cmd)
+        _run(_slop_guard_cmd("check", ".", "--conformance-report", report))
+
+
 def run_tier_2() -> None:
     """PR merge gate: strict static + coverage + JUnit zero-skip via slop-guard + live harness."""
     _run(["uv", "run", "--locked", "ruff", "check", "."])
@@ -130,6 +150,7 @@ def run_tier_2() -> None:
                 MIN_TIER2_TESTS,
             )
         )
+    run_conformance()
     run_live()
 
 
@@ -137,7 +158,7 @@ def run_formal(*, require_lean: bool = False) -> None:
     """Opt-in formal verification gate: drift sync, formal ty, TLA+, Z3 proofs, CrossHair, Lean."""
     _run(["uv", "run", "--locked", "python", "verification/check_sync.py"])
     _run(["uv", "run", "--locked", "--group", "formal", "ty", "check", "verification/proofs"])
-    _run(["uv", "run", "--locked", "python", "verification/run_tla.py"])
+    run_conformance(formal=True)
     _run(["uv", "run", "--locked", "--group", "formal", "pytest", "verification/proofs/"])
     _run(
         [

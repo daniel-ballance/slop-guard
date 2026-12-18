@@ -1,5 +1,6 @@
 [ts]
-source_roots = ["src"]
+extra_protected_paths = ["verification/", "scripts/conformance/"]
+source_roots = ["src", "scripts/check.ts", "scripts/conformance"]
 test_roots = ["tests"]
 domain_paths = ["src/domain"]
 shim_paths = ["src/_shims"]

@@ -3,6 +3,7 @@ import path from "node:path";
 import type { SlopGuardConfig } from "./config.ts";
 import type { DiscoveredFiles } from "./files.ts";
 import type { Finding } from "./findings.ts";
+import { evaluateConformance } from "./gates-conformance.ts";
 import { evaluateJunitXml, type JunitSummary } from "./gates-junit.ts";
 import { evaluateStrykerReport } from "./gates-stryker.ts";
 
@@ -10,6 +11,8 @@ export { evaluateJunitXml, type JunitSummary };
 export { evaluateStrykerReport, type StrykerSummary } from "./gates-stryker.ts";
 
 interface GateArgs {
+  readonly conformanceReport: string[] | undefined;
+  readonly conformanceBase: string | null;
   readonly junit: string[] | undefined;
   readonly minTestsRaw: string[] | undefined;
   readonly strykerReport: string[] | undefined;
@@ -50,7 +53,12 @@ export function runOptionalGates(
 ) {
   const gatePayload: Record<string, unknown> = {};
   const findings: Finding[] = [];
-  const { junit, minTestsRaw, strykerReport, strykerMinScoreRaw } = validateArgs(args);
+  const { junit, minTestsRaw, strykerReport, strykerMinScoreRaw, conformance } = validateArgs(args);
+  if (conformance !== undefined) {
+    const gate = evaluateConformance(root, path.resolve(root, conformance), args.conformanceBase);
+    gatePayload["conformance"] = gate.summary;
+    findings.push(...gate.findings);
+  }
   if (!junit.length && !strykerReport.length) return { gatePayload, findings };
   const seen = new Set<string>();
   const reports = new Map<string, JunitSummary>();
@@ -90,5 +98,13 @@ function validateArgs(args: GateArgs) {
     throw new Error("Provide one --min-tests per --junit or omit all floors.");
   if (strykerReport.length > 1 || strykerMinScoreRaw.length > strykerReport.length)
     throw new Error("Provide one --stryker-report with at most one --stryker-min-score.");
-  return { junit, minTestsRaw, strykerReport, strykerMinScoreRaw };
+  if (args.conformanceReport && args.conformanceReport.length !== 1)
+    throw new Error("Specify only one --conformance-report per check");
+  return {
+    junit,
+    minTestsRaw,
+    strykerReport,
+    strykerMinScoreRaw,
+    conformance: args.conformanceReport?.[0],
+  };
 }

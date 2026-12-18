@@ -203,6 +203,18 @@ version_provider = "pep621"
 tag_format = "v$version"
 
 [tool.slop-guard]
+protected_paths = [
+  ".github", ".pre-commit-config.yaml", "pyproject.toml", "scripts/check.py", "scripts/check.sh",
+  "sgconfig.yml", "slop-guard.toml", "tach.toml", "uv.lock", "waivers.toml",
+  "tests/test_guardrails.py", "verification/manifest.json", "verification/tla",
+  "verification/__init__.py", "verification/check_sync.py", "verification/run_tla.py",
+  "verification/lean/OrderPricing.lean", "verification/lean/lakefile.toml",
+  "verification/proofs/test_z3_pricing_proofs.py",
+  "verification/conformance/__init__.py", "verification/conformance/__main__.py",
+  "verification/conformance/adapter.py", "verification/conformance/explore.py",
+  "verification/conformance/graph.py", "verification/conformance/negative.py",
+  "verification/conformance/orders.json", "verification/conformance/replay.py",
+]
 source_roots = ["src"]
 test_roots = ["tests"]
 domain_paths = ["src/refsvc/domain"]

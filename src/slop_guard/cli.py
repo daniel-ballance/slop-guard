@@ -11,7 +11,7 @@ from pathlib import Path
 from slop_guard.approval import run_approve
 from slop_guard.doctor import run_doctor
 from slop_guard.findings import RULE_CATALOG, Finding
-from slop_guard.gates import run_optional_gates, validate_gate_args
+from slop_guard.gates import add_gate_arguments, run_optional_gates, validate_gate_args
 from slop_guard.git import GitTrustError, git_top_level
 from slop_guard.init import apply_init
 from slop_guard.ratchet import ENGINE_VERSION, evaluate_check
@@ -89,7 +89,11 @@ def _root(path: str, *, allow_repo_symlink: bool = False) -> Path:
 
 def _cmd_check(args: argparse.Namespace) -> int:
     gate_config = validate_gate_args(
-        args.junit, args.min_tests, args.mutmut_results, args.mutmut_min_score
+        args.junit,
+        args.min_tests,
+        args.mutmut_results,
+        args.mutmut_min_score,
+        args.conformance_report,
     )
     root = _root(args.path, allow_repo_symlink=True)
     result = evaluate_check(
@@ -106,7 +110,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     extra_findings: list[Finding] = []
-    gate_payload = run_optional_gates(gate_config, extra_findings)
+    gate_payload = run_optional_gates(
+        gate_config,
+        extra_findings,
+        root=root,
+        base=result.policy_sha or args.base,
+        approved=result.config_changes_allowed,
+    )
 
     all_violations = (*extra_findings, *result.violations)
     payload = result.to_dict()
@@ -236,27 +246,6 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
-def _gate_arguments(p_check: argparse.ArgumentParser) -> None:
-    p_check.add_argument(
-        "--junit",
-        action="append",
-        default=[],
-        help="JUnit XML path to gate. Repeat for independent suites.",
-    )
-    p_check.add_argument(
-        "--min-tests",
-        type=int,
-        action="append",
-        help="Repeat once per --junit, in order. Defaults to one per report.",
-    )
-    p_check.add_argument(
-        "--mutmut-results",
-        action="append",
-        help="Optional file containing `mutmut results --all true` output.",
-    )
-    p_check.add_argument("--mutmut-min-score", type=float, action="append")
-
-
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="slop-guard")
     parser.add_argument("--version", action="version", version=f"slop-guard {ENGINE_VERSION}")
@@ -276,7 +265,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail when protected rubric, lockfile, or workflow paths changed vs --base.",
     )
-    _gate_arguments(p_check)
+    add_gate_arguments(p_check)
     p_check.add_argument("--json", action="store_true", dest="as_json")
 
     p_approve = sub.add_parser(

@@ -11,6 +11,7 @@ Deterministic structural guardrails, anti-gaming checks, and a zero-baseline git
 - **Owner approval (`slop-guard approve`) and first adoption:** An owner approves protected changes by running `slop-guard approve --base <ref>` at a terminal. It lists every protected path whose Git content or file mode differs from the base, and every inferred source or test root that is added, removed or changes kind, asks for a typed confirmation, and writes `slop-guard.approval`, a small file committed with the change and tied to exactly those entries. Each engine keeps its own table in that file, so a repository checked by both engines needs both `slop-guard approve` and `slop-guard-ts approve`. `check` reads it: with a matching record the protected changes stop blocking (every other rule still applies), the approved paths are printed to stderr and `config_changes_allowed`, and head policy applies to both scans so existing debt is grandfathered under the new policy. A further change to the Git content or mode of a protected file, or to the inferred roots, makes the record stop matching, and the change blocks again until it is re-approved; other edits do not. A record left over from an earlier change is ignored while nothing protected changes, and is reported as approving a different set of changes once something does. First adoption uses the same flow. The record makes approval visible and bound to what was reviewed. `approve` insists on a terminal and a typed reply, but it cannot tell who is typing and nothing stops someone who deliberately forges the file, so agent instructions must say agents never run `approve` or edit the record.
 - **Fail-closed trust invariants:** Parse errors, shadow tool configs, escaping or in-repo symlinks, embedded git directories, tracked gitignored files, expired waivers, expired shims, and test-collection tampering (`allowed_pytest_hooks` is how Python repositories with existing pytest hooks adopt) are **never** grandfathered or waived.
 - **Verification gates:** Static detection of test tampering is best-effort defence in depth; the backstops are entity-disabled JUnit XML gates (repeat `--junit` with matching `--min-tests` floors for zero skips and count reconciliation) and total-denominator mutation gates (`--mutmut-results` for Python, `--stryker-report` for TypeScript).
+- **[Model conformance](#model-conformance)** checks fresh replay results, independent command sequences and deliberately faulty implementations against a protected manifest. Both engines accept the same optional report.
 - **Polyglot support:** A single root `slop-guard.toml` can configure both `[python]` and `[ts]` in mixed monorepos.
 
 ## Repository Layout
@@ -122,6 +123,39 @@ Repositories that use a local verification script as their merge gate can enforc
 3. **Feed fresh JUnit and mutation reports with floors:** Have the repository's check script write JUnit XML reports to a temporary directory outside the checkout and pass repeated `--junit <file> --min-tests <floor>` arguments to each engine, and run an opt-in mutation script that writes `mutmut results --all true` and Stryker JSON reports and checks them with `--mutmut-results` / `--mutmut-min-score` and `--stryker-report` / `--stryker-min-score`. Protect the gate scripts in `protected_paths` / `extra_protected_paths` so lowering floors or editing the harness blocks.
 4. **Leave approval to the owner:** Give the wrapper an `approve` subcommand that runs each engine's `approve <repo> --base "$base"`, and state in `AGENTS.md` that an agent shows the owner the blocked paths and asks them to run it, and never runs it or edits `slop-guard.approval` itself. The gate needs no approval flag or environment variable.
 
+## Model conformance
+
+For a state machine with a formal model, the project owns the adapter between model actions and real operations. Replay each reachable transition through the service and database, then generate commands independently and check the observed steps against the model. Run the same checks against deliberately defective implementations to show that the harness detects known faults.
+
+Both engines accept one `--conformance-report <file>` per check. Paths are absolute or relative to the checked project. The corresponding input in both GitHub Actions is `conformance-report`. Use a reviewed engine revision containing this flag. Existing release pins above predate it.
+
+```bash
+# From this checkout, with the TypeScript engine built
+reports=$(mktemp -d)
+(cd reference && uv run --locked python -m verification.conformance --report "$reports/python.json")
+uv run --locked slop-guard check reference --conformance-report "$reports/python.json"
+(cd reference-ts && node scripts/conformance/main.ts --report "$reports/ts.json")
+node ts/dist/cli.js check reference-ts --conformance-report "$reports/ts.json"
+```
+
+The reference runners use checked-in TLC graphs for routine replay. Their `--formal` modes also regenerate the graphs with SHA-256-pinned TLC and require an exact match. See the [Python model and adapter](./SPEC_PYTHON.md#order-conformance) and [TypeScript retry model](./SPEC_TYPESCRIPT.md#order-conformance) for scope and refresh commands.
+
+### Version 1 report contract
+
+The protected [Python manifest](./reference/verification/manifest.json) and [TypeScript manifest](./reference-ts/verification/manifest.json) show working policies. Both documents use UTF-8 JSON with unique object keys, integer numbers, `version` set to `1` and a nonempty `areas` array. Match areas by unique `name`. The report also needs `manifest_sha256` over the exact bytes of `verification/manifest.json`. All hashes are lowercase SHA-256 hex.
+
+| Manifest area | Required report evidence for that area |
+| --- | --- |
+| `name` and `covered_sha256` | Same name and nonempty map of relative file paths to hashes. The guard rehashes every file and rejects symlinks and traversal. Include the model, configuration, graph, adapter, runner and relevant production code. |
+| `conformance.transitions_sha256` | `expected` lists all transition IDs. Hash the ASCII-sorted IDs with a newline after each, including the last. `exercised` must contain exactly the same IDs. |
+| `conformance.min_sequences` | A positive floor for the number of distinct command traces in `sequences`. |
+| `conformance.negative_fixtures` | `detected` lists exactly the required faulty implementations caught by the checks. |
+| Every area | `counterexamples` must be an empty array. |
+
+IDs use ASCII letters, digits and `_ . : , -` without spaces. Each ID array must be nonempty and free of duplicates. The report accepts only the fields above. A failure blocks the check even when using the differential ratchet. `--json` exposes counts under `gates.conformance`.
+
+Protect the manifest, models, snapshots, adapter, policy and CI scripts through owner review and `--base <ref> --protect-configs`. With `--base`, the manifest must match the base commit unless the owner approved that specific path. Generate a fresh report outside the checkout in an isolated job and run the pinned guard only after the producer succeeds. Hashes establish which inputs the report describes. A fabricated report can still claim a run that never occurred. The checks establish agreement for the observed executions within the model bounds. A universal refinement proof would require additional work.
+
 ## Local Development Verification
 
 ```bash
@@ -134,8 +168,12 @@ uv run --locked vulture src --min-confidence 85
 uv run --locked rumdl check README.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
 uv run --locked pytest
 
+# Python reference service and formal checks
+(cd reference && uv run --locked python scripts/check.py --tier 2)
+(cd reference && uv run --locked --group formal python scripts/check.py --formal)
+
 # TypeScript engine
-cd ts && pnpm install --frozen-lockfile --ignore-scripts && pnpm run check
+(cd ts && pnpm install --frozen-lockfile --ignore-scripts && pnpm run check)
 
 # TypeScript reference service (static + unit + live Playwright/tmux + Stryker + TLC)
 cd reference-ts && pnpm install --frozen-lockfile && node scripts/check.ts --live --mutate --formal

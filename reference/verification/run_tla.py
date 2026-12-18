@@ -71,7 +71,9 @@ def _run_spec_everystate(cfg_path: Path) -> None:
     subprocess.run(cmd, check=True)
 
 
-def _run_spec_tlc(cfg_path: Path, jar_path: Path, java_cmd: list[str]) -> None:
+def _run_spec_tlc(
+    cfg_path: Path, jar_path: Path, java_cmd: list[str], *, graph_path: Path | None = None
+) -> None:
     spec_dir = cfg_path.parent
     module = cfg_path.stem
     with tempfile.TemporaryDirectory(prefix="slop-guard-tla-") as tmp:
@@ -92,6 +94,7 @@ def _run_spec_tlc(cfg_path: Path, jar_path: Path, java_cmd: list[str]) -> None:
             "0",
             "-metadir",
             str(work / "states"),
+            *(["-dump", "dot,actionlabels", str(graph_path.resolve())] if graph_path else []),
             "-config",
             f"{module}.cfg",
             f"{module}.tla",
@@ -100,7 +103,9 @@ def _run_spec_tlc(cfg_path: Path, jar_path: Path, java_cmd: list[str]) -> None:
         subprocess.run(cmd, cwd=work, check=True)
 
 
-def run_all_tla_specs(spec_name: str | None = None, *, engine: str = "auto") -> None:
+def run_all_tla_specs(
+    spec_name: str | None = None, *, engine: str = "auto", graph_path: Path | None = None
+) -> None:
     """Check all (or one named) TLA+ specs under verification/tla/."""
     configs = (
         sorted((TLA_ROOT / spec_name).glob("*.cfg"))
@@ -113,7 +118,7 @@ def run_all_tla_specs(spec_name: str | None = None, *, engine: str = "auto") -> 
 
     has_everystate = shutil.which("everystate") is not None
     use_everystate = engine == "everystate" or (engine == "auto" and has_everystate)
-    if use_everystate:
+    if use_everystate and graph_path is None:
         for cfg in configs:
             _run_spec_everystate(cfg)
         return
@@ -121,7 +126,9 @@ def run_all_tla_specs(spec_name: str | None = None, *, engine: str = "auto") -> 
     java_cmd = _resolve_java_cmd()
     jar = _resolve_tlc_jar()
     for cfg in configs:
-        _run_spec_tlc(cfg, jar, java_cmd)
+        _run_spec_tlc(
+            cfg, jar, java_cmd, graph_path=graph_path if cfg.stem == "OrderLifecycle" else None
+        )
 
 
 def main() -> int:

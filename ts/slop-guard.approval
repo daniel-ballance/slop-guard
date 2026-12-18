@@ -1,7 +1,10 @@
 # Written by `slop-guard approve`. An owner records approval here; do not edit by hand.
 
 [ts]
-digest = "sha256:13b18da97d8e63386ea6635f80dab2340948fddc9218bbf37f922ab9401cbcb5"
+digest = "sha256:9d30e6068b93ac45115bb7cea686c5db57fdde62c117e2d48fae5e17bc46890e"
 paths = [
+    "../.github/CODEOWNERS",
     "../.github/workflows/ci.yml",
+    "../action.yml",
+    "action.yml",
 ]
