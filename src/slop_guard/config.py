@@ -27,6 +27,7 @@ from slop_guard.discovery import (
     workspace_member_dirs_from_tree,
 )
 from slop_guard.git import git_show_optional_at_commit, list_git_tree_files, rev_parse_commit
+from slop_guard.git_objects import git_submodule_dirs
 
 __all__ = [
     "DEFAULT_ALLOWED_TOOL_CONFIGS",
@@ -227,7 +228,8 @@ def _layout(
 ) -> tuple[Layout, tuple[str, ...]]:
     files = ctx.tree_files
     if ctx.repo_root is not None:
-        files = disk_files(ctx.repo_root, exclude_paths)
+        submodules = git_submodule_dirs(ctx.repo_root)
+        files = disk_files(ctx.repo_root, exclude_paths, skip_dirs=submodules)
     members = workspace_member_dirs_from_tree(files or (), parsed_pyproject, exclude_paths)
     layout = discover_layout(files, members, exclude_paths)
     return layout, (*DEFAULT_ALLOWED_TOOL_CONFIGS, *(f"{m}/pyproject.toml" for m in members))
@@ -310,6 +312,14 @@ def parse_config_text(
     )
 
 
+def _read_policy_file(root: Path, name: str) -> str | None:
+    path = root / name
+    if path.is_symlink():
+        msg = f"Refusing to read policy through symlink {name!r}"
+        raise ValueError(msg)
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
 def load_config(
     root: Path, *, base_ref: str | None = None, base_files: tuple[str, ...] | None = None
 ) -> SlopGuardConfig:
@@ -327,18 +337,9 @@ def load_config(
             context=ParseContext(tree_files=tree_files, policy_sha=policy_sha),
         )
 
-    for name in ("slop-guard.toml", "pyproject.toml", "waivers.toml"):
-        if (root / name).is_symlink():
-            msg = f"Refusing to read policy through symlink {name!r}"
-            raise ValueError(msg)
-    sg_path = root / "slop-guard.toml"
-    sg_text = sg_path.read_text(encoding="utf-8") if sg_path.is_file() else None
-    pyproject_path = root / "pyproject.toml"
-    pyproject_text = (
-        pyproject_path.read_text(encoding="utf-8") if pyproject_path.is_file() else None
-    )
-    waivers_path = root / "waivers.toml"
-    waivers_text = waivers_path.read_text(encoding="utf-8") if waivers_path.is_file() else None
+    sg_text = _read_policy_file(root, "slop-guard.toml")
+    pyproject_text = _read_policy_file(root, "pyproject.toml")
+    waivers_text = _read_policy_file(root, "waivers.toml")
     return parse_config_text(
         pyproject_text,
         slop_guard_toml_text=sg_text,

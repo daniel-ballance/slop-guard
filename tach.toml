@@ -40,7 +40,13 @@ depends_on = []
 
 [[modules]]
 path = "slop_guard.config"
-depends_on = ["slop_guard.controls", "slop_guard.defaults", "slop_guard.discovery", "slop_guard.git"]
+depends_on = [
+  "slop_guard.controls",
+  "slop_guard.defaults",
+  "slop_guard.discovery",
+  "slop_guard.git",
+  "slop_guard.git_objects",
+]
 
 [[modules]]
 path = "slop_guard.checks"

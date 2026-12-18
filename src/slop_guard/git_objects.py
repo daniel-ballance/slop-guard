@@ -6,7 +6,7 @@ import os
 import stat
 from pathlib import Path
 
-from slop_guard.git import GitTrustError, run_git_bytes
+from slop_guard.git import GitTrustError, git_top_level, run_git_bytes
 
 _LS_TREE_FIELDS = 3
 _LS_FILES_STAGE_FIELDS = 3
@@ -28,6 +28,26 @@ def git_unmerged_paths(base_dir: Path) -> set[str]:
         for entry in proc.stdout.split(b"\0")
         if b"\t" in entry
     }
+
+
+def git_submodule_dirs(root: Path) -> frozenset[str]:
+    """Return root-relative paths that are submodule (`160000`) entries in the index."""
+    proc = run_git_bytes(root, ["ls-files", "--stage", "-z"])
+    if proc.returncode != 0:
+        if git_top_level(root) is None:
+            return frozenset()
+        error = proc.stderr.decode(errors="replace").strip()
+        msg = f"Failed to list submodule entries: {error}"
+        raise GitTrustError(msg)
+    submodules: set[str] = set()
+    for entry in proc.stdout.split(b"\0"):
+        if b"\t" not in entry:
+            continue
+        header, name = entry.split(b"\t", 1)
+        parts = header.split()
+        if len(parts) == _LS_FILES_STAGE_FIELDS and parts[0] == _SUBMODULE_MODE:
+            submodules.add(os.fsdecode(name))
+    return frozenset(submodules)
 
 
 def git_core_file_mode(base_dir: Path) -> bool:

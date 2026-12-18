@@ -30,7 +30,7 @@ from slop_guard.config import SlopGuardConfig, load_config
 from slop_guard.defaults import APPROVAL_FILENAME
 from slop_guard.findings import Finding
 from slop_guard.git import GitTrustError, rev_parse_commit
-from slop_guard.git_objects import git_entry_at_commit, git_worktree_entry
+from slop_guard.git_objects import git_entry_at_commit, git_submodule_dirs, git_worktree_entry
 
 __all__ = [
     "ApproveStreams",
@@ -52,31 +52,43 @@ class ApproveStreams:
     stderr: TextIO | None = None
 
 
+def _kind_label(*, is_source: bool, is_test: bool) -> str:
+    if is_source and is_test:
+        return "source+test"
+    if is_source:
+        return "source"
+    if is_test:
+        return "test"
+    return "-"
+
+
 def _root_rows(
     config: SlopGuardConfig,
     head: SlopGuardConfig,
     merged_head: SlopGuardConfig,
 ) -> tuple[ManifestRow, ...]:
-    base_roots: set[str] = set()
-    approved_roots: set[str] = set()
     first_adoption = config.policy_path is None and head.policy_path is not None
-    if head.implicit_sources:
-        if not first_adoption:
-            base_roots.update(config.source_roots)
-        approved_roots.update(merged_head.source_roots)
-    if head.implicit_tests:
-        if not first_adoption:
-            base_roots.update(config.test_roots)
-        approved_roots.update(merged_head.test_roots)
-    new_rows = [
-        ManifestRow(path=f"{rel}/", base="-", head="root")
-        for rel in sorted(approved_roots - base_roots, key=lambda item: item.encode("utf-8"))
-    ]
-    removed_rows = [
-        ManifestRow(path=f"{rel}/", base="root", head="-")
-        for rel in sorted(base_roots - approved_roots, key=lambda item: item.encode("utf-8"))
-    ]
-    return (*new_rows, *removed_rows)
+    base_sources = (
+        frozenset(config.source_roots)
+        if head.implicit_sources and not first_adoption
+        else frozenset()
+    )
+    head_sources = frozenset(merged_head.source_roots) if head.implicit_sources else frozenset()
+    base_tests = (
+        frozenset(config.test_roots) if head.implicit_tests and not first_adoption else frozenset()
+    )
+    head_tests = frozenset(merged_head.test_roots) if head.implicit_tests else frozenset()
+    all_roots = sorted(
+        base_sources | head_sources | base_tests | head_tests,
+        key=lambda item: item.encode("utf-8"),
+    )
+    rows: list[ManifestRow] = []
+    for rel in all_roots:
+        base_kind = _kind_label(is_source=rel in base_sources, is_test=rel in base_tests)
+        head_kind = _kind_label(is_source=rel in head_sources, is_test=rel in head_tests)
+        if base_kind != head_kind:
+            rows.append(ManifestRow(path=f"{rel}/", base=base_kind, head=head_kind))
+    return tuple(rows)
 
 
 def _collect_diff_with_head(
@@ -139,23 +151,39 @@ def _try_collect_approved_diff(
         return None
 
 
+def _is_under_submodule(rel: str, submodules: frozenset[str]) -> bool:
+    return any(rel == sub or rel.startswith(f"{sub}/") for sub in submodules)
+
+
 def _approved_head_sources(
     root: Path, config: SlopGuardConfig, head: SlopGuardConfig
 ) -> tuple[SlopGuardConfig, tuple[str, ...]]:
     if not (config.implicit_sources and head.implicit_sources):
         return head, ()
-    existing_baseline = {rel for rel in config.inferred_sources if (root / rel).is_dir()}
+    submodules = git_submodule_dirs(root)
+    existing_baseline = {
+        rel
+        for rel in config.inferred_sources
+        if not _is_under_submodule(rel, submodules) and (root / rel).is_dir()
+    }
     added = tuple(sorted(set(head.source_roots) - set(config.inferred_sources)))
     merged = replace(head, source_roots=tuple(sorted(existing_baseline.union(head.source_roots))))
     return merged, added
 
 
-def _unapproved_findings(n_findings: list[Finding], record: ApprovalReadResult) -> list[Finding]:
+def _unapproved_findings(
+    n_findings: list[Finding],
+    record: ApprovalReadResult,
+    *,
+    compared: bool,
+) -> list[Finding]:
     if not n_findings or record.status == "missing":
         return n_findings
     if record.status == "malformed":
         return [*n_findings, _record_finding(record.error or "malformed record", malformed=True)]
-    return [*n_findings, _record_finding("", malformed=False)]
+    if compared:
+        return [*n_findings, _record_finding("", malformed=False)]
+    return n_findings
 
 
 def _record_finding(reason: str, *, malformed: bool) -> Finding:
@@ -200,9 +228,11 @@ def resolve_protected_changes(
     n_findings = build_protected_findings(root, config, n_entries)
     n_paths = frozenset(entry.path for entry in n_entries)
     record = read_approval_table(root, engine="python")
+    compared = False
     if record.status == "ok" and record.table is not None:
         candidate = _try_collect_approved_diff(root, base_tip, config, trust)
         if candidate is not None:
+            compared = True
             merged_head, head_trust, rows, digest, added = candidate
             if (
                 rows
@@ -211,7 +241,7 @@ def resolve_protected_changes(
             ):
                 allowed = tuple(row.path for row in rows)
                 return merged_head, head_trust, [], allowed, added
-    return config, trust, _unapproved_findings(n_findings, record), (), ()
+    return config, trust, _unapproved_findings(n_findings, record, compared=compared), (), ()
 
 
 def _default_is_tty() -> bool:
@@ -252,7 +282,7 @@ def run_approve(
 
     out.write(f"Protected changes vs {base_ref}:\n")
     for row in rows:
-        out.write(f"  {row.status:<8}  {row.path}\n")
+        out.write(f"  {row.status:<8}  {row.display_target}\n")
     file_rows = [row for row in rows if not row.is_root]
     if file_rows:
         diff_paths = " ".join(shlex.quote(row.path) for row in file_rows)

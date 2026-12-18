@@ -24,6 +24,7 @@ RECORD_HEADER = (
 _DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
 _ENGINES = ("python", "ts")
 _DEFAULT_RECORD_MODE = 0o644
+_ROOT_KINDS = frozenset({"source", "test", "source+test"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,21 +37,34 @@ class ManifestRow:
 
     @property
     def is_root(self) -> bool:
-        """Return True when this row records an inferred root addition or removal."""
-        return self.base == "root" or self.head == "root"
+        """Return True when this row records an inferred root kind change."""
+        return self.base in _ROOT_KINDS or self.head in _ROOT_KINDS
 
     @property
     def status(self) -> str:
         """Describe how the path changed between base and working tree."""
-        if self.base == "-" and self.head == "root":
-            return "new root"
-        if self.base == "root" and self.head == "-":
-            return "removed root"
+        if self.is_root:
+            if self.base == "-":
+                return "new root"
+            if self.head == "-":
+                return "removed root"
+            return "changed root"
         if self.base == "-" and self.head != "-":
             return "added"
         if self.base != "-" and self.head == "-":
             return "deleted"
         return "modified"
+
+    @property
+    def display_target(self) -> str:
+        """Format the path (with root kinds when applicable) for `approve` output."""
+        if not self.is_root:
+            return self.path
+        if self.base == "-":
+            return f"{self.path} ({self.head})"
+        if self.head == "-":
+            return f"{self.path} ({self.base})"
+        return f"{self.path} ({self.base} -> {self.head})"
 
 
 @dataclass(frozen=True, slots=True)

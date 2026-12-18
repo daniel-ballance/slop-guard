@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import IO
 
 _BATCH_FIELDS = 3
-_DIFF_FLAGS: tuple[str, ...] = ("--no-relative", "--ignore-submodules=none")
+_DIFF_FLAGS: tuple[str, ...] = ("--no-relative", "--ignore-submodules=none", "-O/dev/null")
 HARDENED_GIT_FLAGS: tuple[str, ...] = (
     "-c",
     "core.fsmonitor=false",
@@ -316,6 +316,7 @@ def ignore_matches(top: Path, policy_sha: str | None) -> Generator[Callable[[str
             env={**_git_env(), "GIT_FLUSH": "1"},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         ) as proc:
             writer, reader = proc.stdin, proc.stdout
             if writer is None or reader is None:

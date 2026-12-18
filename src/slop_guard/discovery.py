@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
@@ -81,12 +82,22 @@ def is_path_excluded(rel_path: str, exclude_paths: tuple[str, ...]) -> bool:
     ) or any(part in GLOBAL_EXCLUDED_SEGMENTS for part in rel_path.split("/"))
 
 
-def disk_files(root: Path, excludes: tuple[str, ...]) -> tuple[str, ...]:
+def disk_files(
+    root: Path,
+    excludes: tuple[str, ...],
+    *,
+    skip_dirs: AbstractSet[str] = frozenset(),
+) -> tuple[str, ...]:
     """Collect paths for layout inference without following links or entering caches."""
     files: list[str] = []
     for parent, dirs, names in os.walk(root):
         rel = Path(parent).relative_to(root)
-        dirs[:] = [d for d in dirs if not is_path_excluded((rel / d).as_posix(), excludes)]
+        dirs[:] = [
+            d
+            for d in dirs
+            if (child := (rel / d).as_posix()) not in skip_dirs
+            and not is_path_excluded(child, excludes)
+        ]
         files.extend((rel / name).as_posix() for name in names)
     return tuple(files)
 
