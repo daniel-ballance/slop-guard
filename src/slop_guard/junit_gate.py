@@ -150,6 +150,19 @@ def _parse_header_attr(
     return None
 
 
+def _header_agrees(attr: str, declared: int, counted: int) -> bool:
+    """Accept a `tests` header above the named cases, and exact outcome headers.
+
+    pytest adds passing subtests to the suite total without writing a testcase for
+    them. Floors and outcomes are judged on the testcases actually present, so a
+    larger declared total buys nothing. A header with no cases at all stays a
+    mismatch, as does a total below the cases present.
+    """
+    if attr == "tests" and counted > 0:
+        return declared >= counted
+    return declared == counted
+
+
 def _check_declared_headers(
     elem: ET.Element,
     actual: _SubtreeCounts,
@@ -165,7 +178,7 @@ def _check_declared_headers(
     )
     for attr, expected in pairs:
         declared = _parse_header_attr(elem, attr, xml_name, findings)
-        if declared is not None and declared != expected:
+        if declared is not None and not _header_agrees(attr, declared, expected):
             findings.append(
                 _junit_finding(
                     "junit-inconsistent-counts",

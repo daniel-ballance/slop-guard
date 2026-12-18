@@ -62,7 +62,7 @@ The generated workflow pins the last verified release by commit SHA. After mergi
 
 ### Independent test and mutation reports
 
-Generate fresh reports in trusted automation outside the checkout. Use one `--junit` per report. Either supply one `--min-tests` for each in order, or omit all floors to require at least one execution in each. Repeating the same report, including through a hard link, is an error. Case identities must be unique across all suites within one report. Each report must reconcile named test cases with its own headers and have zero skips, errors and failures. A native `unittest` run emits no XML. Run it separately or use an XML runner. Some pytest versions count successful `unittest.subTest` iterations in the header without corresponding cases. Use a consistent reporter instead of editing its counts.
+Generate fresh reports in trusted automation outside the checkout. Use one `--junit` per report. Either supply one `--min-tests` for each in order, or omit all floors to require at least one execution in each. Repeating the same report, including through a hard link, is an error. Case identities must be unique across all suites within one report. Each report must reconcile named test cases with its own headers and have zero skips, errors and failures. A native `unittest` run emits no XML. Run it separately or use an XML runner. pytest counts successful `unittest.subTest` iterations in the header without writing cases for them. A header total above the named cases is accepted. Floors count named cases only. A header without cases, a lower total, or any skip, error or failure count that differs from the cases, blocks.
 
 ```bash
 slop-guard check . --base "$base_sha" --protect-configs \

@@ -207,8 +207,12 @@ def test_mutation_catalog_and_gate_results_agree(capsys):
 
 def test_unittest_subtest_discrepancy_and_anonymous_junit_cases(tmp_path: Path):
     report = tmp_path / "results.xml"
+    report.write_text('<testsuite tests="4"><testcase name="one"/></testsuite>')
+    summary, findings = evaluate_junit_xml(report)
+    assert (summary.tests, findings) == (1, [])
     for xml in (
-        '<testsuite tests="4"><testcase name="one"/></testsuite>',
+        '<testsuite tests="4"/>',
+        '<testsuite tests="1"><testcase name="one"/><testcase name="two"/></testsuite>',
         '<testsuite tests="2"><testcase/><testcase/></testsuite>',
     ):
         report.write_text(xml)

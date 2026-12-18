@@ -104,3 +104,24 @@ def test_report_io_errors_and_hardlinks(tmp_path):
         ["--junit", str(report), "--junit", str(duplicate)],
     ):
         assert main(["check", str(tmp_path), *args]) == 2
+
+
+def test_junit_accepts_pytest_subtest_totals(tmp_path: Path):
+    report = tmp_path / "subtests.xml"
+    header = 'name="pytest" errors="0" failures="0" skipped="0"'
+    report.write_text(
+        f'<testsuites name="pytest tests"><testsuite {header} tests="17">'
+        f"{_make_cases(14)}</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    summary, findings = evaluate_junit_xml(report, min_tests=14)
+    assert summary.tests == 14
+    assert findings == []
+    _, below_floor = evaluate_junit_xml(report, min_tests=15)
+    assert "junit-test-count-drop" in {f.rule for f in below_floor}
+
+    understated = tmp_path / "understated.xml"
+    understated.write_text(
+        f'<testsuite {header} tests="13">{_make_cases(14)}</testsuite>', encoding="utf-8"
+    )
+    assert "junit-inconsistent-counts" in {f.rule for f in evaluate_junit_xml(understated)[1]}

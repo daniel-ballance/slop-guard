@@ -298,7 +298,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "junit-inconsistent-counts": RuleDoc(
         rule="junit-inconsistent-counts",
-        summary="JUnit XML header counts disagree with actual `<testcase>` children or duplicates.",
+        summary="JUnit header counts disagree with the `<testcase>` children, or names repeat.",
         why="Header-only counts or duplicate testcase names can forge test execution metrics.",
         fix="Emit unmodified JUnit XML with unique testcase identities and matching counts.",
         grandfatherable=False,
