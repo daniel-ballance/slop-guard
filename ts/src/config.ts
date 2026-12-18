@@ -69,10 +69,11 @@ export function isUnderAny(relPath: string, prefixes: readonly string[]): boolea
   return false;
 }
 
-function readOptionalFile(filePath: string): string | null {
-  return fs.existsSync(filePath) && fs.statSync(filePath).isFile()
-    ? fs.readFileSync(filePath, "utf8")
-    : null;
+export function readOptionalFile(filePath: string): string | null {
+  const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink())
+    throw new Error("Refusing symlinked policy or configuration input: " + filePath);
+  return stat?.isFile() ? fs.readFileSync(filePath, "utf8") : null;
 }
 
 function extractTsSection(configText: string | null): Record<string, unknown> | null {

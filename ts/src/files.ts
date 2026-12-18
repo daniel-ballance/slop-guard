@@ -254,6 +254,7 @@ export function partitionTreeFiles(
 
   for (const rawPath of [...treePaths].toSorted()) {
     const relPath = normalizeRelPath(rawPath);
+    if (isUnderAny(relPath, config.excludePaths)) continue;
     const ext = path.extname(relPath).toLowerCase();
     if (isUnderAny(relPath, config.testRoots)) {
       if (TS_EXTENSIONS.has(ext) || JS_EXTENSIONS.has(ext)) {

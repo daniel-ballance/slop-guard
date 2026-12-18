@@ -216,7 +216,7 @@ describe("monorepo workspace discovery, co-located tests, dual lockfiles, and ba
       "packages/alpha/package-lock.json": '{"lockfileVersion":3,"packages":{}}\n',
       "packages/alpha/index.ts": "export const ok = 1;\n",
       "scripts/lint-skill/package.json": '{"name":"lint-skill"}\n',
-      "scripts/lint-skill/lint.mjs": "export const lint = () => true;\n",
+      "scripts/lint-skill/lint.mjs": "// @ts-check\nexport const lint = () => true;\n",
       "slop-guard.toml": [
         "[ts]",
         'source_roots = ["packages/alpha", "scripts/lint-skill", "shared"]',
@@ -250,7 +250,7 @@ describe("monorepo workspace discovery, co-located tests, dual lockfiles, and ba
       scanRes.findings.some(
         (f) => f.rule === "no-untyped-js-in-src" && f.path === "scripts/lint-skill/bad.mjs",
       ),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       scanRes.findings.some(
         (f) => f.rule === "no-comments" && f.path === "scripts/lint-skill/bad.mjs",

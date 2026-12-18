@@ -41,3 +41,23 @@ function matchesEntry(tree: PolicyTree, key: string, value: string, rel: string)
   const stat = fs.lstatSync(path.join(tree.root, rel), { throwIfNoEntry: false });
   return Boolean(stat?.isFile() || (!exact && stat?.isDirectory()));
 }
+
+/**
+ * Read files below the physical root without following links in any descendant component.
+ */
+export function diskReader(root: string) {
+  const base = fs.realpathSync(root);
+  return (file: string) => {
+    const full = path.resolve(base, file);
+    if (!full.startsWith(base + path.sep)) return null;
+    let current = base;
+    for (const part of path.relative(base, full).split(path.sep)) {
+      current = path.join(current, part);
+      const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+      if (!stat || stat.isSymbolicLink()) return null;
+      if (current === full) return stat.isFile() ? fs.readFileSync(full, "utf8") : null;
+      if (!stat.isDirectory()) return null;
+    }
+    return null;
+  };
+}

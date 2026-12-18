@@ -18,6 +18,7 @@ export function normalizeRelPath(raw: string): string {
 function workspaceSegments(pattern: string): string[] {
   const parts = normalizeRelPath(pattern).split("/");
   if (
+    parts[0]?.startsWith("!") ||
     path.win32.isAbsolute(pattern) ||
     parts.some(
       (part) =>
@@ -205,7 +206,7 @@ export function detectReactInWorkspace(root: string, workspaceMembers: readonly 
 export function findAncestorPolicyRoot(root: string): string | null {
   if (fs.existsSync(path.join(root, ".git"))) return null;
   let current = path.dirname(path.resolve(root));
-  for (let depth = 0; depth < 8; depth += 1) {
+  for (;;) {
     if (
       fs.existsSync(path.join(current, "slop-guard.toml")) ||
       fs.existsSync(path.join(current, "pnpm-workspace.yaml"))

@@ -201,7 +201,7 @@ it("catches test pattern filters in package scripts", () => {
   ).toEqual(["package.json", "scripts/check.sh", "src/run.ts"]);
 });
 
-it("always parses JS, requires explicit directory grants and checks new JSDoc with tsc", () => {
+it("always parses JS, requires explicit directory grants and leaves type errors to the project compiler", () => {
   const repo = initGitRepo({
     "slop-guard.toml": '[ts]\nallowed_js_paths=["src/exact","src/tool/","src/ok.cjs"]',
     "src/a.ts": "export {};",
@@ -234,7 +234,7 @@ it("always parses JS, requires explicit directory grants and checks new JSDoc wi
   write("tool/new.js", typed + '"bad";');
   expect(
     check().some((f) => f.path === "src/tool/new.js" && f.rule === "no-untyped-js-in-src"),
-  ).toBe(true);
+  ).toBe(false);
   write("tool/new.js", typed + "1;");
   expect(check().filter((f) => f.path === "src/tool/new.js")).toEqual([]);
 });
@@ -276,4 +276,54 @@ it("checks even ignored build output when it is directly imported by production"
   const findings = evaluateCheck(repo, undefined, { baseRef: "HEAD" }).violations;
   expect(findings.find((f) => f.rule === "layer-boundary-violation")?.blocking).toBe(true);
   expect(findings.map((f) => f.rule)).toContain("no-dynamic-eval-outside-shims");
+});
+
+it("checks directory JS grants statically in full and differential scans", () => {
+  const root = initGitRepo({
+    "slop-guard.toml": '[ts]\nallowed_js_paths=["src/"]',
+    "src/existing.mjs": "// @ts-check\nexport const x=1;",
+  });
+  const target = "src/tool.mjs";
+  const good =
+    '// @ts-check\nimport {readFileSync} from "node:fs";import {x} from "./existing.mjs";\n/** Read any input. @returns {string} */\nexport function read(){return readFileSync(process.argv[x],"utf8");}';
+  for (const [text, valid] of [
+    [good, true],
+    [good.slice(13), false],
+    [good.replace("{string}", "{{x:{p:number},y:any[]}}"), false],
+    ...["ignore", "expect-error", "nocheck"].map(
+      (tag) => [good + "\n// @ts-" + tag, false] as const,
+    ),
+  ] as const) {
+    fs.writeFileSync(path.join(root, target), text);
+    for (const options of [{}, { baseRef: "HEAD" }])
+      expect(
+        evaluateCheck(root, undefined, options).violations.some(
+          (f) => f.path === target && f.rule === "no-untyped-js-in-src",
+        ),
+      ).toBe(!valid);
+  }
+});
+
+it("ignores verified headers only and never exempts suppression directives", () => {
+  const source = "export const x=1;";
+  for (const header of ["// generated", "// @ts-ignore"]) {
+    const root = initGitRepo({
+      "src/a.ts": source,
+      "src/b.ts": header + "\n" + source,
+      "slop-guard.toml":
+        '[ts]\n[[ts.generated_copies]]\nsource="src/a.ts"\ntargets=["src/b.ts"]\nheader="' +
+        header +
+        '"',
+    });
+    expect(evaluateCheck(root).violations.map((f) => f.rule)).toEqual(
+      header.includes("ignore") ? ["no-inline-suppression"] : [],
+    );
+    fs.writeFileSync(path.join(root, "src/b.ts"), "// changed\n" + source);
+    expect(evaluateCheck(root).violations.map((f) => f.rule)).toContain("no-comments");
+  }
+});
+
+it("ignores runner filter documentation in production", () => {
+  const root = initGitRepo({ "src/a.ts": 'export const HELP="Do not pass --test-only to CI";' });
+  expect(evaluateCheck(root).violations).toEqual([]);
 });

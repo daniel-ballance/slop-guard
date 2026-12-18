@@ -143,7 +143,7 @@ it("does not lose a second test directory or grant privileges when another direc
   );
 });
 
-it("keeps tracked ignored and excluded files visible, including literal backslashes on Linux", () => {
+it("keeps tracked ignored files visible outside explicit exclusions, including literal backslashes on Linux", () => {
   const root = repo({
     ".gitignore": "dist/\nnode_modules/\n.venv/\n",
     "slop-guard.toml": '[ts]\nexclude_paths=["src/hidden"]',
@@ -167,7 +167,9 @@ it("keeps tracked ignored and excluded files visible, including literal backslas
       "tracked-gitignored-file:dist/ignore.ts",
       "tracked-gitignored-file:src/node_modules/b.ts",
       "no-shadow-tool-config:scripts/.venv/package.json",
-      ...files.filter((f) => f.startsWith("src/")).map((f) => "no-any-outside-shims:" + f),
+      ...files
+        .filter((f) => f.startsWith("src/") && !f.startsWith("src/hidden/"))
+        .map((f) => "no-any-outside-shims:" + f),
     ]),
   );
 });
@@ -204,4 +206,181 @@ it("does not let ignored symlinks hide changes to protected ancestors", () => {
   expect(result.violations).toContainEqual(
     expect.objectContaining({ path: "scripts", rule: "protected-config-modified" }),
   );
+});
+
+it("uses base manifests for grants and still denies head routes to tests", () => {
+  const root = repo({
+    "slop-guard.toml": '[ts]\ndomain_paths=["src"]',
+    "src/clean.ts": "export {};",
+    "src/local.ts": "export {};",
+    "src/b.test.ts": "export {};",
+    "package.json": "{}",
+    "tsconfig.json": "{}",
+  });
+  put(root, {
+    "src/a.ts": 'import "#local";import "@app/clean";import "#bad";',
+    "package.json": '{"imports":{"#local":"./src/clean.ts","#bad":"./src/b.test.ts"}}',
+    "tsconfig.json": '{"compilerOptions":{"paths":{"@app/*":["./src/*.ts"]}}}',
+  });
+  const hits = evaluateCheck(root, undefined, { baseRef: "HEAD" }).violations;
+  expect(hits.filter((f) => f.rule === "domain-purity").map((f) => f.symbol)).toEqual([
+    "#local",
+    "@app/clean",
+    "#bad",
+  ]);
+  expect(hits.some((f) => f.rule === "layer-boundary-violation" && f.blocking)).toBe(true);
+  expect(
+    evaluateCheck(root, undefined, { baseRef: "HEAD", allowConfigChanges: true }).violations.some(
+      (f) => f.symbol === "#local",
+    ),
+  ).toBe(false);
+});
+
+it.each([false, true])(
+  "discloses head extends and ignored files with protectConfigs=%s",
+  (protectConfigs) => {
+    const root = repo({
+      "tsconfig.json": "{}",
+      "slop-guard.toml": '[ts]\nextra_protected_paths=["scripts/"]',
+    });
+    put(root, {
+      ".gitignore": "scripts/secret.sh\n.github/workflows/secret.yml\nmore.json\n",
+      ".github/workflows/secret.yml": "secret",
+      "scripts/secret.sh": "exit 0",
+      "tsconfig.json": '{"extends":["./rules"]}',
+      "rules.json": '{"extends":"./more.json"}',
+      "more.json": "{}",
+    });
+    const files = [
+      ".github/workflows/secret.yml",
+      ".gitignore",
+      "more.json",
+      "rules.json",
+      "scripts/secret.sh",
+      "tsconfig.json",
+    ];
+    const result = evaluateCheck(root, undefined, {
+      baseRef: "HEAD",
+      protectConfigs,
+      allowConfigChanges: true,
+    });
+    expect(result.configChangesAllowed).toEqual(files);
+    expect(result.ok).toBe(true);
+    const denied = evaluateCheck(root, undefined, { baseRef: "HEAD", protectConfigs: true });
+    expect(denied.violations.map((f) => f.path)).toEqual(
+      expect.arrayContaining([".github/workflows/secret.yml", ".gitignore", "scripts/secret.sh"]),
+    );
+  },
+);
+
+it("protects newly discovered workspace configs even without a change to a base manifest", () => {
+  const root = repo({ "package.json": '{"workspaces":["packages/*"]}' });
+  put(root, { "packages/new/package.json": "{}", "packages/new/src/b.ts": "export {};" });
+  const result = evaluateCheck(root, undefined, { baseRef: "HEAD", allowConfigChanges: true });
+  expect(result.configChangesAllowed).toEqual(["packages/new/package.json"]);
+  expect(result.ok).toBe(true);
+});
+
+it.each(["tracked", "untracked", "ignored", "outside git"])(
+  "honors explicit excludes on disk and in snapshots for %s files",
+  (kind) => {
+    const file = "src/vendor/a.ts";
+    const root = repo({
+      "slop-guard.toml": '[ts]\nexclude_paths=["src/vendor"]',
+      ".gitignore": kind === "ignored" ? "src/vendor/" : "",
+    });
+    put(root, { [file]: "export const x:any=1;" });
+    if (kind === "tracked") {
+      git(root, "add", ".");
+      git(root, "commit", "-qm", "vendor");
+    }
+    if (kind === "outside git") {
+      fs.rmSync(path.join(root, ".git"), { recursive: true });
+      put(root, {
+        "node_modules/pkg/package.json": "{}",
+        "src/dist/ignored.ts": "export const x:any=1;",
+      });
+    }
+    const options = kind === "outside git" ? {} : { baseRef: "HEAD" };
+    expect(evaluateCheck(root, undefined, options)).toMatchObject({
+      violations: [],
+      grandfatheredCount: 0,
+      resolvedCount: 0,
+    });
+    expect(evaluateCheck(root).violations).toEqual([]);
+  },
+);
+
+it("finds embedded git metadata in an ignored build tree", () => {
+  const root = repo({ ".gitignore": "dist/" });
+  git(root, "init", "-q", "dist/sub");
+  expect(evaluateCheck(root).violations.map((f) => f.rule)).toContain("no-embedded-git-repo");
+});
+
+it("rejects unsupported negated pnpm workspace patterns on both trees", () => {
+  const root = repo({ "pnpm-workspace.yaml": "packages: ['packages/*','!packages/excluded']" });
+  for (const ref of [undefined, "HEAD"])
+    expect(() => loadConfig(root, ref)).toThrow("!packages/excluded");
+});
+
+it("exempts only allowed tool configs from unscanned code in check and doctor", () => {
+  const root = repo();
+  const nested = "tools/vitest.config.ts";
+  const files = [
+    "stryker.config.mjs",
+    "vitest.config.ts",
+    "vite.config.ts",
+    "playwright.config.ts",
+    ".dependency-cruiser.cjs",
+    nested,
+  ];
+  for (const file of files) put(root, { [file]: "export default {};" });
+  put(root, {
+    "slop-guard.toml": '[ts]\nextra_allowed_tool_configs=["tools/vitest.config.ts"]',
+    "tools/other.ts": "export {};",
+  });
+  const options = { baseRef: "HEAD", protectConfigs: true };
+  expect(
+    evaluateCheck(root, undefined, options)
+      .violations.filter((f) => f.rule === "missing-src-tree")
+      .map((f) => f.path),
+  ).toEqual([nested, "tools/other.ts"].toSorted());
+  const result = evaluateCheck(root, undefined, { ...options, allowConfigChanges: true });
+  expect(result.configChangesAllowed).toEqual([...files, "slop-guard.toml"].toSorted());
+  expect(result.violations.map((f) => f.path)).toEqual(["tools/other.ts"]);
+  expect(runDoctor(root).unscannedCodeFiles).toEqual(["tools/other.ts"]);
+});
+
+it("blocks symlinked allowed configs even on a full scan", () => {
+  const root = repo({ "real.json": "{}" });
+  fs.symlinkSync("real.json", path.join(root, "tsconfig.json"));
+  expect(evaluateCheck(root).violations).toContainEqual(
+    expect.objectContaining({ rule: "escaping-symlink", path: "tsconfig.json", blocking: true }),
+  );
+});
+
+it("discloses a head extends target with no filename extension", () => {
+  const root = repo({ "tsconfig.json": "{}" });
+  put(root, {
+    "tsconfig.json": '{"extends":"./rules"}',
+    rules: '{"compilerOptions":{"strict":true}}',
+  });
+  expect(
+    evaluateCheck(root, undefined, { baseRef: "HEAD", allowConfigChanges: true })
+      .configChangesAllowed,
+  ).toEqual(["rules", "tsconfig.json"]);
+});
+
+it("refuses production re-exports reaching sibling test modules from a member", () => {
+  const root = repo({
+    "packages/a/src/a.ts": "export {};",
+    "packages/b/test/evil.ts": "export const b:any=1;",
+  });
+  put(root, { "packages/a/src/a.ts": 'export { b } from "../../b/test/evil.ts";' });
+  expect(
+    evaluateCheck(path.join(root, "packages/a"), undefined, {
+      baseRef: "HEAD",
+      protectConfigs: true,
+    }).violations,
+  ).toContainEqual(expect.objectContaining({ rule: "layer-boundary-violation", blocking: true }));
 });

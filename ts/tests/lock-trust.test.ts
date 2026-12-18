@@ -182,3 +182,67 @@ it("recognizes unstaged moves whose metadata edit defeats Git similarity detecti
     ),
   ).toContain("protected-config-modified");
 });
+
+it.each([false, true])(
+  "protects edited shim moves regardless of Git similarity, committed=%s",
+  (committed) => {
+    const root = repo('shim_paths=["src/_shims"]');
+    const old = "src/_shims/old.ts";
+    put(root, old, shim("review-by: 2020-01-01"));
+    const baseRef = commit(root);
+    fs.unlinkSync(path.join(root, old));
+    const moved = "src/_shims/moved.ts";
+    put(
+      root,
+      moved,
+      shim("review-by: 2027-02-01").replace("export ", "export  ") +
+        (committed
+          ? Array.from(
+              { length: 15 },
+              (_, i) => "\nexport const padding" + String(i) + "='long enough';",
+            ).join("")
+          : ""),
+    );
+    if (committed) commit(root);
+    const result = evaluateCheck(root, undefined, {
+      baseRef,
+      protectConfigs: true,
+      todayIso: "2026-12-17",
+    });
+    expect(result.violations).toEqual([
+      expect.objectContaining({ path: moved, rule: "protected-config-modified" }),
+    ]);
+  },
+);
+
+it("protects edited moves to ignored shim names without protecting pure deletions", () => {
+  const root = repo('shim_paths=["src/_shims"]');
+  const old = "src/_shims/old.ts";
+  const moved = "src/_shims/hidden.ts";
+  put(root, ".gitignore", moved);
+  put(root, old, shim("review-by: 2020-01-01"));
+  const options = { baseRef: commit(root), protectConfigs: true, todayIso: "2026-12-17" };
+  fs.unlinkSync(path.join(root, old));
+  expect(evaluateCheck(root, undefined, options).ok).toBe(true);
+  put(root, moved, shim("review-by: 2027-02-01") + "\nexport const extra=1;");
+  expect(evaluateCheck(root, undefined, options).violations.map((f) => f.rule)).toContain(
+    "protected-config-modified",
+  );
+  expect(
+    evaluateCheck(root, undefined, { ...options, allowConfigChanges: true }).configChangesAllowed,
+  ).toEqual([moved]);
+});
+
+it("preserves unchanged-body detection across unstaged package changes", () => {
+  const root = repo('shim_paths=["src/_shims"]');
+  const old = "src/_shims/old.ts";
+  put(root, old, shim("review-by: 2020-01-01"));
+  const baseRef = commit(root);
+  fs.unlinkSync(path.join(root, old));
+  put(root, "src/_shims/new.ts", shim("review-by: 2027-02-01").replace("SHIM(dep)", "SHIM(other)"));
+  expect(
+    evaluateCheck(root, undefined, { baseRef, todayIso: "2026-12-17" }).violations.map(
+      (f) => f.rule,
+    ),
+  ).toContain("protected-config-modified");
+});

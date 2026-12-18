@@ -74,7 +74,12 @@ function extraFiles(root: string) {
   };
 }
 
-export function productionGraph(input: GraphInput, list: readonly Manifest[], findings: Finding[]) {
+export function productionGraph(
+  input: GraphInput,
+  policy: readonly Manifest[],
+  list: readonly Manifest[],
+  findings: Finding[],
+) {
   const { discovered, readText, inventory } = input;
   const regular = new Set([
     ...discovered.sourceTsFiles,
@@ -86,6 +91,7 @@ export function productionGraph(input: GraphInput, list: readonly Manifest[], fi
   const parsed = parseFiles(all, readText, findings);
   const resolver = new LocalImports(
     new Set([...all, ...inventory.filter(code)]),
+    policy,
     list,
     input.root ? extraFiles(input.root) : undefined,
   );
@@ -109,6 +115,8 @@ export function productionGraph(input: GraphInput, list: readonly Manifest[], fi
     if (!source) continue;
     sources.push(source);
     for (const edge of resolver.edges(source)) {
+      const escape = edge.possible.find((p) => p === ".." || p.startsWith("../"));
+      if (escape) findings.push(boundary(file, edge.line, escape));
       for (const target of edge.targets) reach(file, edge.line, target);
     }
   }

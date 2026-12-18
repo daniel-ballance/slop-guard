@@ -205,3 +205,115 @@ it.each([
     stdout: expect.stringContaining(text),
   });
 });
+
+it("rejects duplicate base flags with a usage error", () => {
+  const root = repo();
+  expect(capture()(["check", root, "--base", "HEAD", "--base=HEAD"])).toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining("--base"),
+  });
+});
+it.each(["slop-guard.toml", "waivers.toml", "pnpm-lock.yaml"])(
+  "refuses to read linked %s",
+  (file) => {
+    const root = repo();
+    const outside = repo();
+    const target = path.join(outside, "external");
+    fs.writeFileSync(
+      target,
+      file === "pnpm-lock.yaml" ? "lockfileVersion: '9.0'\nimporters: { .: {} }" : "",
+    );
+    fs.symlinkSync(target, path.join(root, file));
+    const run = capture();
+    for (const flags of [[], ["--base", "HEAD", "--allow-config-changes"]]) {
+      expect(run(["check", root, ...flags])).toMatchObject({
+        code: 2,
+        stderr: expect.stringMatching(/symlink/i),
+      });
+    }
+    expect(run(["check", root, "--base", "HEAD"]).code).toBe(file === "pnpm-lock.yaml" ? 2 : 1);
+  },
+);
+
+it("identifies enclosing policy and protects repo-wide untracked changes for independent members", () => {
+  const root = repo("[ts]");
+  const member = path.join(root, "packages/a");
+  fs.mkdirSync(path.join(member, "src"), { recursive: true });
+  fs.writeFileSync(path.join(member, "src/a.ts"), "export {};");
+  const run = capture();
+  for (const flags of [[], ["--base", "HEAD"]])
+    expect(run(["check", member, ...flags])).toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining(root),
+    });
+  fs.writeFileSync(path.join(member, "slop-guard.toml"), "[ts]");
+  fs.mkdirSync(path.join(root, ".github"));
+  fs.writeFileSync(path.join(root, ".github/ci.yml"), "new");
+  expect(run(["check", member, "--base", "HEAD", "--allow-config-changes"]).stderr).toContain(
+    ".github/ci.yml",
+  );
+  fs.writeFileSync(path.join(root, ".gitignore"), ".github/ci.yml\n");
+  expect(run(["check", member, "--base", "HEAD", "--allow-config-changes"]).stderr).toContain(
+    ".github/ci.yml",
+  );
+});
+
+it("discloses approved head-only extends targets on stderr and in JSON", () => {
+  const root = repo();
+  fs.writeFileSync(path.join(root, "tsconfig.json"), '{"extends":"./rules"}');
+  fs.writeFileSync(path.join(root, "rules.json"), "{}");
+  const result = capture()(["check", root, "--base", "HEAD", "--allow-config-changes", "--json"]);
+  expect(result.stderr).toContain("rules.json");
+  expect(result.json).toMatchObject({ config_changes_allowed: ["rules.json", "tsconfig.json"] });
+});
+
+it("batches snapshot reads across unicode, newline paths and embedded newlines", () => {
+  const root = repo();
+  for (let i = 0; i < 40; i++)
+    fs.writeFileSync(
+      path.join(root, "src", String(i) + "é\nfile.ts"),
+      'export const x:any="🌻";\n',
+    );
+  execFileSync("git", ["add", "."], { cwd: root });
+  execFileSync(
+    "git",
+    ["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "inputs"],
+    { cwd: root },
+  );
+  const trace = path.join(root, "trace");
+  vi.stubEnv("GIT_TRACE", trace);
+  try {
+    expect(capture()(["check", root, "--base", "HEAD", "--json"]).json).toMatchObject({
+      grandfathered_count: 40,
+      ok: true,
+    });
+    const log = fs.readFileSync(trace, "utf8");
+    expect(log).toContain("cat-file --batch");
+    expect(log.match(/show-prefix/g)?.length ?? 0).toBeLessThan(20);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("refuses subdirectory defaults after removal of an enclosing base policy", () => {
+  const root = repo("[ts]");
+  const member = path.join(root, "packages/a");
+  fs.mkdirSync(path.join(member, "src"), { recursive: true });
+  fs.writeFileSync(path.join(member, "src/a.ts"), "export {};");
+  fs.unlinkSync(path.join(root, "slop-guard.toml"));
+  expect(capture()(["check", member, "--base", "HEAD"])).toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining(root),
+  });
+});
+
+it("returns a clean diagnostic for malformed or escaping compiler inheritance", () => {
+  const root = repo("[ts]");
+  const run = capture();
+  for (const doc of ["{", '{"extends":"../outside"}']) {
+    fs.writeFileSync(path.join(root, "tsconfig.json"), doc);
+    const result = run(["check", root, "--base", "HEAD", "--allow-config-changes"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).not.toMatch(/\n\s+at /);
+  }
+});

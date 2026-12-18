@@ -160,11 +160,13 @@ function checkDeclaredHeaderCounts(
   node: Record<string, unknown>,
   actual: SubtreeCounts,
   tagLabel: string,
-  xmlPath: string,
-  findings: Finding[],
+  ctx: ReportContext,
 ): void {
+  const { xmlPath, findings } = ctx;
+  const pytest = !ctx.node && tagLabel === "testsuite" && attribute(node, "name") === "pytest";
   const pairs: readonly [string, number, boolean][] = [
     ["@_tests", actual.totalCases, false],
+    ["@_disabled", 0, true],
     ["@_skipped", actual.skippedCases, true],
     ["@_failures", actual.failedCases, true],
     ["@_errors", actual.errorCases, true],
@@ -174,6 +176,7 @@ function checkDeclaredHeaderCounts(
     if (declared === null) {
       continue;
     }
+    if (pytest && attr === "@_tests" && actualVal > 0 && declared > actualVal) continue;
     if (declared !== actualVal) {
       findings.push(
         junitError(
@@ -190,15 +193,6 @@ function checkDeclaredHeaderCounts(
       );
     }
   }
-  const declaredDisabled = parseStrictAttrInt(node, "@_disabled", xmlPath, findings);
-  if (declaredDisabled !== null && declaredDisabled > 0) {
-    findings.push(
-      junitError(
-        xmlPath,
-        `JUnit <${tagLabel}> declared non-zero disabled=${String(declaredDisabled)}.`,
-      ),
-    );
-  }
 }
 
 function evaluateSuiteNode(
@@ -207,7 +201,6 @@ function evaluateSuiteNode(
   parents: readonly string[],
   ctx: ReportContext,
 ): SubtreeCounts {
-  const { xmlPath, findings } = ctx;
   checkOutcome(node, true, ctx);
   const ancestry = [...parents, attribute(node, "name")];
   const totals = tallyDirectTestCases(node, ancestry, ctx);
@@ -224,7 +217,7 @@ function evaluateSuiteNode(
     }
   }
   const header = ctx.node && tagLabel === "testsuite" ? { ...totals, totalCases: direct } : totals;
-  checkDeclaredHeaderCounts(node, header, tagLabel, xmlPath, findings);
+  checkDeclaredHeaderCounts(node, header, tagLabel, ctx);
   return totals;
 }
 
@@ -334,9 +327,11 @@ function evaluateRoot(
     xmlPath,
     findings,
     inventory,
-    node,
+    node: node !== undefined,
     identities: new Set(),
   });
+  if (node !== undefined && node !== totals.totalCases)
+    findings.push(junitError(xmlPath, "Node tests summary disagrees with counted testcases."));
   const summary: JunitSummary = {
     ...totals,
     executedCases: Math.max(0, totals.totalCases - totals.skippedCases),

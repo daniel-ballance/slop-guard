@@ -111,7 +111,6 @@ function localBases(importer: string, spec: string, list: readonly Manifest[]) {
       result.push(...roots(m.file, decoded(target), list));
     }
   }
-  if (!result.length) result.push(posix.join("src", spec.slice(1)));
   return result;
 }
 
@@ -119,6 +118,7 @@ export interface Edge extends SpecifierRef {
   readonly targets: readonly string[];
   readonly possible: readonly string[];
   readonly local: boolean;
+  readonly trustedTarget: boolean;
 }
 
 function packageEntries(data: Record<string, unknown>) {
@@ -137,10 +137,12 @@ export class LocalImports {
   readonly #files: ReadonlySet<string>;
   readonly #byName = new Map<string, string[]>();
   readonly #manifests: readonly Manifest[];
+  readonly #policy: readonly Manifest[];
   readonly #edges = new Map<string, readonly Edge[]>();
   readonly #extra: ((file: string) => boolean) | undefined;
   constructor(
     files: ReadonlySet<string>,
+    policy: readonly Manifest[],
     list: readonly Manifest[],
     extra?: (file: string) => boolean,
   ) {
@@ -152,17 +154,24 @@ export class LocalImports {
       names.push(file);
       this.#byName.set(lower, names);
     }
-    this.#manifests = list;
+    this.#policy = policy;
+    this.#manifests = list === policy ? policy : [...policy, ...list];
   }
 
   resolve(importer: string, raw: string) {
     const spec = decoded(raw);
-    const bases = localBases(importer, spec, this.#manifests);
-    const possible = [...new Set(bases.flatMap(candidates))];
-    const targets = [...new Set(possible.flatMap((p) => this.localFiles(p)))];
-    const local =
-      spec.startsWith(".") || spec.startsWith("#") || spec.startsWith("@/") || targets.length > 0;
-    return { possible: [...new Set([...possible, ...targets])], targets, local };
+    const trusted = localBases(importer, spec, this.#policy).flatMap(candidates);
+    const possible = new Set(trusted);
+    if (this.#manifests !== this.#policy) {
+      for (const p of localBases(importer, spec, this.#manifests).flatMap(candidates))
+        possible.add(p);
+    }
+    if (spec.startsWith("#") && !possible.size)
+      for (const p of candidates(posix.join("src", spec.slice(1)))) possible.add(p);
+    const targets = [...new Set([...possible].flatMap((p) => this.localFiles(p)))];
+    const local = spec.startsWith(".") || spec.startsWith("#") || spec.startsWith("@/");
+    const trustedTarget = trusted.some((p) => this.localFiles(p).length > 0);
+    return { possible: [...new Set([...possible, ...targets])], targets, local, trustedTarget };
   }
 
   private localFiles(file: string) {
@@ -193,8 +202,17 @@ export class LocalImports {
           result.set(p, file);
         if (raw.includes("*")) this.includeExport(result, file, target);
       }
-      for (const item of strings(data["files"]))
-        this.includePattern(result, file, posix.join(dir, item).replace(/\/$/, ""));
+      const shipped = new Set<string>();
+      for (const item of strings(data["files"])) {
+        const exclude = item.startsWith("!");
+        const pattern = posix.join(dir, exclude ? item.slice(1) : item).replace(/\/$/, "");
+        for (const p of this.#files) {
+          if (!matches(p, pattern)) continue;
+          if (exclude) shipped.delete(p);
+          else shipped.add(p);
+        }
+      }
+      for (const p of shipped) result.set(p, file);
     }
     return result;
   }
@@ -202,8 +220,5 @@ export class LocalImports {
     const [prefix = "", suffix = ""] = pattern.split("*");
     for (const p of this.#files)
       if (p.startsWith(prefix) && p.endsWith(suffix)) result.set(p, file);
-  }
-  private includePattern(result: Map<string, string>, file: string, pattern: string) {
-    for (const p of this.#files) if (matches(p, pattern)) result.set(p, file);
   }
 }

@@ -2,20 +2,13 @@
  * Shadow tool config, embedded-git, tracked-gitignored file, and protected rubric diff checks.
  */
 
-import { protectExtends } from "./config-extends.ts";
-import { weakenedShimPaths } from "./shim-metadata.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { diskExclusions } from "../files-visibility.ts";
 import { isUnderAny, normalizeRelPath, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import { isRecord } from "../syntax.ts";
-import {
-  gitShowOptionalAtCommit,
-  gitDiffChangedPaths,
-  listGitTreeFiles,
-  listTrackedGitignoredFiles,
-} from "../git.ts";
+import { listTrackedGitignoredFiles } from "../git.ts";
 
 const SHADOW_CONFIG_PATTERNS: readonly RegExp[] = [
   /^tsconfig.*\.json$/i,
@@ -110,12 +103,33 @@ function hasUnapprovedOverrides(ctx: ConfigWalkContext, rel: string, entry: fs.D
   );
 }
 
+function protectedLink(ctx: ConfigWalkContext, childRel: string, entry: fs.Dirent) {
+  return (
+    entry.isSymbolicLink() &&
+    (ctx.allowedSet.has(childRel) ||
+      ctx.config.protectedPaths.some((p) => p === childRel || p.startsWith(childRel + "/")))
+  );
+}
+
 function handleConfigEntry(ctx: ConfigWalkContext, relDir: string, entry: fs.Dirent): void {
   const childRel = relDir.length === 0 ? entry.name : normalizeRelPath(`${relDir}/${entry.name}`);
-  if (ctx.excluded(childRel)) {
+  if (protectedLink(ctx, childRel, entry)) {
+    ctx.findings.push(
+      createFinding({
+        rule: "escaping-symlink",
+        path: childRel,
+        line: 1,
+        blocking: true,
+        message: "Protected configuration must not traverse a symlink: " + childRel,
+      }),
+    );
     return;
   }
-  if (entry.isDirectory() && !entry.isSymbolicLink()) {
+  if (ctx.excluded(childRel)) {
+    if (entry.isDirectory() && entry.name !== ".git") checkExcludedGit(ctx, childRel);
+    return;
+  }
+  if (entry.isDirectory()) {
     walkConfigsInDir(ctx, childRel);
     return;
   }
@@ -126,6 +140,18 @@ function handleConfigEntry(ctx: ConfigWalkContext, relDir: string, entry: fs.Dir
     (!ctx.allowedSet.has(childRel) || hasUnapprovedOverrides(ctx, childRel, entry))
   ) {
     pushShadowFinding(ctx.findings, childRel);
+  }
+}
+
+function checkExcludedGit(ctx: ConfigWalkContext, dir: string) {
+  const queue = [dir];
+  for (const rel of queue) {
+    const entries = fs.readdirSync(path.join(ctx.root, rel), { withFileTypes: true });
+    if (entries.some((e) => e.name === ".git")) {
+      walkConfigsInDir(ctx, rel);
+      continue;
+    }
+    for (const e of entries) if (e.isDirectory()) queue.push(rel + "/" + e.name);
   }
 }
 
@@ -230,7 +256,11 @@ export function checkShadowToolConfigsInTree(
   for (const rawPath of [...treePaths].toSorted()) {
     const relPath = normalizeRelPath(rawPath);
     const baseName = path.posix.basename(relPath);
-    if (isShadowConfigName(baseName, relPath) && !allowedSet.has(relPath)) {
+    if (
+      !isUnderAny(relPath, config.excludePaths) &&
+      isShadowConfigName(baseName, relPath) &&
+      !allowedSet.has(relPath)
+    ) {
       pushShadowFinding(findings, relPath);
     }
   }
@@ -255,84 +285,4 @@ export function checkTrackedGitignoredFiles(root: string): readonly Finding[] {
     );
   }
   return findings;
-}
-
-function changedPolicy(root: string, commit: string, file: string): boolean {
-  const dest = path.join(root, file);
-  const stat = fs.lstatSync(dest, { throwIfNoEntry: false });
-  const previous = gitShowOptionalAtCommit(root, commit, file);
-  if (!stat) return previous !== null;
-  return !stat.isFile() || previous !== fs.readFileSync(dest, "utf8");
-}
-
-function checkProtectedAncestors(
-  root: string,
-  paths: readonly string[],
-  base: ReadonlySet<string>,
-  changed: Set<string>,
-): void {
-  for (const file of paths) {
-    let prefix = "";
-    for (const part of file.split("/")) {
-      prefix = path.posix.join(prefix, part);
-      const stat = fs.lstatSync(path.join(root, prefix), { throwIfNoEntry: false });
-      if (!stat) break;
-      if (stat.isDirectory()) continue;
-      if (!base.has(prefix)) changed.add(prefix);
-      break;
-    }
-  }
-}
-
-/**
- * Flag modifications to protected rubric/config/workflow paths relative to `baseSha` (scoped + repo-wide).
- */
-export function checkProtectedConfigChanges(
-  root: string,
-  baseSha: string,
-  config: SlopGuardConfig,
-  protectConfigs: boolean,
-): readonly Finding[] {
-  const changed = gitDiffChangedPaths(root, baseSha);
-  const policies = ["slop-guard.toml", "waivers.toml"];
-  const files = listGitTreeFiles(root, baseSha);
-  const paths = protectConfigs
-    ? [...protectExtends(root, baseSha, files, config.protectedPaths)]
-    : [];
-  const candidates = new Set(changed.scoped);
-  const tracked = new Set(files);
-  const weakened = weakenedShimPaths(root, baseSha, config, changed.scoped, tracked);
-  checkProtectedAncestors(root, paths, tracked, candidates);
-  for (const file of policies) {
-    if (!candidates.has(file) && changedPolicy(root, baseSha, file)) {
-      candidates.add(file);
-    }
-  }
-  if (protectConfigs) {
-    for (const file of changed.repoWide) candidates.add(file);
-  }
-  return [...candidates]
-    .filter(
-      (file) =>
-        weakened.has(file) ||
-        policies.includes(file) ||
-        isUnderAny(file, paths) ||
-        paths.some((protectedPath) => protectedPath.startsWith(file + "/")),
-    )
-    .toSorted()
-    .map((file) =>
-      createFinding({
-        rule: "protected-config-modified",
-        path: file,
-        line: 1,
-        blocking: true,
-        message: weakened.has(file)
-          ? "A surviving shim weakened or removed its retirement trigger. Restore it or obtain owner review and re-run with --allow-config-changes."
-          : file === "slop-guard.toml" &&
-              !config.hasTsPolicy &&
-              fs.existsSync(path.join(root, file))
-            ? "The base has no slop-guard policy for TypeScript. This looks like first adoption. An owner should review slop-guard.toml and re-run with --allow-config-changes."
-            : `Protected rubric/config path '${file}' modified without --allow-config-changes.`,
-      }),
-    );
 }

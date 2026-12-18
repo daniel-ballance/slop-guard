@@ -103,18 +103,28 @@ export function nodeSummary(
   comments: readonly unknown[],
   xmlPath: string,
   findings: Finding[],
-): boolean {
-  let node = false;
+): number | undefined {
+  const counts = new Map<string, number>();
   for (const comment of comments) {
     if (typeof comment !== "string") continue;
     const match =
       /^\s*(tests|suites|pass|fail|cancelled|skipped|todo|exit[_ -]?(?:code|status))\s*[:=]?\s*(-?\d+)\s*$/i.exec(
         comment,
       );
-    if (!match) continue;
-    if (match[1] === "tests") node = true;
-    if (!/^(?:tests|suites|pass)$/.test(match[1] ?? "") && Number(match[2]) !== 0)
+    if (!match?.[1]) continue;
+    const key = match[1].toLowerCase();
+    const value = Number(match[2]);
+    if (
+      counts.has(key) ||
+      !Number.isSafeInteger(value) ||
+      value < 0 ||
+      (!["tests", "suites", "pass"].includes(key) && value !== 0)
+    )
       findings.push(junitError(xmlPath, "Runner reported " + comment.trim()));
+    counts.set(key, value);
   }
-  return node;
+  const tests = counts.get("tests");
+  const pass = counts.get("pass");
+  if (tests !== pass) findings.push(junitError(xmlPath, "Node pass count must equal tests."));
+  return tests ?? pass;
 }

@@ -56,7 +56,7 @@ function runCheckCommand(argv: readonly string[]): number {
     args: [...argv],
     allowPositionals: true,
     options: {
-      base: { type: "string" },
+      base: { type: "string", multiple: true },
       junit: { type: "string", multiple: true },
       "min-tests": { type: "string", multiple: true },
       "stryker-report": { type: "string", multiple: true },
@@ -68,8 +68,9 @@ function runCheckCommand(argv: readonly string[]): number {
   });
 
   const targetRoot = resolveTargetDir(singleArgument(positionals));
+  if ((values.base?.length ?? 0) > 1) throw new Error("--base may only be supplied once.");
   const result = evaluateCheck(targetRoot, undefined, {
-    baseRef: values.base ?? null,
+    baseRef: values.base?.[0] ?? null,
     protectConfigs: values["protect-configs"],
     allowConfigChanges: values["allow-config-changes"],
   });

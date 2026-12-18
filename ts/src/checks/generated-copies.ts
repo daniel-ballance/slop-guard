@@ -40,9 +40,9 @@ export function verifiedCopies(
   files: readonly ParsedSource[],
   declarations: readonly GeneratedCopy[],
   findings: Finding[],
-): ReadonlySet<string> {
+): ReadonlyMap<string, string> {
   const contents = new Map(files.map((f) => [f.relPath, f.text]));
-  const verified = new Set<string>();
+  const verified = new Map<string, string>();
   for (const { source, targets, header } of declarations) {
     const text = contents.get(source);
     for (const target of targets) {
@@ -51,7 +51,7 @@ export function verifiedCopies(
         !text.includes("\uFFFD") &&
         contents.get(target) === (header ? header + "\n" : "") + text
       )
-        verified.add(target);
+        verified.set(target, header);
       else
         findings.push(
           createFinding({

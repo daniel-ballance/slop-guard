@@ -88,6 +88,7 @@ describe("audit P0/P1 trust boundary, discovery, and config hardening", () => {
 
   it("closes hidden-file bypasses: root-anchored excludes, symlinks, shim JS, colocated tests, src->tests", () => {
     const root = makeTempDir("sg-ts-hidden-files-");
+    initGitRepo(root);
     const outside = makeTempDir("sg-ts-outside-");
     writeFiles(outside, { "escape.ts": "export const leaked: any = 1;\n" });
     writeFiles(root, {

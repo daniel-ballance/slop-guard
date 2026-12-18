@@ -222,3 +222,20 @@ it("rejects init targets below a symlinked parent", () => {
   );
   expect(fs.readdirSync(path.join(real, "nested"))).toEqual(["src"]);
 });
+
+it("uses the released action pin in generated and reference workflows", () => {
+  const root = makeTempRepo({ "src/a.ts": "export {};" });
+  applyInit(root, { includeGithub: true });
+  const expected = "daniel-ballance/slop-guard/ts@abc26aaa577d0a17653c937bc291f396dab2623f";
+  for (const file of [
+    path.join(root, ".github/workflows/slop-guard-ts.yml"),
+    path.resolve(import.meta.dirname, "../../reference-ts/.github/workflows/ci.yml"),
+  ])
+    expect(fs.readFileSync(file, "utf8")).toContain(expected);
+});
+
+it("protects the packaged composite action in the scanner policy", () => {
+  expect(loadConfig(path.resolve(import.meta.dirname, "..")).protectedPaths).toContain(
+    "action.yml",
+  );
+});

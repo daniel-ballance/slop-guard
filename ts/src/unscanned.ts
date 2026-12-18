@@ -20,7 +20,11 @@ const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
 ]);
 
 function isCoveredByRoots(relPath: string, config: SlopGuardConfig): boolean {
-  return isUnderAny(relPath, config.sourceRoots) || isUnderAny(relPath, config.testRoots);
+  return (
+    config.allowedToolConfigs.includes(relPath) ||
+    isUnderAny(relPath, config.sourceRoots) ||
+    isUnderAny(relPath, config.testRoots)
+  );
 }
 
 function processUnscannedEntry(

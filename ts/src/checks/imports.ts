@@ -92,22 +92,20 @@ function checkDomainModuleImports(
   const findings: Finding[] = [];
   for (const edge of imports) {
     const { spec, line } = edge;
-    if (edge.local) {
-      const inDomain =
-        edge.targets.length > 0 && edge.targets.every((p) => isUnderAny(p, config.domainPaths));
-      if (!inDomain) {
-        findings.push(
-          createFinding({
-            rule: "domain-purity",
-            path: parsed.relPath,
-            line,
-            symbol: spec,
-            message: `Domain module imported '${spec}' outside configured \`domain_paths\`.`,
-          }),
-        );
-      }
+    const outside = edge.targets.some((p) => !isUnderAny(p, config.domainPaths));
+    if (outside || (edge.local && !edge.trustedTarget)) {
+      findings.push(
+        createFinding({
+          rule: "domain-purity",
+          path: parsed.relPath,
+          line,
+          symbol: spec,
+          message: `Domain module imported '${spec}' outside configured \`domain_paths\`.`,
+        }),
+      );
       continue;
     }
+    if (edge.local) continue;
     const pkgRoot = extractPackageRoot(spec);
     if (!allowedSet.has(pkgRoot) && !allowedSet.has(spec)) {
       findings.push(

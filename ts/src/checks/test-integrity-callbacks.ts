@@ -26,16 +26,33 @@ export function filters(text: string) {
   return /(?:^|[\s="'])--test-(?:skip-pattern|name-pattern|only)(?:[=\s"']|$)/.test(text);
 }
 
+function processObject(node: AstNode | null, b: Bindings) {
+  if (!node) return false;
+  const obj = b.value(node);
+  return (
+    nameOf(obj) === "process" ||
+    b.imported(obj, ["process"]) === "default" ||
+    (staticMemberName(obj) === "process" && nameOf(getNodeProp(obj, "object")) === "globalThis")
+  );
+}
+
+function exits(callee: AstNode, b: Bindings) {
+  const fn = b.value(callee);
+  if (staticMemberName(fn) === "exit") return processObject(getNodeProp(fn, "object"), b);
+  if (b.imported(fn, ["process"]) === "exit") return true;
+  const prop = b.declaration(fn);
+  if (prop?.type !== "Property" || nameOf(getNodeProp(prop, "key")) !== "exit") return false;
+  const pattern = b.parent.get(prop);
+  const decl = pattern && b.parent.get(pattern);
+  return !!decl && processObject(getNodeProp(decl, "init"), b);
+}
+
 function checkExit(node: AstNode, b: Bindings): boolean {
   const callee = getNodeProp(node, "callee");
-  if (
-    !callee ||
-    staticMemberName(callee) !== "exit" ||
-    nameOf(getNodeProp(callee, "object")) !== "process"
-  )
-    return false;
+  if (!callee || !exits(callee, b)) return false;
   const arg = getNodeArrayProp(node, "arguments")[0];
-  return !arg || b.value(arg)["value"] === 0;
+  const code = arg && b.value(arg)["value"];
+  return typeof code !== "number" || code === 0;
 }
 
 function emptyTable(node: AstNode, b: Bindings) {
@@ -91,17 +108,24 @@ function callees(node: AstNode): AstNode[] {
 export function runnerChecks(parsed: ParsedSource, b: Bindings): Finding[] {
   const ctx = new RunnerBindings(b);
   const calls: { node: AstNode; callee: AstNode }[] = [];
-  const findings: Finding[] = [];
+  const findings = sourceScriptFilters(parsed);
   for (const node of b.parent.keys()) {
-    if (node.type === "Literal" && typeof node["value"] === "string" && filters(node["value"]))
-      findings.push(skip(parsed, node, "runner filter", node["value"]));
     if (node.type !== "CallExpression" && node.type !== "TaggedTemplateExpression") continue;
     if (checkExit(node, b)) findings.push(skip(parsed, node, "process.exit", ctx.identity(node)));
     for (const callee of callees(node)) {
       calls.push({ node, callee });
-      if (ctx.method(callee) === "runner") ctx.register(node, parsed.text);
     }
   }
+  const registered = new Set<AstNode>();
+  let size = 0;
+  do {
+    size = ctx.contexts.size;
+    for (const { node, callee } of calls) {
+      if (registered.has(node) || ctx.method(callee) !== "runner") continue;
+      registered.add(node);
+      ctx.register(node, parsed.text);
+    }
+  } while (ctx.contexts.size > size);
   for (const { node, callee } of calls) {
     const method = ctx.method(callee);
     if (method) findings.push(...checkMethod(node, method, ctx, parsed));
@@ -109,14 +133,48 @@ export function runnerChecks(parsed: ParsedSource, b: Bindings): Finding[] {
   return findings;
 }
 
+const SPAWN = new Set([
+  "spawn",
+  "spawnSync",
+  "exec",
+  "execSync",
+  "execFile",
+  "execFileSync",
+  "fork",
+]);
+
+function filterInputs(node: AstNode, b: Bindings) {
+  if (node.type === "CallExpression") {
+    const callee = getNodeProp(node, "callee");
+    if (!callee) return [];
+    const name =
+      b.imported(callee, ["child_process"]) ?? staticMemberName(callee) ?? nameOf(callee);
+    return SPAWN.has(name) ? getNodeArrayProp(node, "arguments") : [];
+  }
+  return environmentInputs(node);
+}
+
+function environmentInputs(node: AstNode) {
+  const assignment = node.type === "AssignmentExpression";
+  if (!assignment && node.type !== "Property") return [];
+  const key = getNodeProp(node, assignment ? "left" : "key");
+  const value = getNodeProp(node, assignment ? "right" : "value");
+  return value && key && (staticMemberName(key) ?? nameOf(key)) === "NODE_OPTIONS" ? [value] : [];
+}
+
 export function sourceScriptFilters(parsed: ParsedSource) {
   const b = bindingsFor(parsed.program);
   const result: Finding[] = [];
-  for (const [node, parent] of b.parent) {
-    if (parent.type === "BinaryExpression" && parent["operator"] === "+") continue;
-    if (!["Literal", "TemplateLiteral", "BinaryExpression"].includes(node.type)) continue;
-    const value = b.string(node);
-    if (value && filters(value)) result.push(skip(parsed, node, "runner filter", value));
+  for (const node of b.parent.keys()) {
+    const args = filterInputs(node, b);
+    for (const arg of args) {
+      const v = b.value(arg);
+      const items = v.type === "ArrayExpression" ? getNodeArrayProp(v, "elements") : [v];
+      for (const item of items) {
+        const value = b.string(item);
+        if (value && filters(value)) result.push(skip(parsed, node, "runner filter", value));
+      }
+    }
   }
   return result;
 }

@@ -64,23 +64,26 @@ function body(parsed: ParsedSource): string {
   return parsed.text.slice(extractLeadingJsDoc(parsed) === null ? 0 : first?.end).trim();
 }
 
-function unstagedMoves(
-  root: string,
-  added: readonly string[],
-  deleted: ReadonlyMap<string, Trigger>,
-  paths: Set<string>,
-): void {
-  if (!deleted.size) return;
-  for (const file of added) {
-    const head = readHead(root, file);
-    if (!head) continue;
-    const before = deleted.get(body(head));
-    if (before && weakened(before, trigger(head))) paths.add(file);
-  }
+function priorShim(root: string, sha: string, file: string, files: ReadonlySet<string>) {
+  if (!files.has(file)) return null;
+  const text = gitShowOptionalAtCommit(root, sha, file);
+  if (!text) return null;
+  const parsed = parseSource(file, text);
+  const before = trigger(parsed);
+  return before && { before, body: body(parsed) };
+}
+
+function matchesDeletion(
+  head: ParsedSource,
+  packages: ReadonlySet<string>,
+  bodies: ReadonlySet<string>,
+) {
+  const after = trigger(head);
+  return (after && packages.has(after.pkg)) || bodies.has(body(head));
 }
 
 /**
- * Follow Git renames, then match unchanged implementations for unstaged moves and short files.
+ * Pair edited moves by package even when Git cannot recognize the rename.
  */
 export function weakenedShimPaths(
   root: string,
@@ -92,24 +95,25 @@ export function weakenedShimPaths(
   const paths = new Set<string>();
   if (!config.shimPaths.length) return paths;
   const renames = gitDiffRenames(root, baseSha);
-  const deleted = new Map<string, Trigger>();
-  const added: string[] = [];
+  const shim = (file: string) =>
+    isUnderAny(file, config.shimPaths) && /\.(?:[cm]?[jt]sx?|svelte)$/i.test(file);
+  const deleted = new Set<string>();
+  const bodies = new Set<string>();
+  const surviving = new Map<string, ParsedSource>();
   for (const file of changed) {
     const old = renames.get(file) ?? file;
-    if (!isUnderAny(old, config.shimPaths) || !/\.(?:[cm]?[jt]sx?|svelte)$/i.test(old)) continue;
-    if (!files.has(old)) {
-      added.push(file);
-      continue;
-    }
-    const text = gitShowOptionalAtCommit(root, baseSha, old);
-    if (!text) continue;
-    const parsed = parseSource(old, text);
-    const before = trigger(parsed);
-    if (!before) continue;
+    if (!shim(old)) continue;
     const head = readHead(root, file);
-    if (!head) deleted.set(body(parsed), before);
-    else if (weakened(before, trigger(head))) paths.add(file);
+    if (head) surviving.set(file, head);
+    const prior = priorShim(root, baseSha, old, files);
+    if (!prior) continue;
+    if (!head) {
+      deleted.add(prior.before.pkg);
+      bodies.add(prior.body);
+    } else if (weakened(prior.before, trigger(head))) paths.add(file);
   }
-  unstagedMoves(root, added, deleted, paths);
+  for (const [file, head] of surviving) {
+    if (matchesDeletion(head, deleted, bodies)) paths.add(file);
+  }
   return paths;
 }

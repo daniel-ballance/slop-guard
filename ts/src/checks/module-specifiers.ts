@@ -5,7 +5,7 @@ import {
   type AstNode,
   type ParsedSource,
 } from "../syntax.ts";
-import { bindingsFor, nameOf } from "./bindings.ts";
+import { bindingsFor, nameOf, type Bindings } from "./bindings.ts";
 
 function sourceOf(node: AstNode): AstNode | null {
   if (
@@ -24,6 +24,16 @@ function sourceOf(node: AstNode): AstNode | null {
   return null;
 }
 
+function moduleName(expr: AstNode, b: Bindings) {
+  const value = b.string(expr);
+  if (value !== null) return value;
+  const id = b.binding(expr);
+  const decl = id && b.parent.get(id);
+  if (!id || decl?.type !== "VariableDeclarator" || b.parent.get(decl)?.["kind"] !== "let")
+    return null;
+  return b.string(getNodeProp(decl, "init"));
+}
+
 export interface SpecifierRef {
   readonly spec: string;
   readonly line: number;
@@ -37,7 +47,7 @@ export function collectModuleSpecifiers(parsed: ParsedSource): readonly Specifie
   for (const node of bindings.parent.keys()) {
     const expr = sourceOf(node);
     if (!expr) continue;
-    const spec = bindings.string(expr);
+    const spec = moduleName(expr, bindings);
     if (spec !== null)
       results.push({ spec, line: offsetToLine(parsed.lineStarts, node.start ?? 0) });
   }

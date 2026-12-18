@@ -121,3 +121,50 @@ it("reports each suppression once when a test module also receives production ch
   });
   expect(findings.filter((f) => f.rule === "no-inline-suppression")).toHaveLength(1);
 });
+
+it("never grants builtins or external packages via paths or package names", () => {
+  const hits = scan({
+    "slop-guard.toml": '[ts]\ndomain_paths=["src"]',
+    "src/a.ts": 'import "fs";import "child_process";import "impure";',
+    "src/clean.ts": "export {};",
+    "package.json": '{"name":"fs","exports":"./src/clean.ts","dependencies":{"impure":"1.0.0"}}',
+    "tsconfig.json":
+      '{"compilerOptions":{"paths":{"child_process":["./src/clean.ts"],"impure":["./src/clean.ts"]}}}',
+  });
+  expect(hits.filter((f) => f.rule === "domain-purity").map((f) => f.symbol)).toEqual([
+    "fs",
+    "child_process",
+    "impure",
+  ]);
+});
+
+it.each([
+  'export * from "../../b/test/evil.ts";',
+  'let p="../b.test.ts";export const load=()=>import(p);',
+])("blocks unverifiable production edge %s", (code) => {
+  const hits = scan({
+    "slop-guard.toml": '[ts]\nbootstrap_paths=["src"]',
+    "src/a.ts": code,
+    "b.test.ts": "export {};",
+  });
+  expect(hits).toContainEqual(
+    expect.objectContaining({ rule: "layer-boundary-violation", blocking: true }),
+  );
+});
+
+it("applies files negations only to shipped files, preserving explicit entrypoints", () => {
+  const hits = scan({
+    "package.json": '{"files":["src","!src/**/*.test.ts"],"main":"./src/entry.test.ts"}',
+    "src/a.ts": "export {};",
+    "src/a.test.ts": 'import test from "node:test";',
+    "src/entry.test.ts": "export {};",
+    "src/dir/b.test.ts": "export {};",
+    "src/c.spec.ts": "export {};",
+  });
+  expect(
+    hits
+      .filter((f) => f.rule === "layer-boundary-violation")
+      .map((f) => f.symbol)
+      .toSorted(),
+  ).toEqual(["src/c.spec.ts", "src/entry.test.ts"]);
+});

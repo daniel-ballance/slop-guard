@@ -98,6 +98,18 @@ export class Bindings {
     }
     return undefined;
   }
+  declaration(node: AstNode) {
+    const id = this.binding(node);
+    return id ? this.parent.get(id) : undefined;
+  }
+  imported(node: AstNode, modules: readonly string[]) {
+    const item = this.declaration(node);
+    if (!item?.type.startsWith("Import")) return null;
+    const parent = this.parent.get(item);
+    const source = parent && staticStringValue(getNodeProp(parent, "source"));
+    if (!source || !modules.includes(source.replace(/^node:/, ""))) return null;
+    return nameOf(getNodeProp(item, "imported")) || "default";
+  }
   value(node: AstNode): AstNode {
     let current = unwrapExpr(node);
     const seen = new Set<AstNode>();

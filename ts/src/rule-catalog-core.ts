@@ -198,7 +198,7 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
     "no-untyped-js-in-src",
     "Untyped JavaScript file found under TypeScript source roots.",
     "Plain `.js`/`.jsx`/`.mjs`/`.cjs` files in TypeScript source roots evade strict TypeScript checking.",
-    "Migrate the module to TypeScript, move scripts out of `source_roots`, or grant exact paths (trailing slash for existing directory contents) in `[ts].allowed_js_paths`.",
+    "Migrate the module to TypeScript, move scripts out of `source_roots`, or grant exact paths (trailing slash for directories with leading // @ts-check and no type escapes) in `[ts].allowed_js_paths`.",
     true,
   ],
   [

@@ -62,7 +62,13 @@ function normalizeStrykerFileKey(rawKey: string, repoRoot: string | null): strin
   const key = rawKey.replaceAll("\\", "/");
   if (key.split("/").includes("..") || key.includes("\0")) return "..";
   if (repoRoot === null) return path.posix.normalize(key);
-  return path.relative(repoRoot, path.resolve(repoRoot, key)).replaceAll("\\", "/");
+  const root = fs.realpathSync(repoRoot);
+  const absolute = path.resolve(root, key);
+  const file =
+    root !== path.resolve(repoRoot) && absolute.startsWith(path.resolve(repoRoot) + path.sep)
+      ? path.resolve(root, path.relative(repoRoot, absolute))
+      : absolute;
+  return path.relative(root, file).replaceAll("\\", "/");
 }
 
 function checkReportedSourceFreshness(

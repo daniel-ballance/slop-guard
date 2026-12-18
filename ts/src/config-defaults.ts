@@ -127,6 +127,7 @@ export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
   ".pnpmfile.cjs",
   "pnpm-lock.yaml",
   "package-lock.json",
+  ".gitignore",
   ".eslintignore",
   ".prettierignore",
   "scripts/check.ts",
@@ -149,20 +150,7 @@ export const DEPENDENCY_SEGMENTS: ReadonlySet<string> = new Set([
   "node_modules",
 ]);
 
-export const DEFAULT_EXCLUDE_PATHS: readonly string[] = [
-  ".git",
-  ".hg",
-  ".stryker-tmp",
-  "artifacts",
-  "build",
-  "coverage",
-  "dist",
-  "migrations",
-  "node_modules",
-  "out",
-  "reports",
-  "target",
-];
+export const DEFAULT_EXCLUDE_PATHS: readonly string[] = [".git", "migrations"];
 
 export const DEFAULT_DOMAIN_ALLOWED_IMPORTS: readonly string[] = ["zod"];
 

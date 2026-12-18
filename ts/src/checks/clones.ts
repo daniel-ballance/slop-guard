@@ -2,7 +2,6 @@
  * Cross-file duplicated code block detection (`no-duplicate-blocks`).
  */
 
-import { verifiedCopies } from "./generated-copies.ts";
 import type { SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import type { ParsedSource } from "../syntax.ts";
@@ -20,6 +19,7 @@ function isSubstantiveCodeLine(normalized: string, minLength: number): boolean {
 export function checkDuplicateBlocks(
   parsedFiles: readonly ParsedSource[],
   config: SlopGuardConfig,
+  verified: ReadonlyMap<string, string>,
 ): readonly Finding[] {
   const windowSize = config.cloneWindowLines;
   const minLineLen = config.minCloneLineLength;
@@ -27,7 +27,6 @@ export function checkDuplicateBlocks(
   const findings: Finding[] = [];
   const reportedBlocks = new Set<string>();
 
-  const verified = verifiedCopies(parsedFiles, config.generatedCopies, findings);
   for (const parsed of parsedFiles) {
     if (verified.has(parsed.relPath)) continue;
     const cleanLines: { readonly text: string; readonly line: number }[] = [];

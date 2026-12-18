@@ -1,8 +1,17 @@
-import { checkProtectedConfigChanges } from "./checks/configs.ts";
-import { loadConfig, type SlopGuardConfig } from "./config.ts";
+import { checkProtectedConfigChanges } from "./checks/protected-changes.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { findAncestorPolicyRoot, loadConfig, type SlopGuardConfig } from "./config.ts";
 import { findUnscannedCodeFiles } from "./unscanned.ts";
 import { createFinding } from "./findings.ts";
-import { GitTrustError, resolveMergeBase, gitDiffChangedPaths, listGitTreeFiles } from "./git.ts";
+import {
+  getGitPrefix,
+  gitShowOptionalAtRepoRoot,
+  GitTrustError,
+  resolveMergeBase,
+  gitDiffChangedPaths,
+  listGitTreeFiles,
+} from "./git.ts";
 import type { CheckOptions } from "./ratchet.ts";
 
 export interface PolicySelection {
@@ -22,6 +31,13 @@ export function selectPolicy(
   local: SlopGuardConfig | undefined,
   options: CheckOptions,
 ) {
+  if (!fs.existsSync(path.join(root, "slop-guard.toml"))) {
+    const ancestor = findAncestorPolicyRoot(root);
+    if (ancestor)
+      throw new Error(
+        "No local policy. Run check from the enclosing policy or workspace root: " + ancestor,
+      );
+  }
   if (options.baseRef == null) {
     if (options.protectConfigs || options.allowConfigChanges) {
       throw new GitTrustError(
@@ -41,24 +57,38 @@ export function selectPolicy(
   return selectBase(root, options.baseRef, options);
 }
 
+function checkEnclosingPolicy(root: string, commit: string) {
+  if (fs.existsSync(path.join(root, "slop-guard.toml"))) return;
+  const prefix = getGitPrefix(root);
+  if (!prefix) return;
+  const parts = prefix.split("/");
+  let parent = fs.realpathSync(root);
+  while (parts.length) {
+    parent = path.dirname(parent);
+    parts.pop();
+    const file = [...parts, "slop-guard.toml"].join("/");
+    if (gitShowOptionalAtRepoRoot(root, commit, file) !== null)
+      throw new GitTrustError("Run check from the enclosing base policy root: " + parent);
+  }
+}
+
 function selectBase(root: string, ref: string, options: CheckOptions) {
   const base = loadConfig(root, ref);
   const commit = base.policySha;
   if (!commit) throw new GitTrustError("Expected a verified --base commit.");
+  checkEnclosingPolicy(root, commit);
   const baseSha = resolveMergeBase(root, commit);
+  const head = options.allowConfigChanges ? loadConfig(root) : null;
   const changes = checkProtectedConfigChanges(
     root,
     commit,
     base,
-    Boolean(options.protectConfigs || options.allowConfigChanges),
+    Boolean(options.protectConfigs || head),
+    head,
   );
-  const approved = options.allowConfigChanges === true && changes.length > 0;
-  const config = approved ? loadConfig(root) : base;
-  const allowed = new Set(approved ? changes.map((change) => change.path) : []);
-  if (approved && config.protectedPaths.some((file) => !base.protectedPaths.includes(file))) {
-    for (const change of checkProtectedConfigChanges(root, commit, config, true))
-      allowed.add(change.path);
-  }
+  const allowed = new Set(head ? changes.map((change) => change.path) : []);
+  const approved = head !== null && allowed.size > 0;
+  const config = approved ? head : base;
   const policy: PolicySelection = {
     config,
     baseSha,

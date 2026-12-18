@@ -89,3 +89,69 @@ it("detects dynamic runner imports, require and environment probes", () => {
       "no-test-detection-in-src",
     ]);
 });
+
+it.each([
+  'function h(t){return t.test("sub",s=>s.skip())} test("outer",h)',
+  "let opts={skip:true};test(opts,()=>{})",
+  "test(Object.assign({},{skip:true}),()=>{})",
+  'test("x",(t=null)=>t.skip())',
+  'test("x",(...a)=>a[0].skip())',
+  'const {exit}=process;test("x",()=>exit(0))',
+  "globalThis.process.exit(0)",
+  "process.exit(1-1)",
+  "const p=process;p.exit()",
+])("detects Node skip or early exit in %s", (code) => {
+  expect(testChecks(code).map((f) => f.rule)).toEqual(["no-unapproved-test-skip"]);
+});
+
+it("allows nonzero exits and filter help text but rejects filter execution", () => {
+  expect(testChecks('process.exit(1);const HELP="Do not pass --test-only to CI";')).toEqual([]);
+  for (const code of [
+    'execSync("node --test-only")',
+    'const args=["--test-name-pattern=x"];spawn("node",args)',
+    'const env={ NODE_OPTIONS:"--test-skip-pattern=x"}',
+    'process.env.NODE_OPTIONS="--test-"+"only"',
+  ])
+    expect(testChecks(code).map((f) => f.rule)).toEqual(["no-unapproved-test-skip"]);
+});
+
+it("accepts concatenated Node test names", () => {
+  expect(testChecks('test("case "+tasks.join(", "),()=>{})')).toEqual([]);
+});
+
+it("recognizes aliases of the process global", () => {
+  expect(
+    checkProdTestDetection(
+      parseSource("src/a.ts", "const p=process;export const x=p.env.VITEST;"),
+    ).map((f) => f.rule),
+  ).toEqual(["no-test-detection-in-src"]);
+});
+
+it.each([
+  'let tmp="src";fs.readFileSync(path.join(tmp,"a.ts"))',
+  'import {readFileSync as r} from "node:fs";r("src/a.ts")',
+  'import {readFile as r} from "node:fs/promises";r("src/a.ts")',
+])("checks source targets through aliases in %s", (code) => {
+  expect(testChecks(code).map((f) => f.rule)).toEqual(["no-source-scraping-tests"]);
+});
+
+it("exempts test fixtures inside flat workspace roots and verified temporary paths", () => {
+  const flat = parseConfigText('[ts]\nsource_roots=["packages/a"]\ntest_roots=["packages/a/test"]');
+  const code =
+    'fs.readFileSync("packages/a/test/fixture.sh");fs.readFileSync("packages/a/test/../code.ts")';
+  expect(
+    checkTestIntegrity(parseSource("packages/a/test/r.ts", code), flat).map((f) => f.rule),
+  ).toEqual(["no-source-scraping-tests"]);
+  expect(
+    testChecks('import os from "node:os";fs.readFileSync(path.join(os.tmpdir(),"src","a.ts"))'),
+  ).toEqual([]);
+});
+
+it("keeps a production directory sharing a test root basename in scope", () => {
+  const scoped = parseConfigText('[ts]\nsource_roots=["src"]\ntest_roots=["test"]');
+  expect(
+    checkTestIntegrity(parseSource("test/q.ts", 'fs.readFileSync("src/test/code.ts")'), scoped).map(
+      (f) => f.rule,
+    ),
+  ).toEqual(["no-source-scraping-tests"]);
+});

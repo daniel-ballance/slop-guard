@@ -21,7 +21,14 @@ import {
   parseLockfileSnapshot,
   type LockfileSnapshot,
 } from "./checks/index.ts";
-import { normalizeRelPath, type AuthoritativeLockfile, type SlopGuardConfig } from "./config.ts";
+import { diskReader } from "./config-paths.ts";
+import { commitReader } from "./git-snapshot.ts";
+import {
+  readOptionalFile,
+  normalizeRelPath,
+  type AuthoritativeLockfile,
+  type SlopGuardConfig,
+} from "./config.ts";
 import { discoverFilesOnDisk, partitionTreeFiles, type DiscoveredFiles } from "./files.ts";
 import { createFinding, type Finding } from "./findings.ts";
 import {
@@ -31,7 +38,8 @@ import {
   listGitTreeFiles,
 } from "./git.ts";
 import { sourceScriptFilters } from "./checks/test-integrity-callbacks.ts";
-import { compilerChecked } from "./checks/checked-js.ts";
+import { verifiedCopies } from "./checks/generated-copies.ts";
+import { checkedJs } from "./checks/checked-js.ts";
 import { manifests, scriptFilters } from "./checks/manifests.ts";
 import type { ParsedSource } from "./syntax.ts";
 import { JS_EXTENSIONS } from "./file-classify.ts";
@@ -49,7 +57,6 @@ interface ScanExecutionInput {
   readonly root?: string;
   readonly inventory: readonly string[];
   readonly policyRead: (file: string) => string | null;
-  readonly baseFiles?: ReadonlySet<string> | undefined;
   readonly discovered: DiscoveredFiles;
   readonly readText: (relPath: string) => string | null;
   readonly config: SlopGuardConfig;
@@ -58,17 +65,13 @@ interface ScanExecutionInput {
   readonly todayIso: string;
 }
 
-function readOptionalDisk(filePath: string): string | null {
-  return fs.existsSync(filePath) && fs.statSync(filePath).isFile()
-    ? fs.readFileSync(filePath, "utf8")
-    : null;
-}
-
 function loadAncestorPnpmLockFromDisk(root: string): LockfileSnapshot | null {
   let current = path.dirname(root);
   for (let depth = 0; depth < 5; depth += 1) {
     const wsYaml = path.join(current, "pnpm-workspace.yaml");
-    const pnpmLock = readOptionalDisk(path.join(current, "pnpm-lock.yaml"));
+    const pnpmLock = fs.existsSync(wsYaml)
+      ? readOptionalFile(path.join(current, "pnpm-lock.yaml"))
+      : null;
     if (fs.existsSync(wsYaml) && pnpmLock !== null) {
       const memberPrefix = normalizeRelPath(path.relative(current, root));
       return parseLockfileSnapshot({
@@ -91,8 +94,8 @@ export function loadLockfileFromDisk(
   root: string,
   authoritativeLockfile: AuthoritativeLockfile | null,
 ): LockfileSnapshot {
-  const pnpmLockText = readOptionalDisk(path.join(root, "pnpm-lock.yaml"));
-  const packageLockText = readOptionalDisk(path.join(root, "package-lock.json"));
+  const pnpmLockText = readOptionalFile(path.join(root, "pnpm-lock.yaml"));
+  const packageLockText = readOptionalFile(path.join(root, "package-lock.json"));
   const unsupported =
     UNSUPPORTED_LOCKS.find((name) => fs.existsSync(path.join(root, name))) ?? null;
   if (
@@ -204,13 +207,14 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
   }
   const list = manifests(config, readText);
   findings.push(...scriptFilters(list, config, readText));
-  const policy = input.policyRead === readText ? [] : manifests(config, input.policyRead);
-  const graph = productionGraph(input, [...list, ...policy], findings);
+  const policy = input.policyRead === readText ? list : manifests(config, input.policyRead);
+  const graph = productionGraph(input, policy, list, findings);
   const { resolver, production, sources, tests, all } = graph;
   findings.push(...untypedFindings(input, sources));
 
+  const verified = verifiedCopies(sources, config.generatedCopies, findings);
   for (const parsed of sources) {
-    findings.push(...checkComments(parsed, config));
+    findings.push(...checkComments(parsed, config, verified.get(parsed.relPath)));
     findings.push(...checkFileStructure(parsed, config, false));
     findings.push(...checkEscapes(parsed, config));
     findings.push(...checkImportsAndLayers(parsed, config, resolver));
@@ -219,7 +223,7 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
       findings.push(...sourceScriptFilters(parsed));
   }
 
-  findings.push(...checkDuplicateBlocks(sources, config));
+  findings.push(...checkDuplicateBlocks(sources, config, verified));
   findings.push(...checkShims(all, config, lockfile, todayIso, resolver));
   findings.push(...checkReactGuardrails(sources, config));
 
@@ -253,15 +257,14 @@ export function scanWorkingTree(
   root: string,
   config: SlopGuardConfig,
   todayIso: string = new Date().toISOString().slice(0, 10),
-  baseSha?: string | null,
+  _baseSha?: string | null,
 ): ScanReport {
   const readText = diskReader(root);
   const policy = config.policySha;
   return runChecksOnDiscovered({
-    policyRead: policy ? (file) => gitShowOptionalAtCommit(root, policy, file) : readText,
+    policyRead: policy ? commitReader(root, policy, config, false) : readText,
     root,
     inventory: findUnscannedCodeFiles(root, config),
-    baseFiles: baseSha ? new Set(listGitTreeFiles(root, baseSha)) : undefined,
     discovered: discoverFilesOnDisk(root, config),
     readText,
     config,
@@ -284,8 +287,7 @@ export function scanGitCommit(
   todayIso: string = new Date().toISOString().slice(0, 10),
 ): ScanReport {
   const treePaths = listGitTreeFiles(root, commitSha);
-  const readCommitText = (relPath: string): string | null =>
-    gitShowOptionalAtCommit(root, commitSha, relPath);
+  const readCommitText = commitReader(root, commitSha, config, true);
   const policy = config.policySha;
   return runChecksOnDiscovered({
     inventory: treePaths,
@@ -293,7 +295,7 @@ export function scanGitCommit(
       policy === commitSha
         ? readCommitText
         : policy
-          ? (file) => gitShowOptionalAtCommit(root, policy, file)
+          ? commitReader(root, policy, config, false)
           : diskReader(root),
     discovered: partitionTreeFiles(treePaths, config, readCommitText),
     readText: readCommitText,
@@ -316,27 +318,11 @@ function untypedFindings(input: ScanExecutionInput, parsedSources: readonly Pars
     )
       untyped.add(file.relPath);
     if (
-      input.baseFiles &&
-      !input.baseFiles.has(file.relPath) &&
       !untyped.has(file.relPath) &&
       !config.allowedJsPaths.includes(file.relPath) &&
-      !compilerChecked(file)
+      !checkedJs(file)
     )
       untyped.add(file.relPath);
   }
   return checkUntypedJsInSrc([...untyped], config);
-}
-
-function diskReader(root: string) {
-  const base = fs.realpathSync(root);
-  return (rel: string) => {
-    const full = path.resolve(base, rel);
-    if (
-      !full.startsWith(base + path.sep) ||
-      !fs.lstatSync(full, { throwIfNoEntry: false })?.isFile() ||
-      fs.realpathSync(full) !== full
-    )
-      return null;
-    return fs.readFileSync(full, "utf8");
-  };
 }

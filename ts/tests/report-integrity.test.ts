@@ -130,3 +130,68 @@ it("checks JS domain coverage, snapshots, inventory, mutant IDs and canonical al
       gate({ "src/d.js": good, [key]: { source, mutants: [{ id: "2", status: "Killed" }] } }),
     ).toBe(1);
 });
+
+it("reconciles Node pass, tests, headers and counted cases exactly", () => {
+  for (const [tests, pass, header] of [
+    [2, 1, 1],
+    [2, 2, 1],
+    [1, 0, 1],
+    [1, 1, 2],
+    [1, 1, 1],
+  ]) {
+    const xml =
+      '<testsuites><testsuite tests="' +
+      String(header) +
+      '"><testcase name="one"/></testsuite><!-- tests ' +
+      String(tests) +
+      " --><!-- pass " +
+      String(pass) +
+      " --><!-- fail 0 --></testsuites>";
+    expect(evaluateJunitXml(file("node.xml", xml), 1).findings.length === 0).toBe(
+      tests === 1 && pass === 1 && header === 1,
+    );
+  }
+});
+
+it("allows pytest subtest header surplus only with named cases and keeps the floor exact", () => {
+  const xml = '<testsuite name="pytest" tests="3"><testcase name="one"/></testsuite>';
+  expect(evaluateJunitXml(file("pytest.xml", xml), 1).findings).toEqual([]);
+  expect(evaluateJunitXml(file("pytest.xml", xml), 2).findings.length).toBeGreaterThan(0);
+  expect(
+    evaluateJunitXml(file("empty.xml", '<testsuite name="pytest" tests="3"/>'), 1).findings.length,
+  ).toBeGreaterThan(0);
+});
+
+it("accepts canonical absolute Stryker paths when the check root is a symlink", () => {
+  const source = "export const a=1;";
+  const link = path.join(dir, "alias");
+  fs.symlinkSync(dir, link);
+  const report = file(
+    "m.json",
+    JSON.stringify({
+      files: { [path.join(dir, "src/a.ts")]: { source, mutants: [{ id: "1", status: "Killed" }] } },
+    }),
+  );
+  expect(main(["check", link, "--stryker-report", report])).toBe(0);
+});
+
+it("scores a root-relative Stryker report for one workspace domain file", () => {
+  const target = "packages/todo/extensions/todo/src/list.ts";
+  const source = "export const items=[];";
+  file(target, source);
+  file("package.json", '{"workspaces":["packages/*"]}');
+  file("packages/todo/package.json", '{"name":"todo"}');
+  file("slop-guard.toml", '[ts]\ndomain_paths=["' + target + '"]');
+  const mutants = Array.from({ length: 509 }, (_, i) => ({
+    id: String(i),
+    status: i < 452 ? "Killed" : "Survived",
+  }));
+  const report = file(
+    "m.json",
+    JSON.stringify({ config: { mutate: [target] }, files: { [target]: { source, mutants } } }),
+  );
+  for (const floor of ["0.88", "0.95"])
+    expect(check("--stryker-report", report, "--stryker-min-score", floor)).toBe(
+      floor === "0.88" ? 0 : 1,
+    );
+});

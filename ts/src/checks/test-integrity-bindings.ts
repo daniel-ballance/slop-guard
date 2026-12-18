@@ -72,6 +72,13 @@ function chainModifier(first: string, second: string, parts: readonly string[]) 
   return parts.find((p) => METHODS.has(p)) ?? "runner";
 }
 
+function contextParam(fn: AstNode) {
+  const param = getNodeArrayProp(fn, "params")[0];
+  if (param?.type === "AssignmentPattern") return getNodeProp(param, "left");
+  if (param?.type === "RestElement") return getNodeProp(param, "argument");
+  return param;
+}
+
 export class RunnerBindings {
   readonly contexts = new Set<AstNode>();
   readonly identities = new Map<AstNode, string[]>();
@@ -80,11 +87,16 @@ export class RunnerBindings {
     this.bindings = b;
   }
 
+  private context(id: AstNode, parts: string[]) {
+    if (this.bindings.parent.get(id)?.type === "RestElement" && parts.shift() !== "0") return null;
+    return "ctx";
+  }
+
   private identifier(node: AstNode, parts: string[]): AstNode | string | null {
     const b = this.bindings;
     const id = b.binding(node);
     if (!id) return nameOf(node);
-    if (this.contexts.has(id)) return "ctx";
+    if (this.contexts.has(id)) return this.context(id, parts);
     const parent = b.parent.get(id);
     if (!parent) return null;
     if (parent.type.startsWith("Import")) return importRoot(parent, b);
@@ -102,7 +114,8 @@ export class RunnerBindings {
   private step(node: AstNode, parts: string[]): AstNode | string | null {
     if (node.type === "Identifier") return this.identifier(node, parts);
     if (node.type === "MemberExpression") {
-      parts.unshift(keyOf(node, "property", this.bindings) ?? "");
+      const prop = getNodeProp(node, "property");
+      parts.unshift(prop?.["value"] === 0 ? "0" : (keyOf(node, "property", this.bindings) ?? ""));
       return getNodeProp(node, "object");
     }
     if (node.type === "SequenceExpression")
@@ -132,7 +145,7 @@ export class RunnerBindings {
     if (!last) return;
     const fn = this.bindings.value(last);
     if (!CALLBACKS.has(fn.type)) return;
-    const param = getNodeArrayProp(fn, "params")[0];
+    const param = contextParam(fn);
     if (param) this.contexts.add(param);
     const first = args[0];
     if (!first) return;
@@ -194,13 +207,30 @@ function option(prop: AstNode, b: Bindings): [string, AstNode] | null {
   return null;
 }
 
+function stringName(v: AstNode, b: Bindings) {
+  return (
+    v.type === "TemplateLiteral" ||
+    b.string(v) !== null ||
+    (v["operator"] === "+" &&
+      (b.string(getNodeProp(v, "left")) !== null || b.string(getNodeProp(v, "right")) !== null))
+  );
+}
+
+function optionCandidates(args: readonly AstNode[], b: Bindings) {
+  return args
+    .slice(0, 2)
+    .map((arg) => b.value(arg))
+    .filter(
+      (v, i) =>
+        v.type === "ObjectExpression" ||
+        (!CALLBACKS.has(v.type) &&
+          ((i === 1 && args.length > 2) || (i === 0 && args.length === 2 && !stringName(v, b)))),
+    );
+}
+
 export function options(args: readonly AstNode[], b: Bindings): [string, AstNode][] {
   const hits: [string, AstNode][] = [];
-  const todo: AstNode[] = [];
-  for (const [i, arg] of args.slice(0, 2).entries()) {
-    const v = b.value(arg);
-    if (isOptions(v, i, args.length)) todo.push(v);
-  }
+  const todo = optionCandidates(args, b);
   const seen = new Set<AstNode>();
   while (todo.length) {
     const obj = todo.pop();
@@ -220,8 +250,4 @@ export function options(args: readonly AstNode[], b: Bindings): [string, AstNode
     }
   }
   return hits;
-}
-
-function isOptions(v: AstNode, index: number, len: number) {
-  return v.type === "ObjectExpression" || (index === 1 && len > 2 && !CALLBACKS.has(v.type));
 }

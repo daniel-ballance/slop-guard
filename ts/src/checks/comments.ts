@@ -184,7 +184,11 @@ function checkStringPseudoComments(parsed: ParsedSource): readonly Finding[] {
 /**
  * Inspect every raw oxc-parser comment and pseudo-comment statement in a source file.
  */
-export function checkComments(parsed: ParsedSource, config: SlopGuardConfig): readonly Finding[] {
+export function checkComments(
+  parsed: ParsedSource,
+  config: SlopGuardConfig,
+  verifiedHeader?: string,
+): readonly Finding[] {
   if (isUnderAny(parsed.relPath, config.shimPaths)) {
     return [];
   }
@@ -192,6 +196,13 @@ export function checkComments(parsed: ParsedSource, config: SlopGuardConfig): re
   const findings: Finding[] = [];
   for (const comment of parsed.comments) {
     const finding = classifyDisallowedComment(comment, parsed, config, declarationStarts);
+    if (
+      verifiedHeader &&
+      comment.start === 0 &&
+      finding?.rule === "no-comments" &&
+      parsed.text.slice(0, comment.end) === verifiedHeader
+    )
+      continue;
     if (finding !== null) {
       findings.push(finding);
     }

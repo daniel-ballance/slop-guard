@@ -22,13 +22,14 @@ const READS = new Set([
   "fetch",
 ]);
 const DATA = /\.(?:json|md|markdown|yaml|yml|toml|txt|csv|sql|css|svg|png|lock)$/i;
-const TEMP = /^(?:tmp|temp)(?:dir|root|path|file)?$/i;
 const SUPPRESSION =
   /(?:@ts-(?:ignore|expect-error|nocheck)|(?:oxlint|eslint)-disable(?:-[a-z-]+)?|biome-ignore|(?:istanbul|v8|c8)\s+ignore|Stryker\s+disable)/i;
 
-function method(node: AstNode) {
+function method(node: AstNode, b: Bindings) {
   const callee = getNodeProp(node, "callee");
-  return callee ? (staticMemberName(callee) ?? nameOf(callee)) : "";
+  return callee
+    ? (b.imported(callee, ["fs", "fs/promises"]) ?? staticMemberName(callee) ?? nameOf(callee))
+    : "";
 }
 
 function argumentPath(expr: AstNode, b: Bindings, budget = { left: 128 }): string {
@@ -44,16 +45,32 @@ function argumentPath(expr: AstNode, b: Bindings, budget = { left: 128 }): strin
   }
   const obj = getNodeProp(v, "object");
   if (obj && ["pathname", "href"].includes(staticMemberName(v) ?? "")) return next(obj);
-  return callPath(v, expr, next);
+  if (v.type === "Identifier") return variablePath(v, b, next);
+  return callPath(v, b, next);
 }
-function callPath(v: AstNode, expr: AstNode, next: (x: AstNode) => string): string {
+function variablePath(v: AstNode, b: Bindings, next: (x: AstNode) => string) {
+  const decl = b.declaration(v);
+  const init = decl?.type === "VariableDeclarator" && getNodeProp(decl, "init");
+  if (!init) return "<unknown>";
+  const initial = next(init);
+  return initial.startsWith("<temp>") ? "<unknown>" : initial;
+}
+
+function temporary(callee: AstNode | null, base: AstNode | null, op: string, b: Bindings) {
+  const target = base ?? callee;
+  const imported = target && b.imported(target, ["fs", "fs/promises", "os"]);
+  const factory = base && imported === "default" ? op : imported;
+  return factory === "mkdtempSync" || factory === "tmpdir";
+}
+
+function callPath(v: AstNode, b: Bindings, next: (x: AstNode) => string): string {
   const args = getNodeArrayProp(v, "arguments");
-  const op = method(v);
+  const op = method(v, b);
   if (op === "join" || op === "resolve") return args.map(next).join("/");
   if (op === "URL" && args[0]) return next(args[0]);
-  if (op === "mkdtempSync" || TEMP.test(nameOf(expr))) return "<temp>";
   const callee = getNodeProp(v, "callee");
   const base = callee ? getNodeProp(callee, "object") : null;
+  if (temporary(callee, base, op, b)) return "<temp>";
   if (base && op === "slice") return next(base) + "<unknown>";
   return "<unknown>";
 }
@@ -69,6 +86,14 @@ function targetsSource(arg: AstNode, config: SlopGuardConfig, b: Bindings) {
   }
   const file = path.posix.normalize(decoded.replaceAll("\\", "/"));
   if (file.startsWith("<temp>/") || DATA.test(file)) return false;
+  if (isUnderAny(file, config.testRoots)) return false;
+  if (
+    config.testRoots.some(
+      (root) =>
+        isUnderAny(root, config.sourceRoots) && ("/" + file + "/").includes("/" + root + "/"),
+    )
+  )
+    return false;
   return config.sourceRoots.some((root) => ("/" + file + "/").includes("/" + root + "/"));
 }
 
@@ -77,7 +102,7 @@ function scrape(node: AstNode, b: Bindings, config: SlopGuardConfig): string | n
     return textImport(node, b, config);
   }
   if (node.type !== "CallExpression") return null;
-  const op = method(node);
+  const op = method(node, b);
   const [first, second] = getNodeArrayProp(node, "arguments");
   if (op === "execFileSync" && b.string(first ?? null) === "cat" && second) {
     return getNodeArrayProp(second, "elements").some((arg) => targetsSource(arg, config, b))

@@ -1,5 +1,4 @@
 import path from "node:path";
-import { gitShowOptionalAtCommit } from "../git.ts";
 import { isRecord } from "../syntax.ts";
 
 function readParents(text: string, file: string): string[] {
@@ -16,7 +15,7 @@ function readParents(text: string, file: string): string[] {
   for (const entry of Array.isArray(parents) ? parents : [parents]) {
     if (typeof entry !== "string" || !/^\.\.?[\\/]/.test(entry)) continue;
     const parent = path.posix.join(path.posix.dirname(file), entry.replaceAll("\\", "/"));
-    if (parent === ".." || parent.startsWith("../"))
+    if (parent === "." || parent.includes("\0") || parent === ".." || parent.startsWith("../"))
       throw new Error(`tsconfig extends outside repository: ${file} -> ${entry}`);
     result.push(parent);
   }
@@ -27,12 +26,10 @@ function readParents(text: string, file: string): string[] {
  * Follow relative extends in trusted JSONC, protecting higher-priority resolution candidates too.
  */
 export function protectExtends(
-  root: string,
-  commit: string,
   files: readonly string[],
   paths: readonly string[],
-): ReadonlySet<string> {
-  const available = new Set(files);
+  read: (file: string) => string | null,
+): Set<string> {
   const protectedPaths = new Set(paths);
   const queue = files.filter(
     (file) =>
@@ -43,7 +40,7 @@ export function protectExtends(
   for (const file of queue) {
     if (seen.has(file)) continue;
     seen.add(file);
-    const text = gitShowOptionalAtCommit(root, commit, file);
+    const text = read(file);
     if (text === null) continue;
     for (const parent of readParents(text, file)) {
       const candidates = parent.endsWith(".json")
@@ -51,10 +48,7 @@ export function protectExtends(
         : [parent, parent + ".json", parent + "/tsconfig.json"];
       for (const candidate of candidates) {
         protectedPaths.add(candidate);
-        if (available.has(candidate)) {
-          queue.push(candidate);
-          break;
-        }
+        queue.push(candidate);
       }
     }
   }
