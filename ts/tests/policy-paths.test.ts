@@ -196,3 +196,12 @@ it("detects real embedded git metadata before pruning it", () => {
     "no-embedded-git-repo",
   );
 });
+
+it("does not let ignored symlinks hide changes to protected ancestors", () => {
+  const root = repo({ ".gitignore": "scripts\n", "other/check.sh": "exit 0" });
+  fs.symlinkSync("other", path.join(root, "scripts"));
+  const result = evaluateCheck(root, undefined, { baseRef: "HEAD", protectConfigs: true });
+  expect(result.violations).toContainEqual(
+    expect.objectContaining({ path: "scripts", rule: "protected-config-modified" }),
+  );
+});

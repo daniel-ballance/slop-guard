@@ -205,7 +205,7 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
     "no-ambient-escape-outside-shims",
     "Ambient `.d.ts` or `declare module`/`declare global` used outside shims.",
     "Ambient declarations let agents fabricate untyped shims anywhere in source files.",
-    "Use `shim_paths` or `allowed_ambient_paths` for declaration files. Non-ambient overload signatures and nominal `declare const` unique symbol brands are permitted.",
+    "Use `shim_paths` or `allowed_ambient_paths` for declaration files. Overloads require a same-scope implementation. Nominal `declare const` unique symbol brands must be module-local and used only in type positions.",
     true,
   ],
 ];

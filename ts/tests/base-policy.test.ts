@@ -128,3 +128,53 @@ it("rejects invalid dispatch, extra positionals and empty bases and gives comman
     stderr: expect.stringContaining("policy is now read from --base"),
   });
 });
+
+it("uses the requested base policy even when the merge base is older", () => {
+  const root = repo('[ts]\ndisabled_rules=["no-any-outside-shims"]');
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], {
+      cwd: root,
+      encoding: "utf8",
+    }).trim();
+  const ancestor = git("rev-parse", "HEAD");
+  fs.writeFileSync(path.join(root, "slop-guard.toml"), "[ts]");
+  git("commit", "-qam", "tighten policy");
+  const base = git("rev-parse", "HEAD");
+  git("checkout", "-q", "--detach", ancestor);
+  fs.writeFileSync(path.join(root, "src/a.ts"), "export const a:any=1;");
+  const result = capture()(["check", root, "--base", base, "--json"]);
+  expect(result.json).toMatchObject({ base_sha: ancestor, policy_sha: base, violation_count: 2 });
+  expect(result.stdout).toContain("no-any-outside-shims");
+});
+
+it("grandfathers existing debt under the approved policy and reports approved waivers", () => {
+  const root = repo();
+  const run = capture();
+  const args = ["check", root, "--base", "HEAD", "--json", "--allow-config-changes"];
+  fs.writeFileSync(path.join(root, "src/a.ts"), "export const a = 1;\nexport const b = 2;");
+  execFileSync(
+    "git",
+    ["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qam", "legacy"],
+    { cwd: root },
+  );
+  fs.writeFileSync(path.join(root, "slop-guard.toml"), "[ts]\nmax_file_loc=1");
+  expect(run(args).json).toMatchObject({ ok: true, grandfathered_count: 1, policy_source: "head" });
+  fs.writeFileSync(
+    path.join(root, "waivers.toml"),
+    '[[waiver]]\nrule="max-file-loc"\npath="src/a.ts"\nreason="migration"\nexpires="2099-01-01"',
+  );
+  expect(run(args).json).toMatchObject({
+    waived_count: 1,
+    grandfathered_count: 0,
+    config_changes_allowed: ["slop-guard.toml", "waivers.toml"],
+  });
+});
+
+it("does not lose a protected change when the Git index suppresses the diff", () => {
+  const root = repo("[ts]");
+  execFileSync("git", ["update-index", "--assume-unchanged", "slop-guard.toml"], { cwd: root });
+  fs.writeFileSync(path.join(root, "slop-guard.toml"), "[ts]\nmax_file_loc=999");
+  expect(capture()(["check", root, "--base", "HEAD"]).stdout).toContain(
+    "protected-config-modified",
+  );
+});

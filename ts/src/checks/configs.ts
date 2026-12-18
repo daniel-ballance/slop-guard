@@ -10,7 +10,12 @@ import { diskExclusions } from "../files-visibility.ts";
 import { isUnderAny, normalizeRelPath, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import { isRecord } from "../syntax.ts";
-import { gitDiffChangedPaths, listGitTreeFiles, listTrackedGitignoredFiles } from "../git.ts";
+import {
+  gitShowOptionalAtCommit,
+  gitDiffChangedPaths,
+  listGitTreeFiles,
+  listTrackedGitignoredFiles,
+} from "../git.ts";
 
 const SHADOW_CONFIG_PATTERNS: readonly RegExp[] = [
   /^tsconfig.*\.json$/i,
@@ -252,6 +257,33 @@ export function checkTrackedGitignoredFiles(root: string): readonly Finding[] {
   return findings;
 }
 
+function changedPolicy(root: string, commit: string, file: string): boolean {
+  const dest = path.join(root, file);
+  const stat = fs.lstatSync(dest, { throwIfNoEntry: false });
+  const previous = gitShowOptionalAtCommit(root, commit, file);
+  if (!stat) return previous !== null;
+  return !stat.isFile() || previous !== fs.readFileSync(dest, "utf8");
+}
+
+function checkProtectedAncestors(
+  root: string,
+  paths: readonly string[],
+  base: ReadonlySet<string>,
+  changed: Set<string>,
+): void {
+  for (const file of paths) {
+    let prefix = "";
+    for (const part of file.split("/")) {
+      prefix = path.posix.join(prefix, part);
+      const stat = fs.lstatSync(path.join(root, prefix), { throwIfNoEntry: false });
+      if (!stat) break;
+      if (stat.isDirectory()) continue;
+      if (!base.has(prefix)) changed.add(prefix);
+      break;
+    }
+  }
+}
+
 /**
  * Flag modifications to protected rubric/config/workflow paths relative to `baseSha` (scoped + repo-wide).
  */
@@ -268,9 +300,11 @@ export function checkProtectedConfigChanges(
     ? [...protectExtends(root, baseSha, files, config.protectedPaths)]
     : [];
   const candidates = new Set(changed.scoped);
-  const weakened = weakenedShimPaths(root, baseSha, config, changed.scoped);
+  const tracked = new Set(files);
+  const weakened = weakenedShimPaths(root, baseSha, config, changed.scoped, tracked);
+  checkProtectedAncestors(root, paths, tracked, candidates);
   for (const file of policies) {
-    if (fs.lstatSync(path.join(root, file), { throwIfNoEntry: false }) && !files.includes(file)) {
+    if (!candidates.has(file) && changedPolicy(root, baseSha, file)) {
       candidates.add(file);
     }
   }

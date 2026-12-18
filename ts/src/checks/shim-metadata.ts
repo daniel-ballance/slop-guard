@@ -59,27 +59,57 @@ function readHead(root: string, file: string): ParsedSource | null {
   return parseSource(file, fs.readFileSync(current, "utf8"));
 }
 
+function body(parsed: ParsedSource): string {
+  const first = parsed.comments[0];
+  return parsed.text.slice(extractLeadingJsDoc(parsed) === null ? 0 : first?.end).trim();
+}
+
+function unstagedMoves(
+  root: string,
+  added: readonly string[],
+  deleted: ReadonlyMap<string, Trigger>,
+  paths: Set<string>,
+): void {
+  if (!deleted.size) return;
+  for (const file of added) {
+    const head = readHead(root, file);
+    if (!head) continue;
+    const before = deleted.get(body(head));
+    if (before && weakened(before, trigger(head))) paths.add(file);
+  }
+}
+
 /**
- * Compare the same leading JSDoc used by the scanner, following Git renames.
+ * Follow Git renames, then match unchanged implementations for unstaged moves and short files.
  */
 export function weakenedShimPaths(
   root: string,
   baseSha: string,
   config: SlopGuardConfig,
   changed: readonly string[],
+  files: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const paths = new Set<string>();
   if (!config.shimPaths.length) return paths;
   const renames = gitDiffRenames(root, baseSha);
+  const deleted = new Map<string, Trigger>();
+  const added: string[] = [];
   for (const file of changed) {
     const old = renames.get(file) ?? file;
     if (!isUnderAny(old, config.shimPaths) || !/\.(?:[cm]?[jt]sx?|svelte)$/i.test(old)) continue;
+    if (!files.has(old)) {
+      added.push(file);
+      continue;
+    }
     const text = gitShowOptionalAtCommit(root, baseSha, old);
     if (!text) continue;
-    const before = trigger(parseSource(old, text));
+    const parsed = parseSource(old, text);
+    const before = trigger(parsed);
     if (!before) continue;
     const head = readHead(root, file);
-    if (head && weakened(before, trigger(head))) paths.add(file);
+    if (!head) deleted.set(body(parsed), before);
+    else if (weakened(before, trigger(head))) paths.add(file);
   }
+  unstagedMoves(root, added, deleted, paths);
   return paths;
 }

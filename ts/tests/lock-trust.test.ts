@@ -164,3 +164,17 @@ it("allows earlier retirement but protects removal of the trigger", () => {
     "protected-config-modified",
   );
 });
+
+it("recognizes unstaged moves whose metadata edit defeats Git similarity detection", () => {
+  const root = repo('shim_paths=["src/_shims"]');
+  const file = "src/_shims/old.ts";
+  put(root, file, shim("review-by: 2020-01-01"));
+  const baseRef = commit(root);
+  fs.unlinkSync(path.join(root, file));
+  put(root, "src/_shims/new.ts", shim("review-by: 2027-02-01"));
+  expect(
+    evaluateCheck(root, undefined, { baseRef, todayIso: "2026-12-17" }).violations.map(
+      (f) => f.rule,
+    ),
+  ).toContain("protected-config-modified");
+});
