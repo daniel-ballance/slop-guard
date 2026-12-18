@@ -2,6 +2,7 @@
  * Idempotent repository initializer (`slop-guard-ts init --dry-run --github --react`).
  */
 
+import { replaceFile } from "./replace-file.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -153,17 +154,6 @@ function checkDestination(root: string, relative: string): void {
   }
 }
 
-function replacePolicy(file: string, text: string): void {
-  const tmp = fs.mkdtempSync(path.join(path.dirname(file), ".slop-guard-"));
-  const replacement = path.join(tmp, "policy");
-  try {
-    fs.writeFileSync(replacement, text, { flag: "wx", mode: fs.lstatSync(file).mode });
-    fs.renameSync(replacement, file);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-}
-
 function planConfigAction(
   root: string,
   members: readonly string[],
@@ -186,7 +176,7 @@ function planConfigAction(
   }
   if (!dryRun) {
     const separator = existing.endsWith("\n\n") ? "" : existing.endsWith("\n") ? "\n" : "\n\n";
-    replacePolicy(
+    replaceFile(
       configPath,
       `${existing}${separator}${renderSlopGuardToml(root, members, reactEnabled)}`,
     );

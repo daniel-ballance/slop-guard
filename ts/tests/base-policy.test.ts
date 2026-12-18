@@ -1,43 +1,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { main } from "../src/index.ts";
-
-const dirs: string[] = [];
-function repo(policy?: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "base-policy-"));
-  dirs.push(dir);
-  fs.mkdirSync(path.join(dir, "src"));
-  fs.writeFileSync(path.join(dir, "src/a.ts"), "export const a = 1;");
-  if (policy !== undefined) fs.writeFileSync(path.join(dir, "slop-guard.toml"), policy);
-  for (const args of [
-    ["init", "-q"],
-    ["add", "."],
-    ["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base"],
-  ])
-    execFileSync("git", args, { cwd: dir });
-  return dir;
-}
-
-afterEach(() => {
-  for (const dir of dirs.splice(0)) fs.rmSync(dir, { force: true, recursive: true });
-});
-
-function capture() {
-  const out = vi.spyOn(console, "log").mockImplementation(() => {});
-  const err = vi.spyOn(console, "error").mockImplementation(() => {});
-  return (args: string[]) => {
-    out.mockClear();
-    err.mockClear();
-    const code = main(args);
-    const stdout = out.mock.calls.flat().join("\n");
-    const stderr = err.mock.calls.flat().join("\n");
-    const json: unknown = stdout.startsWith("{") ? JSON.parse(stdout) : null;
-    return { code, stdout, stderr, json };
-  };
-}
+import { expect, it, vi } from "vitest";
+import { repo, capture } from "./policy-repo.ts";
 
 const switches = Array.from({ length: 32 }, (_, i) => ({
   basePolicy: Boolean(i & 16),

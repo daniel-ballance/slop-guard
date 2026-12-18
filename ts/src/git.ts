@@ -34,7 +34,7 @@ const HARDENED_GIT_FLAGS: readonly string[] = [
   "core.excludesFile=" + devNull,
 ];
 
-export function runGit(root: string, args: readonly string[], input?: string): ExecResult {
+export function runGit(root: string, args: readonly string[], input?: string | Buffer): ExecResult {
   try {
     const stdout = execFileSync("git", [...HARDENED_GIT_FLAGS, ...args], {
       cwd: root,
