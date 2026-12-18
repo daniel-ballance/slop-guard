@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import tempfile
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from slop_guard.checks import check_protected_config_changes
+from slop_guard.checks import check_protected_config_changes, inspect_trust
 from slop_guard.config import Waiver, load_config
 from slop_guard.findings import Finding
 from slop_guard.git import (
@@ -58,6 +58,7 @@ class RatchetResult:
     base_sha: str | None = None
     policy_sha: str | None = None
     config_changes_allowed: tuple[str, ...] = ()
+    inferred_roots_added: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -74,6 +75,7 @@ class RatchetResult:
             if self.config_changes_allowed
             else ("base" if self.policy_sha is not None else "worktree"),
             "config_changes_allowed": list(self.config_changes_allowed),
+            "inferred_roots_added": list(self.inferred_roots_added),
             "violation_count": len(self.violations),
             "grandfathered_count": self.grandfathered_count,
             "resolved_count": self.resolved_count,
@@ -180,6 +182,7 @@ class RatchetOptions:
     base_sha: str | None = None
     policy_sha: str | None = None
     config_changes_allowed: tuple[str, ...] = ()
+    inferred_roots_added: tuple[str, ...] = ()
 
 
 def diff_findings(
@@ -229,6 +232,7 @@ def diff_findings(
         base_sha=opts.base_sha,
         policy_sha=opts.policy_sha,
         config_changes_allowed=opts.config_changes_allowed,
+        inferred_roots_added=opts.inferred_roots_added,
     )
 
 
@@ -247,20 +251,26 @@ def evaluate_check(
     base_tip = rev_parse_commit(root, base_ref) if base_ref is not None else None
     config = load_config(root, base_ref=base_tip)
     allowed: tuple[str, ...] = ()
+    added: tuple[str, ...] = ()
     findings: list[Finding] = []
+    head = load_config(root, base_files=config.base_files) if allow_config_changes else None
+    trust = inspect_trust(root, head or config)
     if base_tip is not None:
-        head = load_config(root, base_files=config.base_files) if allow_config_changes else None
         findings = check_protected_config_changes(
-            root, base_tip, config, extended=protect_configs or allow_config_changes, head=head
+            trust, base_tip, config, extended=protect_configs or allow_config_changes, head=head
         )
         if findings and head is not None:
             allowed = tuple(f.path for f in findings)
+            if head.implicit_sources:
+                baseline = set(config.inferred_sources)
+                added = tuple(sorted(set(head.source_roots) - baseline))
+                head = replace(head, source_roots=tuple(sorted(baseline.union(head.source_roots))))
             config = head
             findings = []
 
     if mismatch := _check_required_version(config.required_version, config.policy_path):
         findings.append(mismatch)
-    findings.extend(scan_repository(root, config))
+    findings.extend(scan_repository(root, config, trust=trust))
     if base_tip is None:
         filtered, waived_count = apply_waivers(findings, config.waivers, today=today)
         return RatchetResult(tuple(filtered), 0, 0, waived_count)
@@ -282,5 +292,6 @@ def evaluate_check(
             base_sha=base_sha,
             policy_sha=config.policy_sha,
             config_changes_allowed=allowed,
+            inferred_roots_added=added,
         ),
     )

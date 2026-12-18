@@ -15,8 +15,8 @@ from slop_guard.git import (
     git_diff_changed_paths,
     git_show_optional_at_commit,
     git_top_level,
-    ignored_directories,
-    list_tracked_gitignored_files,
+    ignore_matches,
+    index_files,
     untracked_protected_paths,
 )
 from slop_guard.syntax import path_matches_prefix
@@ -96,16 +96,25 @@ _PLAIN_CACHES = {
 
 
 @dataclass(slots=True)
-class _TrustWalk:
+class TrustScan:
     root: Path
     config: SlopGuardConfig
-    ignored: Callable[[str], bool]
+    tracked: set[str] = field(default_factory=set)
+    untracked: set[str] = field(default_factory=set)
+    symlinks: set[str] = field(default_factory=set)
     findings: list[Finding] = field(default_factory=list)
     conftests: list[Path] = field(default_factory=list)
 
 
-def _check_entry(state: _TrustWalk, entry: os.DirEntry[str], child_rel: str) -> None:
-    if entry.is_symlink() and (_is_protected(child_rel, state.config) or entry.is_dir()):
+def _check_entry(state: TrustScan, entry: os.DirEntry[str], child_rel: str) -> None:
+    if child_rel not in state.tracked and _is_protected(child_rel, state.config):
+        state.untracked.add(child_rel)
+    if entry.is_symlink() and (
+        _is_protected(child_rel, state.config)
+        or entry.is_dir()
+        or any(p.startswith(f"{child_rel}/") for p in state.tracked)
+    ):
+        state.symlinks.add(child_rel)
         state.findings.append(
             Finding(
                 rule="escaping-symlink",
@@ -133,7 +142,7 @@ def _check_entry(state: _TrustWalk, entry: os.DirEntry[str], child_rel: str) -> 
         state.conftests.append(Path(entry.path))
 
 
-def _walk_configs_in_dir(state: _TrustWalk, rel_dir: str) -> None:
+def _walk_configs_in_dir(state: TrustScan, rel_dir: str, ignored: Callable[[str], bool]) -> None:
     abs_dir = state.root / rel_dir
     if rel_dir and (
         _is_embedded_git_dir(abs_dir)
@@ -159,9 +168,9 @@ def _walk_configs_in_dir(state: _TrustWalk, rel_dir: str) -> None:
         if child_rel == ".git":
             continue
         if entry.is_dir(follow_symlinks=False):
-            if state.ignored(child_rel):
+            if ignored(child_rel):
                 continue
-            _walk_configs_in_dir(state, child_rel)
+            _walk_configs_in_dir(state, child_rel, ignored)
         else:
             _check_entry(state, entry, child_rel)
 
@@ -170,19 +179,36 @@ def _plain_cache(rel: str) -> bool:
     return Path(rel).name in _PLAIN_CACHES
 
 
-def check_shadow_configs(
-    root: Path, config: SlopGuardConfig, *, conftests: list[Path] | None = None
-) -> list[Finding]:
-    """Check the trust boundary and collect all pytest hooks, even outside test roots."""
-    with ignored_directories(root, config.policy_sha) as ignored:
-        state = _TrustWalk(root, config, ignored or _plain_cache)
-        _walk_configs_in_dir(state, "")
-    if conftests is not None:
-        conftests.extend(state.conftests)
-    return state.findings
+def inspect_trust(root: Path, config: SlopGuardConfig) -> TrustScan:
+    """Share one directory decision between config protection and the trust walk."""
+    top = git_top_level(root)
+    state = TrustScan(root, config)
+    if top is None:
+        _walk_configs_in_dir(state, "", _plain_cache)
+        return state
+    prefix = root.resolve().relative_to(top)
+    state.tracked = index_files(root)
+    parents = {parent.as_posix() for path in state.tracked for parent in Path(path).parents}
+    with ignore_matches(top, config.policy_sha) as match:
+
+        def skip(rel: str) -> bool:
+            return rel not in parents and (
+                _plain_cache(rel) or match((prefix / rel).as_posix() + "/")
+            )
+
+        _walk_configs_in_dir(state, "", skip)
+        ignored = {
+            p
+            for p in state.tracked
+            if not path_matches_prefix(p, tuple(state.symlinks)) and match((prefix / p).as_posix())
+        }
+        if config.policy_sha is not None:
+            ignored.update(index_files(root, ignored=True))
+    state.findings.extend(_tracked_findings(ignored))
+    return state
 
 
-def check_tracked_gitignored_files(root: Path) -> list[Finding]:
+def _tracked_findings(paths: set[str]) -> list[Finding]:
     """Flag git-tracked files matched by .gitignore that linters may silently skip."""
     return [
         Finding(
@@ -196,7 +222,7 @@ def check_tracked_gitignored_files(root: Path) -> list[Finding]:
                 "Unignore the file or untrack generated artifacts."
             ),
         )
-        for rel in list_tracked_gitignored_files(root)
+        for rel in sorted(paths)
     ]
 
 
@@ -248,7 +274,7 @@ def _new_policy(path: Path) -> bool:
 
 
 def check_protected_config_changes(
-    root: Path,
+    trust: TrustScan,
     base_sha: str,
     config: SlopGuardConfig,
     *,
@@ -256,10 +282,12 @@ def check_protected_config_changes(
     head: SlopGuardConfig | None = None,
 ) -> list[Finding]:
     """Guard policy itself, optionally also the wider rubric."""
+    root = trust.root
     policy = _policy_changes(root, base_sha)
     scoped, repo_wide = git_diff_changed_paths(root, base_sha)
     changed = policy.union({"slop-guard.toml", "waivers.toml"}.intersection(scoped))
     if extended:
+        changed.update(trust.untracked)
         explicit: set[str] = set()
         gates: set[str] = set()
         for policy_config in (config,) if head is None else (config, head):

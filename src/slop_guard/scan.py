@@ -11,19 +11,22 @@ from pathlib import Path
 from packaging.version import Version
 
 from slop_guard.checks import (
+    TrustScan,
     check_bare_strings,
     check_comments,
     check_duplication,
     check_escapes_and_monkey_patches,
     check_imports_and_laziness,
-    check_shadow_configs,
     check_shim_policy,
     check_size_and_structure,
     check_test_file,
-    check_tracked_gitignored_files,
+    inspect_trust,
     load_locked_versions,
 )
+from slop_guard.checks.bindings import Bindings
+from slop_guard.checks.collection import collection_controls
 from slop_guard.checks.imports import module_parts
+from slop_guard.checks.plugins import local_plugins, test_module_names
 from slop_guard.config import SlopGuardConfig, is_path_excluded, load_config
 from slop_guard.findings import Finding
 from slop_guard.syntax import build_aliases, path_matches_prefix
@@ -106,7 +109,7 @@ def _collect_source_files(root: Path, config: SlopGuardConfig) -> tuple[list[Fin
         suffixes=frozenset({".py", ".pyi"}),
         files=files,
         symlink_findings=root_findings,
-        skip_roots=config.test_roots,
+        skip_roots=(*config.test_roots, *(f"{p}/conftest.py" for p in config.nested_projects)),
     )
     for rel_root in config.source_roots:
         if _has_symlink_component(root, rel_root):
@@ -187,8 +190,9 @@ def _scan_one_source_file(
     return findings
 
 
-def _scan_tests(root: Path, config: SlopGuardConfig, conftests: list[Path]) -> list[Finding]:
-    findings: list[Finding] = []
+def _test_files(
+    root: Path, config: SlopGuardConfig, conftests: list[Path], findings: list[Finding]
+) -> list[Path]:
     test_files = conftests.copy()
     walk_state = _WalkState(
         root=root,
@@ -221,11 +225,44 @@ def _scan_tests(root: Path, config: SlopGuardConfig, conftests: list[Path]) -> l
                 )
             )
 
-    for path in sorted(set(test_files)):
+    return test_files
+
+
+def _scan_tests(root: Path, config: SlopGuardConfig, conftests: list[Path]) -> list[Finding]:
+    findings: list[Finding] = []
+    test_files = _test_files(root, config, conftests, findings)
+    plugins = local_plugins(root, test_files, config)
+    config = replace(
+        config,
+        test_modules=test_module_names(root, test_files, config),
+        plugin_files=frozenset(p.relative_to(root).as_posix() for p in plugins),
+    )
+    for path in sorted(set(test_files) | plugins):
         rel = path.relative_to(root).as_posix()
         if (parsed := _parse_python(path, rel, findings)) is not None:
             findings.extend(check_test_file(rel, *parsed, config, root=root))
     return findings
+
+
+def existing_controls(root: Path, config: SlopGuardConfig) -> tuple[str, ...]:
+    """Report existing controls for review in a newly generated policy."""
+    conftests = inspect_trust(root, config).conftests
+    files = _test_files(root, config, conftests, [])
+    plugins = local_plugins(root, files, config)
+    controls: set[str] = set()
+    for path in set(files) | plugins:
+        if parsed := _parse_python(path, path.relative_to(root).as_posix(), []):
+            tree = parsed[1]
+            controls.update(
+                name
+                for _, name in collection_controls(
+                    tree,
+                    Bindings(tree),
+                    conftest=path.name == "conftest.py",
+                    plugin=path in plugins,
+                )
+            )
+    return tuple(sorted(controls.union(config.allowed_pytest_hooks))) if controls else ()
 
 
 def _select_lock(root: Path, rel: str, config: SlopGuardConfig) -> Path | None:
@@ -253,14 +290,16 @@ def _module_index(root: Path, resolved: SlopGuardConfig, src_files: list[Path]) 
     )
 
 
-def scan_repository(root: Path, config: SlopGuardConfig | None = None) -> list[Finding]:
+def scan_repository(
+    root: Path, config: SlopGuardConfig | None = None, *, trust: TrustScan | None = None
+) -> list[Finding]:
     """Run all configured checks across source roots and test roots."""
     resolved = load_config(root) if config is None else config
     disabled = set(resolved.disabled_rules)
 
-    conftests: list[Path] = []
-    findings = check_shadow_configs(root, resolved, conftests=conftests)
-    findings.extend(check_tracked_gitignored_files(root))
+    trust = trust or inspect_trust(root, resolved)
+    findings = list(trust.findings)
+    conftests = trust.conftests
     root_findings, src_files = _collect_source_files(root, resolved)
     findings.extend(root_findings)
 

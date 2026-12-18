@@ -67,21 +67,21 @@ def _junit_finding(rule: str, xml_name: str, message: str, metric: int | None = 
     )
 
 
-def _classify_testcase(elem: ET.Element) -> tuple[bool, bool, bool]:
+def _classify_testcase(elem: ET.Element) -> tuple[bool, int, bool]:
     skipped = False
-    failed = False
+    failed = 0
     errored = False
     for child in elem:
         local = _local_tag(child.tag)
         if local == "skipped":
             skipped = True
         elif local in FAILURE_TAGS:
-            failed = True
+            failed += 1
         elif local in ERROR_TAGS:
             errored = True
     statuses = {elem.attrib.get(key, "").strip().lower() for key in ("status", "result")}
     skipped |= bool(statuses & SKIPPED_STATUSES)
-    failed |= bool(statuses & FAILED_STATUSES)
+    failed = max(failed, int(bool(statuses & FAILED_STATUSES)))
     errored |= bool(statuses & ERROR_STATUSES)
     return skipped, failed, errored
 
@@ -120,7 +120,7 @@ def _tally_direct_testcases(
             seen_ids.add(identity)
         skipped, failed, errored = _classify_testcase(child)
         counts.skipped += int(skipped)
-        counts.failures += int(failed)
+        counts.failures += failed
         counts.errors += int(errored)
     return counts
 
@@ -196,13 +196,10 @@ def _evaluate_suite(
 ) -> _SubtreeCounts:
     totals = _tally_direct_testcases(elem, xml_name, findings, seen_ids)
     disabled = _parse_header_attr(elem, "disabled", xml_name, findings)
-    status = elem.attrib.get("status", "").strip().lower()
-    if status in SKIPPED_STATUSES:
-        totals.skipped += 1
-    elif status in FAILED_STATUSES:
-        totals.failures += 1
-    elif status in ERROR_STATUSES:
-        totals.errors += 1
+    statuses = {elem.attrib.get(key, "").strip().lower() for key in ("status", "result")}
+    totals.skipped += int(bool(statuses & SKIPPED_STATUSES))
+    totals.failures += int(bool(statuses & FAILED_STATUSES))
+    totals.errors += int(bool(statuses & ERROR_STATUSES))
     totals.skipped += disabled or 0
     for child in elem:
         local = _local_tag(child.tag)

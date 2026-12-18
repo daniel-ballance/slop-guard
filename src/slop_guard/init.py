@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from slop_guard.config import SlopGuardConfig, load_config
+from slop_guard.scan import existing_controls
 
 MIN_MINOR = 12
 WORKFLOW_FILENAME = ".github/workflows/slop-guard.yml"
@@ -21,6 +22,7 @@ class PlannedAction:
     rel_path: str
     kind: str
     content: str
+    controls: tuple[str, ...] = ()
 
 
 def _detect_roles(
@@ -56,7 +58,9 @@ def _toml_list(items: list[str] | tuple[str, ...]) -> str:
     return json.dumps(items, ensure_ascii=False)
 
 
-def _render_section(root: Path, config: SlopGuardConfig, *, shared: bool) -> str:
+def _render_section(
+    root: Path, config: SlopGuardConfig, controls: tuple[str, ...], *, shared: bool
+) -> str:
     sources = config.source_roots or ("src",)
     domain_paths, shim_paths, bootstrap_paths = _detect_roles(root, sources)
     lines = [
@@ -64,6 +68,8 @@ def _render_section(root: Path, config: SlopGuardConfig, *, shared: bool) -> str
         "[python]" if shared else "[tool.slop-guard]",
         f"source_roots = {_toml_list(sources)}",
     ]
+    if controls:
+        lines.append(f"allowed_pytest_hooks = {_toml_list(controls)}")
     if config.test_roots:
         lines.append(f"test_roots = {_toml_list(config.test_roots)}")
     projects = [
@@ -184,8 +190,9 @@ def plan_init(
         shared = (root / "slop-guard.toml").is_file() or not (root / "pyproject.toml").is_file()
         filename = "slop-guard.toml" if shared else "pyproject.toml"
         kind = "append" if (root / filename).is_file() else "create"
-        section = _render_section(root, config, shared=shared)
-        actions.append(PlannedAction(filename, kind, section))
+        controls = existing_controls(root, config)
+        section = _render_section(root, config, controls, shared=shared)
+        actions.append(PlannedAction(filename, kind, section, controls))
     if include_github:
         for path in (".github", ".github/workflows", WORKFLOW_FILENAME, ".github/CODEOWNERS"):
             if (root / path).is_symlink():

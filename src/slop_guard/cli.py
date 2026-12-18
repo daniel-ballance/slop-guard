@@ -115,9 +115,11 @@ def _cmd_check(args: argparse.Namespace) -> int:
         allow_config_changes=args.allow_config_changes,
     )
     if result.config_changes_allowed:
+        roots = result.inferred_roots_added
+        disclosure = f"Inferred source roots added: {', '.join(roots)}. " if roots else ""
         print(
             f"Approved changes vs --base: {', '.join(result.config_changes_allowed)}. "
-            "The head policy is in effect for both scans.",
+            f"{disclosure}The head policy is in effect for both scans.",
             file=sys.stderr,
         )
     extra_findings: list[Finding] = []
@@ -165,6 +167,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
                         {
                             "path": a.rel_path,
                             "kind": a.kind,
+                            **({"allowed_pytest_hooks": a.controls} if a.controls else {}),
                             **({"snippet": a.content} if a.kind == "suggest" else {}),
                         }
                         for a in actions
@@ -180,6 +183,11 @@ def _cmd_init(args: argparse.Namespace) -> int:
     prefix = "[dry-run] " if args.dry_run else ""
     for action in actions:
         print(f"{prefix}{action.kind}: {action.rel_path}")
+        if action.controls:
+            print(
+                f"{prefix}Owner review required for allowed_pytest_hooks = "
+                f"{json.dumps(action.controls)}"
+            )
         if action.kind == "suggest":
             print(action.content, end="")
     return 0

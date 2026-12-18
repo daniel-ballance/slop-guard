@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from slop_guard.checks.bindings import Bindings
@@ -12,17 +13,33 @@ _MAX_CANDIDATES = 64
 _MAX_LENGTH = 4096
 
 
-class UnresolvedPathError(Exception):
-    """One expression exceeded the static resolution budget."""
+@dataclass(slots=True)
+class PathBudget:
+    """Retain the bounded prefix and propagate truncation to the enclosing read."""
 
+    truncations: int = 0
 
-def bounded(candidates: Iterable[str]) -> set[str]:
-    result: set[str] = set()
-    for candidate in candidates:
-        result.add(candidate)
-        if len(result) > _MAX_CANDIDATES or len(candidate) > _MAX_LENGTH:
-            raise UnresolvedPathError
-    return result
+    def repeated(self, node: ast.BinOp) -> set[str]:
+        for value, count in ((node.left, node.right), (node.right, node.left)):
+            part = literal_index(value)
+            times = literal_index(count)
+            if isinstance(part, str) and part and isinstance(times, int):
+                if len(part) * times > _MAX_LENGTH:
+                    self.truncations += 1
+                    break
+                return {part * max(times, 0)}
+        return set()
+
+    def bounded(self, candidates: Iterable[str]) -> set[str]:
+        result: set[str] = set()
+        for candidate in candidates:
+            if len(candidate) > _MAX_LENGTH or (
+                len(result) == _MAX_CANDIDATES and candidate not in result
+            ):
+                self.truncations += 1
+                break
+            result.add(candidate)
+        return result
 
 
 def literal_index(node: ast.expr) -> int | str | None:
@@ -69,7 +86,9 @@ def renamed(paths: set[str], method: str, args: list[ast.expr]) -> set[str]:
     return result
 
 
-def string_join(separator: str, items: ast.expr, bindings: Bindings) -> Iterator[str]:
+def string_join(
+    separator: str, items: ast.expr, bindings: Bindings, budget: PathBudget
+) -> Iterator[str]:
     for seq in bindings.resolve(items):
         if isinstance(seq, (ast.Tuple, ast.List)):
             parts = [
@@ -78,6 +97,7 @@ def string_join(separator: str, items: ast.expr, bindings: Bindings) -> Iterator
                 if isinstance(part, ast.Constant) and isinstance(part.value, str)
             ]
             if len(parts) == len(seq.elts):
-                if len(separator) * max(len(parts) - 1, 0) > _MAX_LENGTH:
-                    raise UnresolvedPathError
+                if len(separator) * max(len(parts) - 1, 0) + sum(map(len, parts)) > _MAX_LENGTH:
+                    budget.truncations += 1
+                    return
                 yield separator.join(parts)

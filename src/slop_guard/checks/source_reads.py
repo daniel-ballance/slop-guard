@@ -9,8 +9,7 @@ from pathlib import PurePosixPath
 
 from slop_guard.checks.bindings import Binding, Bindings, Key
 from slop_guard.checks.path_literals import (
-    UnresolvedPathError,
-    bounded,
+    PathBudget,
     literal_index,
     renamed,
     string_join,
@@ -103,7 +102,10 @@ class SourceReads:
     roots: tuple[str, ...]
     bindings: Bindings
     rel: str
-    _cache: dict[Binding, set[str] | None] = field(default_factory=dict, init=False)
+    budget: PathBudget = field(default_factory=PathBudget, init=False)
+    _cache: dict[Binding, tuple[set[str], bool]] = field(default_factory=dict, init=False)
+    _active: set[Binding] = field(default_factory=set, init=False)
+    _cycles: int = field(default=0, init=False)
 
     def _join(self, paths: set[str], args: list[ast.expr], seen: frozenset[Key]) -> set[str]:
         for arg in args:
@@ -113,8 +115,10 @@ class SourceReads:
             pieces = self._paths(arg, seen)
             if not pieces:
                 return paths - {"."}
-            paths = bounded(
-                posixpath.normpath(posixpath.join(p, piece)) for p in paths for piece in pieces
+            paths = self.budget.bounded(
+                posixpath.normpath(posixpath.join(p, piece))
+                for p in sorted(paths)
+                for piece in sorted(pieces)
             )
         return paths
 
@@ -139,9 +143,9 @@ class SourceReads:
         method = node.func.attr
         if isinstance(receiver, ast.Constant) and isinstance(receiver.value, str) and node.args:
             if method == "join":
-                return bounded(
+                return self.budget.bounded(
                     posixpath.normpath(p)
-                    for p in string_join(receiver.value, node.args[0], self.bindings)
+                    for p in string_join(receiver.value, node.args[0], self.bindings, self.budget)
                 )
             if method == "format":
                 return self._format(receiver, "{}", node.args[0], seen)
@@ -151,7 +155,7 @@ class SourceReads:
         self, method: str, paths: set[str], args: list[ast.expr], seen: frozenset[Key]
     ) -> set[str]:
         if method in {"with_suffix", "with_stem"}:
-            return renamed(paths, method, args)
+            return self.budget.bounded(renamed(paths, method, args))
         if method == "with_name":
             return self._join(_parents(paths), args, seen)
         if method in {"joinpath", "join", "glob", "rglob"}:
@@ -162,16 +166,14 @@ class SourceReads:
 
     def _paths(self, node: ast.expr, seen: frozenset[Key]) -> set[str]:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return {posixpath.normpath(node.value.replace("\\", "/"))}
+            return self.budget.bounded([posixpath.normpath(node.value.replace("\\", "/"))])
         if isinstance(node, (ast.Attribute, ast.Name)):
             return self._bound_paths(node, seen)
         if isinstance(node, ast.Call):
             return self._call_paths(node, seen)
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
-            return self._format(node.left, "%s", node.right, seen)
-        if isinstance(node, ast.JoinedStr) or (
-            isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
-        ):
+        if isinstance(node, ast.BinOp):
+            return self._binary_paths(node, seen)
+        if isinstance(node, ast.JoinedStr):
             return {posixpath.normpath(text) for text in self._strings(node, seen)}
         return self._expression_paths(node, seen)
 
@@ -183,13 +185,13 @@ class SourceReads:
         before, sep, after = pattern.value.partition(token)
         if not sep or token in after:
             return set()
-        return bounded(
+        return self.budget.bounded(
             posixpath.normpath(before + value + after) for value in self._strings(arg, seen)
         )
 
     def _strings(self, node: ast.expr, seen: frozenset[Key]) -> set[str]:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return {node.value}
+            return self.budget.bounded([node.value])
         if isinstance(node, ast.FormattedValue):
             return self._paths(node.value, seen)
         if isinstance(node, ast.JoinedStr):
@@ -203,20 +205,35 @@ class SourceReads:
             values = self._strings(part, seen)
             if not values:
                 return {text for text in result if text.endswith("/")}
-            result = bounded(text + value for text in result for value in values)
+            result = self.budget.bounded(
+                text + value for text in sorted(result) for value in sorted(values)
+            )
         return result
 
-    def _expression_paths(self, node: ast.expr, seen: frozenset[Key]) -> set[str]:
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+    def _binary_paths(self, node: ast.BinOp, seen: frozenset[Key]) -> set[str]:
+        if isinstance(node.op, ast.Mult):
+            return self.budget.repeated(node)
+        if isinstance(node.op, ast.Mod):
+            return self._format(node.left, "%s", node.right, seen)
+        if isinstance(node.op, ast.Div):
             return self._join(self._paths(node.left, seen), [node.right], seen)
+        if isinstance(node.op, ast.Add):
+            return {posixpath.normpath(text) for text in self._strings(node, seen)}
+        return set()
+
+    def _expression_paths(self, node: ast.expr, seen: frozenset[Key]) -> set[str]:
         if isinstance(node, ast.Subscript):
             return self._subscript_paths(node, seen)
         if isinstance(node, (ast.ListComp, ast.GeneratorExp, ast.SetComp)):
             return self._paths(node.elt, seen)
         if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-            return bounded(p for item in node.elts for p in self._paths(item, seen))
+            return self.budget.bounded(
+                p for item in node.elts for p in sorted(self._paths(item, seen))
+            )
         if isinstance(node, ast.IfExp):
-            return bounded(self._paths(node.body, seen) | self._paths(node.orelse, seen))
+            return self.budget.bounded(
+                p for branch in (node.body, node.orelse) for p in sorted(self._paths(branch, seen))
+            )
         return set()
 
     def _bound_paths(self, node: ast.Name | ast.Attribute, seen: frozenset[Key]) -> set[str]:
@@ -233,15 +250,22 @@ class SourceReads:
                 return {_ORIGIN}
         binding = self.bindings.binding(node, seen)
         key, values = binding
-        if not values:
+        if key in seen or binding in self._active:
+            self._cycles += 1
+        if not values or binding in self._active:
             return set()
-        if binding not in self._cache:
-            self._cache[binding] = None
-            self._cache[binding] = bounded(p for v in values for p in self._paths(v, seen | {key}))
-        cached = self._cache[binding]
-        if cached is None:
-            raise UnresolvedPathError
-        return cached
+        if binding in self._cache:
+            paths, truncated = self._cache[binding]
+            self.budget.truncations += int(truncated)
+            return paths
+        before = self.budget.truncations
+        cycles = self._cycles
+        self._active.add(binding)
+        paths = self.budget.bounded(p for v in values for p in sorted(self._paths(v, seen | {key})))
+        self._active.remove(binding)
+        if cycles == self._cycles and key not in seen:
+            self._cache[binding] = paths, before != self.budget.truncations
+        return paths
 
     def _subscript_paths(self, node: ast.Subscript, seen: frozenset[Key]) -> set[str]:
         index = literal_index(node.slice)
@@ -254,9 +278,10 @@ class SourceReads:
         if isinstance(node.value, (ast.Name, ast.Attribute)):
             key, _ = self.bindings.binding(node.value)
             if key in seen:
+                self._cycles += 1
                 return set()
             seen = seen | {key}
-        return bounded(
+        return self.budget.bounded(
             p for value in subscript_values(node, self.bindings) for p in self._paths(value, seen)
         )
 
@@ -264,7 +289,10 @@ class SourceReads:
         return any(
             path in {_ORIGIN, self.rel}
             or (path.startswith("<resource>/") and path.endswith((".py", ".pyi")))
-            or any(PurePosixPath(path).is_relative_to(r) for r in self.roots)
+            or (
+                path.endswith((".py", ".pyi"))
+                and any(PurePosixPath(path).is_relative_to(r) for r in self.roots)
+            )
             for path in self._paths(receiver, frozenset())
         )
 

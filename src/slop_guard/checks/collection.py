@@ -6,13 +6,13 @@ import ast
 from collections.abc import Iterator
 
 from slop_guard.checks.bindings import Bindings, assignment_name, assignments
-from slop_guard.syntax import dotted_name
+from slop_guard.checks.runner import RunnerControls
+from slop_guard.controls import IGNORE_CONTROLS, NAMESPACES
+from slop_guard.syntax import FUNCTIONS, dotted_name
 
 type Write = tuple[str, ast.expr | None]
-_CONTROLS = {"collect_ignore", "collect_ignore_glob", "load_tests"}
 _PAIR_SIZE = 2
 _SETATTR_ARGUMENTS = 3
-_NAMESPACES = {"globals", "locals", "vars"}
 
 
 def _truthy(value: ast.expr) -> bool:
@@ -85,7 +85,7 @@ def _mapping(node: ast.expr, bindings: Bindings) -> Iterator[Write]:
 def _namespace(node: ast.expr) -> bool:
     return (
         isinstance(node, ast.Call)
-        and dotted_name(node.func, {}).removeprefix("builtins.") in _NAMESPACES
+        and dotted_name(node.func, {}).removeprefix("builtins.") in NAMESPACES
     )
 
 
@@ -110,44 +110,113 @@ def _injections(node: ast.Call, bindings: Bindings) -> Iterator[Write]:
             yield key, node.args[2]
 
 
-def _writes(node: ast.AST, bindings: Bindings) -> Iterator[Write]:
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+def _bindings(node: ast.AST) -> Iterator[Write]:
+    if isinstance(node, FUNCTIONS):
         yield node.name, None
-    elif isinstance(node, ast.TypeAlias):
-        yield node.name.id, None
-    elif isinstance(node, ast.MatchMapping) and node.rest is not None:
-        yield node.rest, None
     elif isinstance(node, (ast.Import, ast.ImportFrom)):
         for alias in node.names:
-            yield alias.asname or alias.name.partition(".")[0], None
-    elif isinstance(node, ast.Call):
+            if isinstance(node, ast.Import) and alias.asname is None:
+                continue
+            if alias.name == "pytest" and alias.asname == "pytest_plugin":
+                continue
+            yield alias.asname or alias.name, None
+    elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+        for target, value in assignments(node):
+            if isinstance(target, ast.Name):
+                yield target.id, value
+            elif assignment_name(target) == "__test__":
+                yield "__test__", value
+
+
+def scoped_nodes(tree: ast.Module) -> Iterator[tuple[ast.AST, bool]]:
+    pending: list[tuple[ast.AST, bool]] = [(tree, True)]
+    while pending:
+        node, module = pending.pop()
+        yield node, module
+        if not isinstance(node, (*FUNCTIONS, ast.Lambda)):
+            pending.extend(
+                (child, module and not isinstance(node, ast.ClassDef))
+                for child in ast.iter_child_nodes(node)
+            )
+
+
+def _unsafe_switch(value: ast.expr | None, bindings: Bindings) -> bool:
+    possible = list(bindings.resolve(value)) if value is not None else []
+    return not possible or not all(_truthy(item) for item in possible)
+
+
+def _switches(node: ast.AST, bindings: Bindings) -> Iterator[Write]:
+    if isinstance(node, ast.Call):
         yield from _injections(node, bindings)
-    elif (
-        isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name is not None
-    ):
-        yield node.name, None
-    yield from _assigned_names(node, bindings)
-
-
-def _assigned_names(node: ast.AST, bindings: Bindings) -> Iterator[Write]:
-    for target, assigned in assignments(node):
-        value = assigned if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) else None
+    for target, value in assignments(node):
         if isinstance(target, ast.Subscript) and _namespace(target.value):
-            for key in _strings(target.slice, bindings):
-                yield key, value
-        else:
-            yield assignment_name(target), value
+            for name in _strings(target.slice, bindings):
+                yield name, value
 
 
-def collection_control(node: ast.AST, bindings: Bindings, allowed: tuple[str, ...]) -> str:
-    """Return the forbidden control, if any, introduced by this statement."""
-    if isinstance(node, ast.Call) and _empty_parameters(node, bindings):
-        return "empty parametrization"
-    for name, value in _writes(node, bindings):
-        if name in _CONTROLS or (name.startswith("pytest_") and name not in allowed):
-            return name
-        if name == "__test__":
-            possible = list(bindings.resolve(value)) if value is not None else []
-            if not possible or not all(_truthy(item) for item in possible):
-                return name
-    return ""
+def _hook_access(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST]:
+    for child in ast.walk(node):
+        if (isinstance(child, ast.arg) and child.arg == "pluginmanager") or (
+            isinstance(child, ast.Attribute) and child.attr == "pluginmanager"
+        ):
+            yield child
+
+
+def _scope_controls(
+    tree: ast.Module, runner: RunnerControls, allowed: tuple[str, ...] | None, *, plugin: bool
+) -> Iterator[tuple[ast.AST, str]]:
+    for node, module in scoped_nodes(tree):
+        for name, value in _bindings(node):
+            if (
+                (name == "__test__" and _unsafe_switch(value, runner.bindings))
+                or (name == "pytest_plugins" and module)
+                or (name in IGNORE_CONTROLS and runner.conftest and module)
+                or (
+                    plugin
+                    and name != "pytest_plugins"
+                    and (name.startswith("pytest_") or name == "load_tests")
+                )
+            ):
+                yield node, name
+        if (
+            plugin
+            and isinstance(node, FUNCTIONS)
+            and node.name.startswith("pytest_")
+            and (allowed is None or node.name in allowed)
+        ):
+            yield from ((child, "pluginmanager") for child in _hook_access(node))
+        if not runner.conftest or (
+            isinstance(node, ast.Call)
+            and node.args
+            and not runner.is_module(node.args[0])
+            and runner.bindings.names(node.func) & {"setattr", "builtins.setattr"}
+        ):
+            yield from _switch_controls(node, runner.bindings, module=module)
+
+
+def _switch_controls(
+    node: ast.AST, bindings: Bindings, *, module: bool
+) -> Iterator[tuple[ast.AST, str]]:
+    for name, value in _switches(node, bindings):
+        if (name == "__test__" and _unsafe_switch(value, bindings)) or (
+            name == "pytest_plugins" and module
+        ):
+            yield node, name
+
+
+def collection_controls(
+    tree: ast.Module,
+    bindings: Bindings,
+    *,
+    conftest: bool,
+    plugin: bool,
+    allowed: tuple[str, ...] | None = None,
+) -> Iterator[tuple[ast.AST, str]]:
+    """Enumerate controls before applying the owner policy so init sees every entry."""
+    runner = RunnerControls(tree, bindings, conftest=conftest)
+    yield from _scope_controls(tree, runner, allowed, plugin=conftest or plugin)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _empty_parameters(node, bindings):
+            yield node, "empty parametrization"
+        for name in sorted(set(runner.controls(node))):
+            yield node, name

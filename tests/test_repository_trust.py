@@ -77,6 +77,8 @@ def test_additional_configs_block_and_are_protected(repo, capsys):
 
 def test_trust_checks_ignore_structural_exclusions(repo):
     _git(repo, "init", "build/evil")
+    _write(repo, "src/.venv/tracked.py")
+    _git(repo, "add", "-f", "src/.venv/tracked.py")
     _git(repo, "init", "src/.venv")
     _write(repo, "build/ruff.toml")
     _write(repo, "artifacts/pytest.ini")
@@ -378,3 +380,140 @@ def test_invalid_encoding_is_blocking(repo):
     for name in ("src/app.py", "tests/test_app.py"):
         _write(repo, name, "# coding: not-an-encoding\n")
     assert [f.rule for f in scan_repository(repo) if f.blocking] == ["syntax-error", "syntax-error"]
+
+
+@pytest.mark.parametrize("source", ["local", "global"])
+@pytest.mark.parametrize("base", [False, True])
+def test_personal_excludes_never_trusted(repo, monkeypatch, source, base, capsys):
+    _write(repo, ".vscode/settings.json", "{}")
+    _commit(repo)
+    home = repo.parent / "home"
+    monkeypatch.setenv("HOME", str(home))
+    patterns = "evil/\n.vscode/\n"
+    if source == "local":
+        _write(repo, ".git/info/exclude", patterns)
+    else:
+        excludes = _write(home, "ignore", patterns)
+        _write(home, ".gitconfig", f"[core]\n excludesFile = {excludes}")
+    _write(repo, "evil/ruff.toml")
+    _write(repo, "evil/conftest.py", "def pytest_pyfunc_call(item): return True")
+    args = ["--base", "HEAD", "--protect-configs"] if base else []
+    assert main(["check", str(repo), "--json", *args]) == 1
+    findings = json.loads(capsys.readouterr().out)["violations"]
+    assert {v["rule"] for v in findings} == {
+        "no-test-collection-tampering",
+        "no-shadow-tool-config",
+    } | ({"protected-config-modified"} if base else set())
+    if base:
+        assert {v["path"] for v in findings if v["rule"] == "protected-config-modified"} == {
+            "evil/ruff.toml",
+            "evil/conftest.py",
+        }
+
+
+@pytest.mark.parametrize(
+    "folder", [".venv", ".pytest_cache", ".ruff_cache", ".mypy_cache", "htmlcov", "nested/custom"]
+)
+@pytest.mark.parametrize("flag", ["--protect-configs", "--allow-config-changes"])
+def test_self_ignoring_tool_cache(repo, folder, flag, capsys):
+    _write(repo, f"{folder}/.gitignore", "# cache\n*\n")
+    _write(repo, f"{folder}/ruff.toml")
+    assert main(["check", str(repo), "--base", "HEAD", flag, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["policy_source"] == "base"
+    assert data["config_changes_allowed"] == []
+
+
+def test_cache_with_tracked_descendant_is_walked(repo, capsys):
+    _write(repo, ".venv/sub/x.py")
+    _commit(repo)
+    _write(repo, ".venv/.gitignore", "*")
+    _write(repo, ".venv/sub/ruff.toml")
+    assert main(["check", str(repo), "--base", "HEAD", "--protect-configs", "--json"]) == 1
+    items = json.loads(capsys.readouterr().out)["violations"]
+    assert {v["path"] for v in items if v["rule"] == "protected-config-modified"} == {
+        ".venv/.gitignore",
+        ".venv/sub/ruff.toml",
+    }
+    assert any(v["rule"] == "no-shadow-tool-config" for v in items)
+
+
+def test_gitignore_becomes_directory(repo, capsys):
+    path = _write(repo, ".gitignore", "build/\n")
+    _commit(repo)
+    path.unlink()
+    _write(repo, ".gitignore/nested/ruff.toml")
+    assert main(["check", str(repo), "--base", "HEAD", "--protect-configs", "--json"]) == 1
+    assert {v["path"] for v in json.loads(capsys.readouterr().out)["violations"]} == {
+        ".gitignore",
+        ".gitignore/nested/ruff.toml",
+    }
+
+
+def test_flat_member_conftest_and_tests_only(repo):
+    _write(repo, "pyproject.toml", '[tool.uv.workspace]\nmembers=["packages/*"]')
+    for member in ("a", "b"):
+        _write(repo, f"packages/{member}/pyproject.toml")
+        _write(repo, f"packages/{member}/tests/test_a.py", "assert True")
+    _write(repo, "packages/a/pkg/__init__.py")
+    _write(repo, "packages/a/conftest.py", "# test\nimport pytest\npytest.skip()")
+    assert [(v.rule, v.path) for v in scan_repository(repo)] == [
+        ("no-unapproved-test-skip", "packages/a/conftest.py")
+    ]
+
+
+def test_resolve_cross_test_imports(repo):
+    _write(repo, "tests/test_sibling.py")
+    _write(
+        repo,
+        "tests/test_x.py",
+        """import aiohttp.test_utils
+from other import test_fn
+from . import test_missing
+from . import test_sibling
+import tests.test_sibling
+from tests.test_sibling import helper
+import test_sibling
+""",
+    )
+    assert [v.line for v in scan_repository(repo) if v.rule == "no-cross-test-import"] == [
+        4,
+        5,
+        6,
+        7,
+    ]
+
+
+def test_approved_inference_preserves_and_discloses(repo, capsys):
+    (repo / "src/app.py").unlink()
+    _write(repo, "pkg_a/__init__.py", "def f() -> int: return 1")
+    _write(repo, "slop-guard.toml", "[python]\nmax_file_loc = 350")
+    _write(repo, "uv.lock")
+    _commit(repo)
+    _write(repo, "uv.lock", "version=1")
+    _write(repo, "src/x.py", "X=1")
+    _write(
+        repo,
+        "pkg_a/__init__.py",
+        "from typing import Any\n# bypass!\ndef f(x: Any) -> Any: return x",
+    )
+    assert main(["check", str(repo), "--base", "HEAD", "--allow-config-changes", "--json"]) == 1
+    out = capsys.readouterr()
+    data = json.loads(out.out)
+    assert data["config_changes_allowed"] == ["uv.lock"]
+    assert data["inferred_roots_added"] == ["src"]
+    assert "src" in out.err
+    assert {v["path"] for v in data["violations"]} == {"pkg_a/__init__.py"}
+
+
+def test_index_query_stops_at_symlinked_directory(repo):
+    _write(repo, "slop-guard.toml", '[python]\nsource_roots=["src"]')
+    (repo / "src").rename(repo / "real")
+    (repo / "src").symlink_to("real", target_is_directory=True)
+    assert {v.rule for v in scan_repository(repo)} == {"escaping-symlink"}
+
+
+def test_cross_test_import_in_subdirectory(repo):
+    _write(repo, "tests/feature/test_x.py", "import test_sibling")
+    _write(repo, "tests/feature/test_sibling.py")
+    assert [v.rule for v in scan_repository(repo)] == ["no-cross-test-import"]

@@ -91,7 +91,8 @@ def test_unittest_skips(code: str):
     ],
 )
 def test_collection_controls(code: str):
-    assert _rules(code) == ["no-test-collection-tampering"]
+    findings = check_test_file("conftest.py", code, ast.parse(code), CONFIG)
+    assert [f.rule for f in findings] == ["no-test-collection-tampering"]
 
 
 def test_domain_relative_imports_and_bootstrap(tmp_path: Path):

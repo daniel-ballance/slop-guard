@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from slop_guard.mutation_rules import MUTATION_RULES
+
 
 @dataclass(frozen=True, slots=True)
 class RuleDoc:
@@ -275,6 +277,12 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         fix="Remove the control or review the exact hook name in allowed_pytest_hooks.",
         grandfatherable=False,
     ),
+    "unresolved-test-read": RuleDoc(
+        "unresolved-test-read",
+        "Static resolution of a test read exceeded 64 paths or 4096 characters.",
+        "A truncated set of candidates may hide a read of Python source.",
+        "Simplify the read target or review the expression for a dated waiver.",
+    ),
     "no-source-scraping-tests": RuleDoc(
         rule="no-source-scraping-tests",
         summary="Behavioral test reads or inspects production source text.",
@@ -325,21 +333,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
 }
 
-for _rule, _summary, _fix in (
-    ("mutmut-zero-mutants", "No mutants reported.", "Check source_paths and run mutmut again."),
-    ("mutmut-no-tests", "Untested mutants.", "Cover untested code and rerun mutmut."),
-    ("mutmut-timeout", "Mutants timed out.", "Investigate hangs before rerunning."),
-    (
-        "mutmut-other",
-        "Unknown, duplicate or incomplete mutation results.",
-        "Rerun mutmut and use unedited results --all true output.",
-    ),
-    (
-        "mutmut-score-below-threshold",
-        "Killed fraction below --mutmut-min-score.",
-        "Add assertions for surviving mutants and review equivalent mutants.",
-    ),
-):
+for _rule, _summary, _fix in MUTATION_RULES:
     RULE_CATALOG[_rule] = RuleDoc(
         _rule,
         _summary,

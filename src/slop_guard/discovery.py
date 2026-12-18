@@ -112,7 +112,17 @@ def discover_layout(
     projects = sorted(
         p.removesuffix("/pyproject.toml") for p in paths if p.endswith("/pyproject.toml")
     )
-    sources = {f"{m}/src" if f"{m}/src" in dirs else m for m in members if m in dirs}
+    sources = {
+        f"{m}/src" if f"{m}/src" in dirs else m
+        for m in members
+        if any(
+            p.startswith(f"{m}/")
+            and p.endswith((".py", ".pyi"))
+            and "tests" not in Path(p).relative_to(m).parts
+            and p != f"{m}/conftest.py"
+            for p in paths
+        )
+    }
     if "src" in dirs:
         sources.add("src")
     elif not members:

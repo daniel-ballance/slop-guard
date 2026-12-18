@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from slop_guard.controls import validate_controls
 from slop_guard.defaults import (
     ALLOWED_CONFIG_KEYS,
     DEFAULT_ALLOWED_PYTEST_HOOKS,
@@ -94,10 +95,14 @@ class SlopGuardConfig:
     lock_paths: tuple[str, ...] | None = None
     nested_projects: tuple[str, ...] = ()
     package_roots: tuple[str, ...] = ()
+    test_modules: frozenset[str] = frozenset()
     source_modules: frozenset[str] = frozenset()
     base_files: tuple[str, ...] | None = None
     existing_test_roots: tuple[str, ...] = ()
     implicit_test_roots: tuple[str, ...] = ()
+    inferred_sources: tuple[str, ...] = ()
+    implicit_sources: bool = False
+    plugin_files: frozenset[str] = frozenset()
 
 
 def _as_str_tuple(
@@ -109,6 +114,10 @@ def _as_str_tuple(
         msg = f"Expected list of strings in slop-guard config, got {type(raw).__name__}"
         raise TypeError(msg)
     return tuple(norm_rel(item) for item in raw) if normalize else tuple(raw)
+
+
+def _allowed_controls(raw: object) -> tuple[str, ...]:
+    return validate_controls(_as_str_tuple(raw, DEFAULT_ALLOWED_PYTEST_HOOKS, normalize=False))
 
 
 def _as_int(raw: object, default: int, field_name: str) -> int:
@@ -251,6 +260,8 @@ def parse_config_text(
     return SlopGuardConfig(
         source_roots=_as_str_tuple(section.get("source_roots"), layout.sources),
         test_roots=test_roots,
+        inferred_sources=layout.sources,
+        implicit_sources="source_roots" not in section,
         existing_test_roots=_existing_tests(test_roots, ctx, exclude_paths),
         base_files=ctx.tree_files,
         implicit_test_roots=_conventional_tests(layout) if implicit else (),
@@ -262,9 +273,7 @@ def parse_config_text(
         bootstrap_paths=_as_str_tuple(section.get("bootstrap_paths"), ()),
         forbidden_lazy_modules=_as_str_tuple(section.get("forbidden_lazy_modules"), ()),
         guardrails_test_exempt_paths=_as_str_tuple(section.get("guardrails_test_exempt_paths"), ()),
-        allowed_pytest_hooks=_as_str_tuple(
-            section.get("allowed_pytest_hooks"), DEFAULT_ALLOWED_PYTEST_HOOKS, normalize=False
-        ),
+        allowed_pytest_hooks=_allowed_controls(section.get("allowed_pytest_hooks")),
         allowed_tool_configs=_as_str_tuple(section.get("allowed_tool_configs"), default_configs),
         exclude_paths=exclude_paths,
         protected_paths=_as_str_tuple(section.get("protected_paths"), DEFAULT_PROTECTED_PATHS),

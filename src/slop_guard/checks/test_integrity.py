@@ -6,8 +6,7 @@ import ast
 from pathlib import Path
 
 from slop_guard.checks.bindings import Bindings
-from slop_guard.checks.collection import collection_control
-from slop_guard.checks.path_literals import UnresolvedPathError
+from slop_guard.checks.collection import collection_controls
 from slop_guard.checks.source_reads import SourceReads
 from slop_guard.config import SlopGuardConfig
 from slop_guard.findings import Finding
@@ -70,71 +69,80 @@ def _check_skip_or_scrape(
                 message=f"{dotted} is blocked by default to prevent silent test weakening.",
             )
         )
-    try:
-        source_tool = reads.detect(node)
-    except UnresolvedPathError:
-        return findings
-    if source_tool:
+    before = reads.budget.truncations
+    source_tool = reads.detect(node)
+    if source_tool or before != reads.budget.truncations:
         findings.append(
             Finding(
-                rule="no-source-scraping-tests",
+                rule="no-source-scraping-tests" if source_tool else "unresolved-test-read",
                 path=rel,
                 line=node.lineno,
                 symbol=sym,
                 fingerprint=ast.unparse(node),
-                message=f"Tests must verify behavior, not scrape source via {source_tool}.",
+                message=f"Tests must verify behavior, not scrape source via {source_tool}."
+                if source_tool
+                else "Test read exceeds the static path budget. Simplify the path expression.",
             )
         )
     return findings
 
 
-def _check_cross_test_import(rel: str, node: ast.AST, sym: str) -> list[Finding]:
+def _import_names(rel: str, node: ast.ImportFrom | ast.Import) -> list[str]:
     if isinstance(node, ast.Import):
-        return [
-            Finding(
-                rule="no-cross-test-import",
-                path=rel,
-                line=node.lineno,
-                symbol=sym,
-                fingerprint=alias.name,
-                message=f"Tests must not import other test modules ({alias.name}).",
-            )
-            for alias in node.names
-            if any(part.startswith("test_") for part in alias.name.split("."))
-        ]
-    if isinstance(node, ast.ImportFrom):
-        mod = node.module or ""
-        if any(part.startswith("test_") for part in mod.split(".")) or any(
-            a.name.startswith("test_") for a in node.names
-        ):
-            return [
-                Finding(
-                    rule="no-cross-test-import",
-                    path=rel,
-                    line=node.lineno,
-                    symbol=sym,
-                    fingerprint=mod or "test_import",
-                    message=f"Tests must not import other test modules ({mod}).",
-                )
-            ]
-    return []
+        return [alias.name for alias in node.names]
+    mod = node.module or ""
+    if node.level:
+        parent = Path(rel).parts[: -node.level]
+        mod = ".".join((*parent, mod)).rstrip(".")
+    return [mod, *(f"{mod}.{alias.name}".lstrip(".") for alias in node.names)]
+
+
+def _check_cross_test_import(
+    rel: str, node: ast.AST, sym: str, modules: frozenset[str]
+) -> list[Finding]:
+    if not isinstance(node, (ast.ImportFrom, ast.Import)):
+        return []
+    package = ".".join(Path(rel).parent.parts)
+    return [
+        Finding(
+            rule="no-cross-test-import",
+            path=rel,
+            line=node.lineno,
+            symbol=sym,
+            fingerprint=name,
+            message=f"Tests must not import other test modules ({name}).",
+        )
+        for name in _import_names(rel, node)
+        if name in modules
+        or ((isinstance(node, ast.Import) or not node.level) and f"{package}.{name}" in modules)
+    ]
 
 
 def _check_collection_tamper(
-    rel: str, node: ast.AST, bindings: Bindings, sym: str, config: SlopGuardConfig
+    rel: str, tree: ast.Module, bindings: Bindings, config: SlopGuardConfig, *, plugin: bool
 ) -> list[Finding]:
-    if not (name := collection_control(node, bindings, config.allowed_pytest_hooks)):
-        return []
     return [
         Finding(
             rule="no-test-collection-tampering",
             blocking=True,
             path=rel,
             line=getattr(node, "lineno", 1),
-            symbol=sym,
+            symbol=bindings.symbols[id(node)],
             fingerprint=name,
-            message=f"Test collection or execution control {name!r} is forbidden.",
+            message=(
+                f"Test collection or execution control {name!r} is forbidden. "
+                f'To accept it, an owner adds "{name}" to allowed_pytest_hooks '
+                "in the slop-guard policy."
+            ),
         )
+        for node, name in collection_controls(
+            tree,
+            bindings,
+            conftest=Path(rel).name == "conftest.py",
+            plugin=plugin,
+            allowed=config.allowed_pytest_hooks,
+        )
+        if name not in config.allowed_pytest_hooks
     ]
 
 
@@ -162,14 +170,16 @@ def check_test_file(
     exempt = rel in config.guardrails_test_exempt_paths
 
     bindings = Bindings(tree)
+    findings.extend(
+        _check_collection_tamper(rel, tree, bindings, config, plugin=rel in config.plugin_files)
+    )
     roots = config.source_roots
     if root is not None:
         roots = (*roots, *((root / r).as_posix() for r in roots))
     reads = SourceReads(roots, bindings, rel)
     for node in ast.walk(tree):
         sym = bindings.symbols.get(id(node), "")
-        findings.extend(_check_collection_tamper(rel, node, bindings, sym, config))
         if not exempt:
-            findings.extend(_check_cross_test_import(rel, node, sym))
+            findings.extend(_check_cross_test_import(rel, node, sym, config.test_modules))
             findings.extend(_check_skip_or_scrape(rel, reads, node, sym))
     return findings

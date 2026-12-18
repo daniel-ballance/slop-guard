@@ -125,3 +125,22 @@ def test_junit_accepts_pytest_subtest_totals(tmp_path: Path):
         f'<testsuite {header} tests="13">{_make_cases(14)}</testsuite>', encoding="utf-8"
     )
     assert "junit-inconsistent-counts" in {f.rule for f in evaluate_junit_xml(understated)[1]}
+
+
+def test_suite_result_skip(tmp_path):
+    report = tmp_path / "result.xml"
+    report.write_text(
+        '<testsuite status="passed" result="skipped"><testcase name="x"/></testsuite>'
+    )
+    assert "junit-skipped-tests" in {v.rule for v in evaluate_junit_xml(report)[1]}
+
+
+def test_two_failure_children_one_named_test(tmp_path):
+    report = tmp_path / "subtests.xml"
+    report.write_text(
+        '<testsuite failures="2" tests="3"><testcase name="x">'
+        "<failure/><failure/></testcase></testsuite>"
+    )
+    summary, findings = evaluate_junit_xml(report)
+    assert (summary.tests, summary.failures) == (1, 2)
+    assert [f.rule for f in findings] == ["junit-test-failures"]

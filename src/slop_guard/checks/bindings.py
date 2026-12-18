@@ -71,6 +71,7 @@ class Bindings:
         self.symbols = build_symbol_map(tree)
         self.aliases = build_aliases(tree)
         self.callees: set[ast.expr] = set()
+        self._cycles = 0
         self._names: dict[Binding, set[str]] = {}
         self._bindings: dict[tuple[str, str], list[ast.expr]] = {}
         self._redirects: dict[tuple[str, str], str] = {}
@@ -166,7 +167,7 @@ class Bindings:
             ):
                 latest = value
         if latest is not None:
-            possible.append(latest)
+            possible.insert(0, latest)
         return possible
 
     def names(self, node: ast.expr, seen: frozenset[Key] = frozenset()) -> set[str]:
@@ -174,13 +175,18 @@ class Bindings:
             names = {dotted_name(node, self.aliases)}
             binding = self.binding(node)
             key, values = binding
-            if not values or key in seen:
+            if key in seen:
+                self._cycles += 1
+            if key in seen or not values:
                 return names
-            if binding not in self._names:
-                for value in values:
-                    names.update(self.names(value, seen | {key}))
+            if binding in self._names:
+                return self._names[binding]
+            before = self._cycles
+            for value in values:
+                names.update(self.names(value, seen | {key}))
+            if before == self._cycles:
                 self._names[binding] = names
-            return self._names[binding]
+            return names
         if isinstance(node, ast.Attribute):
             return {f"{p}.{node.attr}" for p in self.names(node.value, seen)}
         if (

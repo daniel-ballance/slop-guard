@@ -303,6 +303,9 @@ def test_hook_approval_requires_exact_name_even_in_exempt_file(repo, capsys):
         '[python]\nguardrails_test_exempt_paths=["conftest.py"]\n'
         'allowed_pytest_hooks=["pytest_pyfunc_call/"]'
     )
+    assert main(["check", str(repo), "--json"]) == 2
+    assert "pytest_pyfunc_call/" in json.loads(capsys.readouterr().out)["error"]
+    (repo / "slop-guard.toml").write_text('[python]\nguardrails_test_exempt_paths=["conftest.py"]')
     assert main(["check", str(repo), "--json"]) == 1
     (finding,) = json.loads(capsys.readouterr().out)["violations"]
     assert finding["rule"] == "no-test-collection-tampering"

@@ -14,8 +14,8 @@ from slop_guard.config import SlopGuardConfig
 CONFIG = SlopGuardConfig(source_roots=("src", "flatpkg", "packages/p/lib"))
 
 
-def _rules(text):
-    return {f.rule for f in check_test_file("tests/unit/test_x.py", text, ast.parse(text), CONFIG)}
+def _rules(text, path="tests/unit/test_x.py"):
+    return {f.rule for f in check_test_file(path, text, ast.parse(text), CONFIG)}
 
 
 @pytest.mark.parametrize("path", ["conftest.py", "scripts/pareto/conftest.py", "build/conftest.py"])
@@ -67,7 +67,7 @@ def test_conftests_scanned_and_protected(tmp_path: Path, path, capsys):
     ],
 )
 def test_hook_bindings(name, form):
-    assert "no-test-collection-tampering" in _rules(form.format(name))
+    assert "no-test-collection-tampering" in _rules(form.format(name), "conftest.py")
 
 
 @pytest.mark.parametrize(
@@ -76,7 +76,7 @@ def test_hook_bindings(name, form):
         "globals()['collect_ignore_glob'] = ['*']",
         "a, collect_ignore = value",
         "if (collect_ignore := paths): pass",
-        "for collect_ignore_glob in patterns: pass",
+        "collect_ignore_glob = patterns",
         "__test__ = False",
         "class TestIt:\n    __test__ = False",
         "test_one.__test__ = False",
@@ -87,7 +87,7 @@ def test_hook_bindings(name, form):
     ],
 )
 def test_hidden_tests(code):
-    assert "no-test-collection-tampering" in _rules(code)
+    assert "no-test-collection-tampering" in _rules(code, "conftest.py")
 
 
 @pytest.mark.parametrize(
@@ -143,8 +143,8 @@ def test_fixture_reads(code):
             "class T:\n def setUp(self): self.p = Path('src/app.py')\n"
             " def test_it(self): self.p.read_text()"
         ),
-        "p=None\ndef setup():\n global p\n p=Path('src/x')\ndef test_it(): open(p)",
-        "def test_it():\n p=None\n def setup():\n  nonlocal p\n  p=Path('src/x')\n open(p)",
+        "p=None\ndef setup():\n global p\n p=Path('src/x.py')\ndef test_it(): open(p)",
+        "def test_it():\n p=None\n def setup():\n  nonlocal p\n  p=Path('src/x.py')\n open(p)",
         "op=open\nop('src/app.py')",
         "get=inspect.getsource\nget(fn)",
         "read=Path.read_text\nread(Path('src/app.py'))",
@@ -177,7 +177,7 @@ def test_source_reads(code):
         "open('src/' + 'app.py')",
         "for p in glob.glob('src/*.py'): open(p)",
         "with contextlib.nullcontext(Path('src/app.py')) as f: f.read_text()",
-        "read=Path.read_bytes\nread(self=Path('src/x'))",
+        "read=Path.read_bytes\nread(self=Path('src/x.py'))",
     ],
 )
 def test_composed_source_reads(code):
@@ -199,7 +199,7 @@ def test_absolute_path_must_resolve_inside_this_repository(tmp_path):
 
 def test_repeated_local_rebinding_uses_preceding_assignment():
     chain = "p=Path('src')\n" + "p = p / 'sub'\n" * 15
-    assert _rules(chain + "p.read_text()") == {"no-source-scraping-tests"}
+    assert _rules(chain + "(p / 'app.py').read_text()") == {"no-source-scraping-tests"}
     assert _rules(chain + "p=tmp_path / 'src'\np.read_text()") == set()
     assert _rules("p=tmp_path / 'src'\np.read_text()\np=Path('src/app.py')") == set()
 
@@ -234,7 +234,7 @@ def test_repeated_local_rebinding_uses_preceding_assignment():
     ],
 )
 def test_pytest_hook_policy(name, form):
-    assert "no-test-collection-tampering" in _rules(form.format(name))
+    assert "no-test-collection-tampering" in _rules(form.format(name), "conftest.py")
 
 
 @pytest.mark.parametrize(
@@ -269,7 +269,7 @@ def test_hook_allowlist_and_truthy_test_flag():
         "pytest_make_parametrize_id",
         "pytest_terminal_summary",
     ):
-        assert _rules(f"def {name}(): pass") == set()
+        assert _rules(f"def {name}(): pass", "conftest.py") == set()
     assert _rules("ON=1\n__test__=ON") == set()
     assert _rules("fn=self.skipTest\nfn('reason')") == {"no-unapproved-test-skip"}
     assert _rules("from _pytest.mark import MARK_GEN\n@MARK_GEN.skip\ndef test_x(): pass") == {
@@ -311,13 +311,13 @@ def test_branch_resolution_bounded(op, reader):
     assert not _rules(initial + branches + reader)
 
 
-def test_candidate_overflow_is_unresolved():
+def test_candidate_overflow_retains_source():
     values = ["src/app.py", *(f"fixture/{n}" for n in range(65))]
-    assert not _rules(f"open({values!r})")
+    assert _rules(f"open({values!r})") == {"no-source-scraping-tests"}
 
 
 def test_cycle_through_container_bindings():
     assert not _rules("if flag: paths = [paths[0]]\nopen(paths[0])")
-    assert _rules("p=Path('src')\nif flag: p=p/'sub'\np.read_text()") == {
+    assert _rules("p=Path('src')\nif flag: p=p/'sub'\n(p / 'app.py').read_text()") == {
         "no-source-scraping-tests"
     }
