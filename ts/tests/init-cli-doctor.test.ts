@@ -172,3 +172,36 @@ describe("CLI parity, workspaces, init idempotency, explain, and doctor uncovere
     expect(main(["check", badWaiverRepo])).toBe(2);
   });
 });
+
+it("refuses linked and dangling init destinations before writing any output", () => {
+  const outside = makeTempRepo({ "policy.toml": "[python]\n" });
+  for (const link of [
+    "slop-guard.toml",
+    ".github",
+    ".github/workflows",
+    ".github/workflows/slop-guard-ts.yml",
+  ]) {
+    const root = makeTempRepo({ "src/a.ts": "export {};" });
+    const dest = path.join(root, link);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.symlinkSync(link === "slop-guard.toml" ? path.join(outside, "policy.toml") : outside, dest);
+    for (const dryRun of [true, false]) {
+      expect(() => applyInit(root, { includeGithub: true, dryRun })).toThrow(/symlink/);
+    }
+    fs.unlinkSync(dest);
+    fs.symlinkSync(path.join(outside, "missing"), dest);
+    expect(() => applyInit(root, { includeGithub: true })).toThrow(/symlink/);
+    fs.unlinkSync(dest);
+    expect(fs.existsSync(path.join(root, "slop-guard.toml"))).toBe(false);
+  }
+  expect(fs.readdirSync(outside)).toEqual(["policy.toml"]);
+  expect(fs.readFileSync(path.join(outside, "policy.toml"), "utf8")).toBe("[python]\n");
+});
+
+it("atomically replaces a regular polyglot policy without mutating hard links", () => {
+  const root = makeTempRepo({ "slop-guard.toml": "[python]\n" });
+  fs.linkSync(path.join(root, "slop-guard.toml"), path.join(root, "original"));
+  applyInit(root);
+  expect(fs.readFileSync(path.join(root, "original"), "utf8")).toBe("[python]\n");
+  expect(fs.readFileSync(path.join(root, "slop-guard.toml"), "utf8")).toContain("[ts]");
+});

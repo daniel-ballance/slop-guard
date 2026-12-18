@@ -135,6 +135,30 @@ jobs:
 `;
 }
 
+function checkDestination(root: string, relative: string): void {
+  let current = root;
+  for (const part of ["", ...relative.split("/")]) {
+    current = path.join(current, part);
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink())
+      throw new Error(`Refusing to initialize through symlink '${current}'.`);
+    if (stat && current === path.join(root, relative) && !stat.isFile()) {
+      throw new Error(`Expected a regular file at '${current}'.`);
+    }
+  }
+}
+
+function replacePolicy(file: string, text: string): void {
+  const tmp = fs.mkdtempSync(path.join(path.dirname(file), ".slop-guard-"));
+  const replacement = path.join(tmp, "policy");
+  try {
+    fs.writeFileSync(replacement, text, { flag: "wx", mode: fs.lstatSync(file).mode });
+    fs.renameSync(replacement, file);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 function planConfigAction(
   root: string,
   members: readonly string[],
@@ -145,7 +169,9 @@ function planConfigAction(
   const existing = readOptional(configPath);
   if (existing === null) {
     if (!dryRun) {
-      fs.writeFileSync(configPath, renderSlopGuardToml(root, members, reactEnabled), "utf8");
+      fs.writeFileSync(configPath, renderSlopGuardToml(root, members, reactEnabled), {
+        flag: "wx",
+      });
     }
     return { relPath: "slop-guard.toml", kind: "create" };
   }
@@ -155,10 +181,9 @@ function planConfigAction(
   }
   if (!dryRun) {
     const separator = existing.endsWith("\n\n") ? "" : existing.endsWith("\n") ? "\n" : "\n\n";
-    fs.writeFileSync(
+    replacePolicy(
       configPath,
       `${existing}${separator}${renderSlopGuardToml(root, members, reactEnabled)}`,
-      "utf8",
     );
   }
   return { relPath: "slop-guard.toml", kind: "update" };
@@ -170,6 +195,9 @@ function planConfigAction(
 export function applyInit(root: string, options: InitOptions = {}): readonly InitAction[] {
   const dryRun = options.dryRun ?? false;
   const includeGithub = options.includeGithub ?? false;
+  const wfRel = ".github/workflows/slop-guard-ts.yml";
+  checkDestination(root, "slop-guard.toml");
+  if (includeGithub) checkDestination(root, wfRel);
   const nodeVersion = options.nodeVersion ?? "26";
   const wsYaml = readOptional(path.join(root, "pnpm-workspace.yaml"));
   const pkgJson = readOptional(path.join(root, "package.json"));
@@ -183,13 +211,13 @@ export function applyInit(root: string, options: InitOptions = {}): readonly Ini
   }
 
   if (includeGithub) {
-    const wfRel = ".github/workflows/slop-guard-ts.yml";
     const wfPath = path.join(root, wfRel);
     if (!fs.existsSync(wfPath)) {
       actions.push({ relPath: wfRel, kind: "create" });
       if (!dryRun) {
         fs.mkdirSync(path.dirname(wfPath), { recursive: true });
-        fs.writeFileSync(wfPath, renderGithubWorkflow(nodeVersion), "utf8");
+        checkDestination(root, wfRel);
+        fs.writeFileSync(wfPath, renderGithubWorkflow(nodeVersion), { flag: "wx" });
       }
     }
   }
