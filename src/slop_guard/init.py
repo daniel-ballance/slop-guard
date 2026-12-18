@@ -12,7 +12,7 @@ from slop_guard.scan import existing_controls
 
 MIN_MINOR = 12
 WORKFLOW_FILENAME = ".github/workflows/slop-guard.yml"
-ACTION_REF = "daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5"
+ACTION_REF = "daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43"
 
 
 @dataclass(frozen=True, slots=True)

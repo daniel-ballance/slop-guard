@@ -30,18 +30,18 @@ Deterministic structural guardrails, anti-gaming checks, and a zero-baseline git
 
 ```bash
 # Inspect layout and preview configuration
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard doctor .
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard init . --dry-run --github
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard init . --github
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard doctor .
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard init . --dry-run --github
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard init . --github
 
 # Blocks on first adoption with guidance and the list of changed protected paths
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard check . --base origin/main --protect-configs
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard check . --base origin/main --protect-configs
 
 # After an owner reviews the new policy and protected diff, approve the diff
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard check . --base origin/main --protect-configs --allow-config-changes
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard check . --base origin/main --protect-configs --allow-config-changes
 
 # List rules or explain one rule in detail
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 slop-guard explain
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 slop-guard explain
 ```
 
 ### TypeScript / React / Svelte (`slop-guard-ts`)
@@ -90,14 +90,14 @@ Pin both composite actions to an immutable 40-character commit SHA of `daniel-ba
 
 ```yaml
 - name: Python slop-guard
-  uses: daniel-ballance/slop-guard@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 # 0.2.0
+  uses: daniel-ballance/slop-guard@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 # 0.2.0
   with:
     python-version: "3.12"
     base-ref: ${{ github.event.pull_request.base.sha }}
     protect-configs: "true"
 
 - name: TypeScript slop-guard
-  uses: daniel-ballance/slop-guard/ts@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5 # 0.2.0
+  uses: daniel-ballance/slop-guard/ts@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43 # 0.2.0
   with:
     base-ref: ${{ github.event.pull_request.base.sha }}
     protect-configs: "true"

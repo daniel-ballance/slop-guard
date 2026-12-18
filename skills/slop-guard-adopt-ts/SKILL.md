@@ -5,7 +5,7 @@ description: Progressively adopt slop-guard-ts in a greenfield or brownfield Typ
 
 # Adopting `slop-guard-ts`
 
-Follow this staged workflow so the first PR stays green with zero legacy code rewrites. Never add `slop-guard-ts` to the target repository's `package.json` or lockfile; build it from a separate pinned checkout of `daniel-ballance/slop-guard` at `5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5`:
+Follow this staged workflow so the first PR stays green with zero legacy code rewrites. Never add `slop-guard-ts` to the target repository's `package.json` or lockfile; build it from a separate pinned checkout of `daniel-ballance/slop-guard` at `7c7963d6b0a7476f79369c5b6d3826ffcd48ec43`:
 
 ```bash
 (cd "$SLOP_GUARD_DIR/ts" && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
@@ -57,6 +57,6 @@ node "$SLOP_GUARD_TS" check . --base origin/main --protect-configs \
   --stryker-report "$REPORTS/mutation.json" --stryker-min-score 0.80
 ```
 
-* **Job 1 (Trusted Static):** Run `daniel-ballance/slop-guard/ts@5ebe6b13c6cd776a2a7cb68aaf8440dffe9456a5` with `pnpm/action-setup`, `base-ref` set to the PR base SHA, and `protect-configs: "true"`. Never load `uses: ./ts` from a PR checkout.
+* **Job 1 (Trusted Static):** Run `daniel-ballance/slop-guard/ts@7c7963d6b0a7476f79369c5b6d3826ffcd48ec43` with `pnpm/action-setup`, `base-ref` set to the PR base SHA, and `protect-configs: "true"`. Never load `uses: ./ts` from a PR checkout.
 * **Job 2 (Project Execution):** Run `pnpm install --frozen-lockfile`, `tsc`, `oxlint --type-aware --deny-warnings`, `oxfmt --check`, `knip`, and tests emitting JUnit XML; layer in `domain_paths`, `layer_rules`, live verification, and Tier 3 Stryker mutation testing in follow-up PRs.
 * Protect `slop-guard.toml`, `waivers.toml`, manifests, lockfiles, configs, `scripts/check.*`, `src/_shims/**`, and `.github/**` via `.github/CODEOWNERS`.
