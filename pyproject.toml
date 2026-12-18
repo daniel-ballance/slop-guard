@@ -83,6 +83,7 @@ ignore = [
 ]
 "src/slop_guard/cli.py" = ["T201"]
 "src/slop_guard/git.py" = ["S603", "S607"]
+"src/slop_guard/git_objects.py" = ["PTH115"]
 "src/slop_guard/junit_gate.py" = ["S314"]
 
 [tool.ruff.lint.flake8-tidy-imports]

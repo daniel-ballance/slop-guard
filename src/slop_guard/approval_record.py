@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from slop_guard.defaults import APPROVAL_FILENAME
+from slop_guard.defaults import APPROVAL_FILENAME, validate_protected_path
 
 RECORD_HEADER = (
     "# Written by `slop-guard approve`. An owner records approval here; do not edit by hand."
@@ -60,9 +60,7 @@ def compute_manifest(rows: Sequence[ManifestRow]) -> str:
     ordered = sorted(rows, key=lambda row: row.path.encode("utf-8"))
     lines: list[str] = []
     for row in ordered:
-        if "\t" in row.path or "\n" in row.path or "\r" in row.path:
-            msg = f"Protected path cannot contain tabs or newlines: {row.path!r}"
-            raise ValueError(msg)
+        validate_protected_path(row.path)
         lines.append(f"{row.path}\t{row.base}\t{row.head}\n")
     return "".join(lines)
 

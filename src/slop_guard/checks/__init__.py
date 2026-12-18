@@ -1,15 +1,14 @@
 """Modular static guardrail checks."""
 
 from slop_guard.checks.comments import check_bare_strings, check_comments
-from slop_guard.checks.configs import (
-    ProtectedPath,
-    TrustScan,
-    check_protected_config_changes,
-    collect_protected_paths,
-    inspect_trust,
-)
+from slop_guard.checks.configs import TrustScan, inspect_trust
 from slop_guard.checks.escapes import check_escapes_and_monkey_patches
 from slop_guard.checks.imports import check_imports_and_laziness
+from slop_guard.checks.protected import (
+    ProtectedPath,
+    check_protected_config_changes,
+    collect_protected_paths,
+)
 from slop_guard.checks.shims import check_shim_policy, load_locked_versions
 from slop_guard.checks.structure import check_duplication, check_size_and_structure
 from slop_guard.checks.test_integrity import check_test_file

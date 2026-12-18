@@ -101,8 +101,8 @@ def resolve_merge_base(root: Path, base_ref: str) -> str:
 
 
 def _resolve_git_prefix(root: Path) -> str:
-    proc = _run_git_text(root, ["rev-parse", "--show-prefix"])
-    return proc.stdout.rstrip("\n") if proc.returncode == 0 else ""
+    proc = run_git_bytes(root, ["rev-parse", "--show-prefix"])
+    return os.fsdecode(proc.stdout.rstrip(b"\n")) if proc.returncode == 0 else ""
 
 
 def _strip_git_prefix(git_path: str, prefix: str) -> str | None:
@@ -132,11 +132,12 @@ def git_show_optional_at_commit(root: Path, commit_sha: str, rel_path: str) -> s
 
 def list_git_tree_files(root: Path, commit_sha: str) -> tuple[str, ...]:
     """List tracked files in commit_sha relative to root using NUL delimiters."""
-    proc = _run_git_text(root, ["ls-tree", "-r", "--name-only", "-z", commit_sha, "--", "."])
+    proc = run_git_bytes(root, ["ls-tree", "-r", "--name-only", "-z", commit_sha, "--", "."])
     if proc.returncode != 0:
-        msg = f"Failed to list git tree files at {commit_sha}: {proc.stderr.strip()}"
+        error = proc.stderr.decode(errors="replace").strip()
+        msg = f"Failed to list git tree files at {commit_sha}: {error}"
         raise GitTrustError(msg)
-    return tuple(item for item in proc.stdout.split("\0") if item)
+    return tuple(os.fsdecode(item) for item in proc.stdout.split(b"\0") if item)
 
 
 def index_files(root: Path, *, ignored: bool = False) -> set[str]:
@@ -163,11 +164,12 @@ def _record_rename(
 def git_diff_renames(root: Path, base_sha: str) -> dict[str, str]:
     """Map renamed base paths to head paths relative to root using NUL-delimited git diff -M."""
     prefix = _resolve_git_prefix(root)
-    proc = _run_git_text(root, ["diff", "--name-status", "-M", "-z", base_sha])
+    proc = run_git_bytes(root, ["diff", "--name-status", "-M", "-z", base_sha])
     if proc.returncode != 0:
-        msg = f"Failed to compute git rename map from {base_sha}: {proc.stderr.strip()}"
+        error = proc.stderr.decode(errors="replace").strip()
+        msg = f"Failed to compute git rename map from {base_sha}: {error}"
         raise GitTrustError(msg)
-    tokens = proc.stdout.split("\0")
+    tokens = [os.fsdecode(tok) for tok in proc.stdout.split(b"\0")]
     renames: dict[str, str] = {}
     idx = 0
     while idx < len(tokens):
@@ -187,11 +189,12 @@ def git_diff_renames(root: Path, base_sha: str) -> dict[str, str]:
 def git_diff_changed_paths(root: Path, base_sha: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return (scoped, repo_wide) tracked changes using --no-renames."""
     prefix = _resolve_git_prefix(root)
-    proc = _run_git_text(root, ["diff", "--no-renames", "--name-only", "-z", base_sha])
+    proc = run_git_bytes(root, ["diff", "--no-renames", "--name-only", "-z", base_sha])
     if proc.returncode != 0:
-        msg = f"Failed to list changed paths from {base_sha}: {proc.stderr.strip()}"
+        error = proc.stderr.decode(errors="replace").strip()
+        msg = f"Failed to list changed paths from {base_sha}: {error}"
         raise GitTrustError(msg)
-    repo_wide = {p for p in proc.stdout.split("\0") if p}
+    repo_wide = {os.fsdecode(p) for p in proc.stdout.split(b"\0") if p}
     scoped = {p for path in repo_wide if (p := _strip_git_prefix(path, prefix)) is not None}
     return tuple(sorted(scoped)), tuple(sorted(repo_wide))
 
@@ -200,18 +203,18 @@ def untracked_protected_paths(root: Path, paths: set[str]) -> set[str]:
     """Include explicitly protected paths even inside ignored untracked directories."""
     if not paths:
         return set()
-    proc = _run_git_text(
+    proc = run_git_bytes(
         root, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", *sorted(paths)]
     )
     if proc.returncode:
-        raise GitTrustError(proc.stderr.strip())
-    return {p for p in proc.stdout.split("\0") if p}
+        raise GitTrustError(proc.stderr.decode(errors="replace").strip())
+    return {os.fsdecode(p) for p in proc.stdout.split(b"\0") if p}
 
 
 def git_top_level(root: Path) -> Path | None:
     """Return the physical repository root for a working directory."""
-    top = _run_git_text(root, ["rev-parse", "--show-toplevel"])
-    return Path(top.stdout.rstrip("\n")).resolve() if top.returncode == 0 else None
+    top = run_git_bytes(root, ["rev-parse", "--show-toplevel"])
+    return Path(os.fsdecode(top.stdout.rstrip(b"\n"))).resolve() if top.returncode == 0 else None
 
 
 def _regular_blobs(root: Path, commit: str) -> list[tuple[bytes, Path]]:

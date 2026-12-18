@@ -3,6 +3,21 @@
 from __future__ import annotations
 
 APPROVAL_FILENAME = "slop-guard.approval"
+_ASCII_PRINTABLE_MIN = 0x20
+_ASCII_DEL = 0x7F
+
+
+def has_control_char(value: str) -> bool:
+    """Return True when value contains an ASCII control character (U+0000..U+001F or U+007F)."""
+    return any(ord(ch) < _ASCII_PRINTABLE_MIN or ord(ch) == _ASCII_DEL for ch in value)
+
+
+def validate_protected_path(path: str) -> None:
+    """Reject protected paths containing ASCII control characters."""
+    if has_control_char(path):
+        msg = f"Protected path cannot contain ASCII control characters: {path!r}"
+        raise ValueError(msg)
+
 
 TOOL_CONFIG_FILENAMES: frozenset[str] = frozenset(
     {

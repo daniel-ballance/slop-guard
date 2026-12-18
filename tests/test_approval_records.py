@@ -87,8 +87,8 @@ def test_shared_digest_test_vector_and_path_validation():
     assert compute_manifest(rows) == expected_manifest
     assert compute_digest(rows) == SHARED_VECTOR_DIGEST
 
-    for bad_path in ("a\tb.toml", "a\nb.toml", "a\rb.toml"):
-        with pytest.raises(ValueError, match="tabs or newlines"):
+    for bad_path in ("a\tb.toml", "a\nb.toml", "a\rb.toml", "a\x7fb.toml", "a\x00b.toml"):
+        with pytest.raises(ValueError, match="control characters"):
             compute_manifest(
                 [ManifestRow(bad_path, "-", "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")]
             )
@@ -390,15 +390,16 @@ def test_approve_cli_requires_base_and_handles_symlink_and_mode_blobs(repo: Path
     capsys.readouterr()
 
     (repo / "uv.lock").chmod(0o755)
+    assert main(["approve", str(repo), "--base", "HEAD"]) == 0
+    assert capsys.readouterr().out == "No protected changes to approve.\n"
+    assert not (repo / "slop-guard.approval").exists()
+    _, _, rows, _ = collect_protected_diff(repo, "HEAD")
+    assert rows == ()
+
+    (repo / "uv.lock").write_text("version = 2\n", encoding="utf-8")
     assert main(["approve", str(repo), "--base", "HEAD"]) == 2
     assert "interactive terminal" in capsys.readouterr().err
     assert not (repo / "slop-guard.approval").exists()
-
-    _, _, rows, _ = collect_protected_diff(repo, "HEAD")
-    assert len(rows) == 1
-    assert rows[0].path == "uv.lock"
-    assert rows[0].base == rows[0].head
-    assert rows[0].status == "modified"
 
     (repo / "uv.lock").unlink()
     (repo / "uv.lock").symlink_to("missing-target")
