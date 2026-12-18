@@ -9,6 +9,7 @@ from pathlib import Path
 
 from slop_guard.defaults import (
     ALLOWED_CONFIG_KEYS,
+    DEFAULT_ALLOWED_PYTEST_HOOKS,
     DEFAULT_ALLOWED_TOOL_CONFIGS,
     DEFAULT_DOMAIN_ALLOWED_IMPORTS,
     DEFAULT_EXCLUDE_PATHS,
@@ -72,6 +73,7 @@ class SlopGuardConfig:
     bootstrap_paths: tuple[str, ...] = ()
     forbidden_lazy_modules: tuple[str, ...] = ()
     guardrails_test_exempt_paths: tuple[str, ...] = ()
+    allowed_pytest_hooks: tuple[str, ...] = DEFAULT_ALLOWED_PYTEST_HOOKS
     allowed_tool_configs: tuple[str, ...] = DEFAULT_ALLOWED_TOOL_CONFIGS
     exclude_paths: tuple[str, ...] = DEFAULT_EXCLUDE_PATHS
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS
@@ -92,17 +94,21 @@ class SlopGuardConfig:
     lock_paths: tuple[str, ...] | None = None
     nested_projects: tuple[str, ...] = ()
     package_roots: tuple[str, ...] = ()
+    source_modules: frozenset[str] = frozenset()
+    base_files: tuple[str, ...] | None = None
     existing_test_roots: tuple[str, ...] = ()
     implicit_test_roots: tuple[str, ...] = ()
 
 
-def _as_str_tuple(raw: object, default: tuple[str, ...]) -> tuple[str, ...]:
+def _as_str_tuple(
+    raw: object, default: tuple[str, ...], *, normalize: bool = True
+) -> tuple[str, ...]:
     if raw is None:
         return default
     if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
         msg = f"Expected list of strings in slop-guard config, got {type(raw).__name__}"
         raise TypeError(msg)
-    return tuple(norm_rel(item) for item in raw)
+    return tuple(norm_rel(item) for item in raw) if normalize else tuple(raw)
 
 
 def _as_int(raw: object, default: int, field_name: str) -> int:
@@ -202,7 +208,7 @@ def _layout(
     ctx: ParseContext, parsed_pyproject: dict[str, object], exclude_paths: tuple[str, ...]
 ) -> tuple[Layout, tuple[str, ...]]:
     files = ctx.tree_files
-    if files is None and ctx.repo_root is not None:
+    if ctx.repo_root is not None:
         files = disk_files(ctx.repo_root, exclude_paths)
     members = workspace_member_dirs_from_tree(files or (), parsed_pyproject, exclude_paths)
     layout = discover_layout(files, members, exclude_paths)
@@ -212,6 +218,17 @@ def _layout(
 def _conventional_tests(layout: Layout) -> tuple[str, ...]:
     """Check new conventional suites without declaring non-Python directories as roots."""
     return ("tests", *(f"{p}/tests" for p in layout.projects))
+
+
+def _test_roots(
+    ctx: ParseContext, layout: Layout, section: dict[str, object], exclude_paths: tuple[str, ...]
+) -> tuple[tuple[str, ...], bool]:
+    test_roots = _as_str_tuple(section.get("test_roots"), layout.tests)
+    implicit = ctx.tree_files is not None and "test_roots" not in section
+    if implicit and ctx.repo_root is not None:
+        baseline = discover_layout(ctx.tree_files, [], exclude_paths)
+        test_roots = tuple(sorted(set(test_roots) | set(baseline.tests)))
+    return test_roots, implicit
 
 
 def parse_config_text(
@@ -230,12 +247,12 @@ def parse_config_text(
     _validate_section_keys(section)
     exclude_paths = _as_str_tuple(section.get("exclude_paths"), DEFAULT_EXCLUDE_PATHS)
     layout, default_configs = _layout(ctx, parsed_pyproject, exclude_paths)
-    test_roots = _as_str_tuple(section.get("test_roots"), layout.tests)
-    implicit = ctx.tree_files is not None and "test_roots" not in section
+    test_roots, implicit = _test_roots(ctx, layout, section, exclude_paths)
     return SlopGuardConfig(
         source_roots=_as_str_tuple(section.get("source_roots"), layout.sources),
         test_roots=test_roots,
         existing_test_roots=_existing_tests(test_roots, ctx, exclude_paths),
+        base_files=ctx.tree_files,
         implicit_test_roots=_conventional_tests(layout) if implicit else (),
         nested_projects=layout.projects,
         lock_paths=layout.locks if context is not None else None,
@@ -244,9 +261,9 @@ def parse_config_text(
         shim_paths=_as_str_tuple(section.get("shim_paths"), ()),
         bootstrap_paths=_as_str_tuple(section.get("bootstrap_paths"), ()),
         forbidden_lazy_modules=_as_str_tuple(section.get("forbidden_lazy_modules"), ()),
-        guardrails_test_exempt_paths=_as_str_tuple(
-            section.get("guardrails_test_exempt_paths"),
-            (),
+        guardrails_test_exempt_paths=_as_str_tuple(section.get("guardrails_test_exempt_paths"), ()),
+        allowed_pytest_hooks=_as_str_tuple(
+            section.get("allowed_pytest_hooks"), DEFAULT_ALLOWED_PYTEST_HOOKS, normalize=False
         ),
         allowed_tool_configs=_as_str_tuple(section.get("allowed_tool_configs"), default_configs),
         exclude_paths=exclude_paths,
@@ -274,7 +291,9 @@ def parse_config_text(
     )
 
 
-def load_config(root: Path, *, base_ref: str | None = None) -> SlopGuardConfig:
+def load_config(
+    root: Path, *, base_ref: str | None = None, base_files: tuple[str, ...] | None = None
+) -> SlopGuardConfig:
     """Load policy from disk or from an immutable git ref without reading PR-head state."""
     if base_ref is not None:
         policy_sha = rev_parse_commit(root, base_ref)
@@ -305,5 +324,5 @@ def load_config(root: Path, *, base_ref: str | None = None) -> SlopGuardConfig:
         pyproject_text,
         slop_guard_toml_text=sg_text,
         waivers_text=waivers_text,
-        context=ParseContext(repo_root=root),
+        context=ParseContext(repo_root=root, tree_files=base_files),
     )

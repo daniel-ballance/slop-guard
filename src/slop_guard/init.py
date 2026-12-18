@@ -158,6 +158,13 @@ def _render_codeowners_snippet() -> str:
     )
 
 
+def _owners_action(root: Path) -> PlannedAction:
+    for name in ("CODEOWNERS", "docs/CODEOWNERS"):
+        if (root / name).exists() or (root / name).is_symlink():
+            return PlannedAction(name, "suggest", _render_codeowners_snippet())
+    return PlannedAction(".github/CODEOWNERS", "create", _render_codeowners_snippet())
+
+
 def plan_init(
     root: Path,
     *,
@@ -193,7 +200,7 @@ def plan_init(
 
     codeowners_path = root / ".github/CODEOWNERS"
     if include_github and not codeowners_path.exists():
-        actions.append(PlannedAction(".github/CODEOWNERS", "create", _render_codeowners_snippet()))
+        actions.append(_owners_action(root))
     return actions
 
 
@@ -214,6 +221,8 @@ def apply_init(
         return actions
 
     for action in actions:
+        if action.kind == "suggest":
+            continue
         target = root / action.rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = "a" if action.kind == "append" else "x"

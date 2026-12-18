@@ -22,7 +22,7 @@ class _ImportSite:
     is_lazy: bool
 
 
-def _module_parts(rel: str, config: SlopGuardConfig) -> tuple[str, ...]:
+def module_parts(rel: str, config: SlopGuardConfig) -> tuple[str, ...]:
     path = Path(rel)
     root = max(
         (Path(r) for r in config.source_roots if path.is_relative_to(r)),
@@ -35,7 +35,7 @@ def _module_parts(rel: str, config: SlopGuardConfig) -> tuple[str, ...]:
 
 def _in_domain(module: str, config: SlopGuardConfig) -> bool:
     for domain in config.domain_paths:
-        name = ".".join(_module_parts(domain, config))
+        name = ".".join(module_parts(domain, config))
         if domain.endswith((".py", ".pyi")):
             if module == name.removesuffix(".__init__"):
                 return True
@@ -48,8 +48,13 @@ def _is_allowed_domain_import(
     module_name: str, config: SlopGuardConfig, names: tuple[str, ...]
 ) -> bool:
     top = module_name.partition(".")[0]
-    if top in config.domain_allowed_imports or _in_domain(module_name, config):
+    if top in config.domain_allowed_imports:
         return True
+    if _in_domain(module_name, config):
+        return all(
+            child not in config.source_modules or _in_domain(child, config)
+            for child in (f"{module_name}.{name}" for name in names)
+        )
     return bool(names) and all(_in_domain(f"{module_name}.{name}", config) for name in names)
 
 
@@ -119,7 +124,7 @@ def _check_import_from(
 ) -> list[Finding]:
     mod = node.module or ""
     if node.level:
-        parts = _module_parts(site.rel, config)[: -node.level]
+        parts = module_parts(site.rel, config)[: -node.level]
         mod = ".".join((*parts, mod)).rstrip(".") if parts else "."
     findings = _check_single_import(site, mod, config, tuple(alias.name for alias in node.names))
     if not site.is_lazy or not mod:

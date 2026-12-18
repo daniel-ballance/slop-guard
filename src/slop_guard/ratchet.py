@@ -249,10 +249,13 @@ def evaluate_check(
     allowed: tuple[str, ...] = ()
     findings: list[Finding] = []
     if base_tip is not None:
-        findings = check_protected_config_changes(root, base_tip, config, extended=protect_configs)
-        if findings and allow_config_changes:
+        head = load_config(root, base_files=config.base_files) if allow_config_changes else None
+        findings = check_protected_config_changes(
+            root, base_tip, config, extended=protect_configs or allow_config_changes, head=head
+        )
+        if findings and head is not None:
             allowed = tuple(f.path for f in findings)
-            config = load_config(root)
+            config = head
             findings = []
 
     if mismatch := _check_required_version(config.required_version, config.policy_path):

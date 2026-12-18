@@ -7,6 +7,9 @@ from collections.abc import Iterator
 
 from slop_guard.syntax import build_aliases, build_symbol_map, dotted_name
 
+type Key = tuple[str, str]
+type Binding = tuple[Key, tuple[ast.expr, ...]]
+
 
 def _unpack(target: ast.expr, value: ast.expr | None) -> Iterator[tuple[ast.expr, ast.expr | None]]:
     if isinstance(target, ast.Starred):
@@ -53,19 +56,11 @@ def assignments(node: ast.AST) -> Iterator[tuple[ast.expr, ast.expr | None]]:
 
 
 def assignment_name(target: ast.expr) -> str:
-    """Identify statically named hook bindings, including globals entries."""
+    """Identify assignment targets on names and attributes."""
     if isinstance(target, ast.Name):
         return target.id
     if isinstance(target, ast.Attribute):
         return target.attr
-    if (
-        isinstance(target, ast.Subscript)
-        and isinstance(target.value, ast.Call)
-        and dotted_name(target.value.func, {}) in {"globals", "locals", "vars"}
-        and isinstance(target.slice, ast.Constant)
-        and isinstance(target.slice.value, str)
-    ):
-        return target.slice.value
     return ""
 
 
@@ -76,6 +71,7 @@ class Bindings:
         self.symbols = build_symbol_map(tree)
         self.aliases = build_aliases(tree)
         self.callees: set[ast.expr] = set()
+        self._names: dict[Binding, set[str]] = {}
         self._bindings: dict[tuple[str, str], list[ast.expr]] = {}
         self._redirects: dict[tuple[str, str], str] = {}
         self._direct = {
@@ -115,16 +111,40 @@ class Bindings:
             scope = scope.rpartition(".")[0]
         return self._redirects.get((scope, name), scope), name
 
-    def values(self, node: ast.expr) -> list[ast.expr]:
+    def binding(self, node: ast.expr, seen: frozenset[Key] = frozenset()) -> Binding:
+        """Re-entry may only follow an earlier unconditional write in the same scope."""
         scope, name = self._key(node)
         while True:
             if (values := self._bindings.get((scope, name))) is not None:
                 if scope == self.symbols[id(node)]:
-                    return self._reaching_values(scope, node, values)
-                return values
+                    values = self._reaching_values(scope, node, values)
+                if (scope, name) in seen:
+                    values = [
+                        v
+                        for v in values
+                        if self._writes[v] in self._direct
+                        and scope == self.symbols[id(node)] == self.symbols[id(v)]
+                    ]
+                return (scope, name), tuple(values)
             if not scope:
-                return []
+                return (scope, name), ()
             scope = scope.rpartition(".")[0]
+
+    def resolve(self, node: ast.expr) -> Iterator[ast.expr]:
+        """Follow simple aliases without reevaluating shared bindings."""
+        pending = [node]
+        seen: set[Binding] = set()
+        while pending:
+            item = pending.pop()
+            if isinstance(item, (ast.Name, ast.Attribute)):
+                binding = self.binding(item)
+                if binding in seen:
+                    continue
+                seen.add(binding)
+                if binding[1]:
+                    pending.extend(binding[1])
+                    continue
+            yield item
 
     def _reaching_values(
         self, scope: str, node: ast.expr, values: list[ast.expr]
@@ -149,15 +169,18 @@ class Bindings:
             possible.append(latest)
         return possible
 
-    def names(self, node: ast.expr, seen: frozenset[int] = frozenset()) -> set[str]:
-        if id(node) in seen:
-            return set()
-        seen = seen | {id(node)}
+    def names(self, node: ast.expr, seen: frozenset[Key] = frozenset()) -> set[str]:
         if isinstance(node, ast.Name):
             names = {dotted_name(node, self.aliases)}
-            for value in self.values(node):
-                names.update(self.names(value, seen))
-            return names
+            binding = self.binding(node)
+            key, values = binding
+            if not values or key in seen:
+                return names
+            if binding not in self._names:
+                for value in values:
+                    names.update(self.names(value, seen | {key}))
+                self._names[binding] = names
+            return self._names[binding]
         if isinstance(node, ast.Attribute):
             return {f"{p}.{node.attr}" for p in self.names(node.value, seen)}
         if (

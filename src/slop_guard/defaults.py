@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+DEFAULT_ALLOWED_PYTEST_HOOKS = (
+    "pytest_addoption",
+    "pytest_report_header",
+    "pytest_assertrepr_compare",
+    "pytest_make_parametrize_id",
+    "pytest_terminal_summary",
+)
+
 DEFAULT_ALLOWED_TOOL_CONFIGS: tuple[str, ...] = (
     ".pre-commit-config.yaml",
     "pyproject.toml",
@@ -82,6 +90,7 @@ DEFAULT_DOMAIN_ALLOWED_IMPORTS: tuple[str, ...] = (
 ALLOWED_CONFIG_KEYS: frozenset[str] = frozenset(
     {
         "allowed_tool_configs",
+        "allowed_pytest_hooks",
         "bootstrap_paths",
         "clone_window_lines",
         "disabled_rules",

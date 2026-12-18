@@ -52,7 +52,7 @@ def test_flat_layout_auto_detects_without_src_dir(tmp_path: Path):
     assert scan_repository(repo, cfg) == []
 
 
-def test_workspace_discovery_skips_node_modules_but_checks_unignored_configs(tmp_path: Path):
+def test_plain_workspace_discovery_skips_node_modules(tmp_path: Path):
     repo = _make_repo(
         tmp_path,
         {
@@ -69,7 +69,7 @@ def test_workspace_discovery_skips_node_modules_but_checks_unignored_configs(tmp
     )
     cfg = load_config(repo)
     assert cfg.source_roots == ("pkg-a/src", "pkg-b/src")
-    assert [v.path for v in scan_repository(repo, cfg)] == ["node_modules/some-tool/pyproject.toml"]
+    assert scan_repository(repo, cfg) == []
 
 
 @pytest.mark.parametrize(

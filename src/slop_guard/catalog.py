@@ -7,8 +7,6 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class RuleDoc:
-    """Human- and agent-readable explanation for one guardrail rule."""
-
     rule: str
     summary: str
     why: str
@@ -211,7 +209,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         rule="shim-init-exports-only",
         summary="Shim initializer or stub contains logic.",
         why="Every shim must live in its own tagged module with an explicit retirement trigger.",
-        fix="Use only imports and unannotated literal `__all__` assignments.",
+        fix="Use only sibling shim imports and unannotated literal `__all__` assignments.",
     ),
     "shim-missing-tag": RuleDoc(
         rule="shim-missing-tag",
@@ -274,7 +272,8 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         rule="no-test-collection-tampering",
         summary="Test collection or execution controls detected in tests or conftest.py.",
         why="Collection hooks can silently drop failing tests from CI runs.",
-        fix="Remove test-hiding hooks and empty parameter sets and run the full suite.",
+        fix="Remove the control or review the exact hook name in allowed_pytest_hooks.",
+        grandfatherable=False,
     ),
     "no-source-scraping-tests": RuleDoc(
         rule="no-source-scraping-tests",

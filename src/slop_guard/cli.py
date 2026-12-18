@@ -91,13 +91,17 @@ def _root(path: str) -> Path:
     if not root.is_dir():
         msg = f"Expected a directory: {path!r}"
         raise ValueError(msg)
-    top = git_top_level(root)
-    for component in (root, *root.parents):
-        if component.is_symlink():
+    boundary = git_top_level(root) or root.resolve()
+    component = Path(root.anchor)
+    for part in root.parts[1:]:
+        component /= part
+        if component.is_symlink() and (
+            component.resolve() not in boundary.parents
+            or component.parent.resolve().is_relative_to(boundary)
+            or any((ancestor / ".git").exists() for ancestor in component.parents)
+        ):
             msg = f"Expected a directory without a symlink: {path!r}"
             raise ValueError(msg)
-        if top is not None and component.resolve() == top:
-            break
     return root.resolve()
 
 
@@ -157,7 +161,14 @@ def _cmd_init(args: argparse.Namespace) -> int:
             json.dumps(
                 {
                     "dry_run": args.dry_run,
-                    "actions": [{"path": a.rel_path, "kind": a.kind} for a in actions],
+                    "actions": [
+                        {
+                            "path": a.rel_path,
+                            "kind": a.kind,
+                            **({"snippet": a.content} if a.kind == "suggest" else {}),
+                        }
+                        for a in actions
+                    ],
                 },
                 indent=2,
             )
@@ -169,6 +180,8 @@ def _cmd_init(args: argparse.Namespace) -> int:
     prefix = "[dry-run] " if args.dry_run else ""
     for action in actions:
         print(f"{prefix}{action.kind}: {action.rel_path}")
+        if action.kind == "suggest":
+            print(action.content, end="")
     return 0
 
 
@@ -271,7 +284,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_check.add_argument(
         "--allow-config-changes",
         action="store_true",
-        help="Approve this diff and use head policy for both scans if protected paths change.",
+        help="Report and approve the full protected diff, including locks and tool configs.",
     )
     _gate_arguments(p_check)
     p_check.add_argument("--json", action="store_true", dest="as_json")

@@ -60,7 +60,7 @@ def test_policy_diff_always_blocks(repo, snapshot, operation, capsys):
         name,
         True,
     )
-    if operation == "add":
+    if operation == "add" and name != "waivers.toml":
         for part in (
             "base has no slop-guard policy",
             "first adoption",
@@ -97,7 +97,7 @@ def test_approved_policy_applies_to_both_trees(repo: Path, capsys):
 
 
 def test_no_protected_diff_keeps_base_policy(repo: Path, capsys):
-    (repo / "pyproject.toml").write_text("[tool.ruff]\n")
+    (repo / "src/app.py").write_text("a=3\n")
     args = ["check", str(repo), "--base", "HEAD", "--json", "--allow-config-changes"]
     assert main(args) == 0
     out = capsys.readouterr()
@@ -106,7 +106,8 @@ def test_no_protected_diff_keeps_base_policy(repo: Path, capsys):
     assert result["policy_source"] == "base"
     assert result["policy_sha"] == result["base_sha"]
     assert result["config_changes_allowed"] == []
-    assert main([*args, "--protect-configs"]) == 0
+    (repo / "pyproject.toml").write_text("[tool.ruff]\n")
+    assert main(args) == 0
     out = capsys.readouterr()
     assert "pyproject.toml" in out.err
     assert "head policy" in out.err
@@ -184,3 +185,139 @@ def test_approval_reports_only_protected_changes_in_order(repo: Path, capsys):
     paths = ["conftest.py", "slop-guard.toml", "uv.lock"]
     assert json.loads(out.out)["config_changes_allowed"] == paths
     assert all(path in out.err for path in paths)
+
+
+@pytest.mark.parametrize("edit", ["uv.lock", "slop-guard.toml"])
+def test_approval_preserves_base_test_tree(repo, edit, capsys):
+    (repo / "slop-guard.toml").write_text('[python]\ntest_roots=["tests"]\n')
+    (repo / "tests").mkdir()
+    suite = repo / "tests/test_app.py"
+    suite.touch()
+    _commit(repo)
+    with (repo / edit).open("a") as out:
+        out.write("max_file_loc=360\n")
+    suite.unlink()
+    args = ["check", str(repo), "--base", "HEAD", "--json", "--allow-config-changes"]
+    assert main(args) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["config_changes_allowed"] == [edit]
+    assert [v["rule"] for v in data["violations"]] == ["missing-test-tree"]
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_approval_discloses_full_diff_and_nearest_lock(repo, ignored, capsys):
+    shim = repo / "src/pkg/_shims"
+    shim.mkdir(parents=True)
+    (shim / "fix.py").write_text('"""SHIM(real): issue\nRemove when: real >= 3.0"""')
+    (repo / "uv.lock").write_text('[[package]]\nname="real"\nversion="3.0"')
+    policy = repo / "slop-guard.toml"
+    text = '[python]\nshim_paths=["src/pkg/_shims"]\n'
+    policy.write_text(text)
+    if ignored:
+        (repo / ".gitignore").write_text("src/pkg/_shims/uv.lock\nscripts/check.sh\n")
+    _commit(repo)
+    policy.write_text(text + 'protected_paths=["new-gate"]\nmax_file_loc=360')
+    (shim / "uv.lock").write_text('[[package]]\nname="real"\nversion="1.0"')
+    (repo / "scripts").mkdir()
+    (repo / "scripts/check.sh").touch()
+    (repo / "new-gate").touch()
+    (repo / "src/pyproject.toml").touch()
+    args = ["check", str(repo), "--base", "HEAD", "--json"]
+    assert main(args) == 1
+    assert "shim-retirement-due" in {
+        v["rule"] for v in json.loads(capsys.readouterr().out)["violations"]
+    }
+    assert main([*args, "--allow-config-changes"]) == 1
+    out = capsys.readouterr()
+    data = json.loads(out.out)
+    paths = [
+        "new-gate",
+        "scripts/check.sh",
+        "slop-guard.toml",
+        "src/pkg/_shims/uv.lock",
+        "src/pyproject.toml",
+    ]
+    assert data["config_changes_allowed"] == paths
+    assert all(p in out.err for p in paths)
+    assert [v["rule"] for v in data["violations"]] == ["no-shadow-tool-config"]
+
+
+@pytest.mark.parametrize("kind", ["ts", "waivers", "symlink"])
+def test_adoption_message_requires_new_python_policy(repo, kind, capsys):
+    path = repo / "slop-guard.toml"
+    if kind == "ts":
+        path.write_text("[ts]")
+        _commit(repo)
+        path.write_text("[ts]\nmax_file_loc=360")
+    elif kind == "waivers":
+        (repo / "waivers.toml").touch()
+    else:
+        path.symlink_to(repo / "src/app.py")
+    assert main(["check", str(repo), "--base", "HEAD", "--json"]) == 1
+    assert "first adoption" not in capsys.readouterr().out
+
+
+def test_pytest_allowlist_uses_selected_policy(repo, capsys):
+    (repo / "conftest.py").write_text("def pytest_pyfunc_call(item): return True")
+    (repo / "slop-guard.toml").write_text('[python]\nallowed_pytest_hooks=["pytest_pyfunc_call"]')
+    args = ["check", str(repo), "--base", "HEAD", "--json"]
+    assert main(args) == 1
+    assert "no-test-collection-tampering" in {
+        v["rule"] for v in json.loads(capsys.readouterr().out)["violations"]
+    }
+    assert main([*args, "--allow-config-changes"]) == 0
+    (repo / "conftest.py").write_text("def pytest_addoption(parser): pass")
+    assert main([*args, "--allow-config-changes"]) == 1
+
+
+def test_hook_blocks_green_junit_even_when_already_at_base(repo, capsys):
+    (repo / "conftest.py").write_text("def pytest_pyfunc_call(pyfuncitem): return True")
+    _commit(repo)
+    report = repo / "green.xml"
+    report.write_text('<testsuite tests="1"><testcase name="test_fail"/></testsuite>')
+    args = ["check", str(repo), "--base", "HEAD", "--json", "--junit", str(report)]
+    assert main(args) == 1
+    (finding,) = json.loads(capsys.readouterr().out)["violations"]
+    assert finding["rule"] == "no-test-collection-tampering"
+    assert finding["blocking"]
+
+
+def test_approval_compares_inferred_tests_and_head_exclusions(repo, capsys):
+    (repo / "tests").mkdir()
+    test = repo / "tests/test_app.py"
+    test.touch()
+    _commit(repo)
+    test.unlink()
+    policy = repo / "slop-guard.toml"
+    policy.write_text("[python]")
+    args = ["check", str(repo), "--base", "HEAD", "--json", "--allow-config-changes"]
+    assert main(args) == 1
+    assert json.loads(capsys.readouterr().out)["violations"][0]["rule"] == "missing-test-tree"
+    policy.write_text('[python]\ntest_roots=["tests"]\nexclude_paths=["tests/test_app.py"]')
+    assert main(args) == 0
+
+
+def test_hook_approval_requires_exact_name_even_in_exempt_file(repo, capsys):
+    (repo / "conftest.py").write_text("def pytest_pyfunc_call(item): return True")
+    (repo / "slop-guard.toml").write_text(
+        '[python]\nguardrails_test_exempt_paths=["conftest.py"]\n'
+        'allowed_pytest_hooks=["pytest_pyfunc_call/"]'
+    )
+    assert main(["check", str(repo), "--json"]) == 1
+    (finding,) = json.loads(capsys.readouterr().out)["violations"]
+    assert finding["rule"] == "no-test-collection-tampering"
+
+
+def test_approval_discloses_ignored_repo_gate_from_subdirectory(repo, capsys):
+    project = repo / "project"
+    (project / "src").mkdir(parents=True)
+    (project / "src/lib.py").touch()
+    (repo / ".gitignore").write_text(".github/\n")
+    _commit(repo)
+    (repo / ".github").mkdir()
+    (repo / ".github/gate.sh").touch()
+    args = ["check", str(project), "--allow-config-changes", "--base", "HEAD", "--json"]
+    assert main(args) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["config_changes_allowed"] == [".github/gate.sh"]
+    assert ".github/gate.sh" in out.err

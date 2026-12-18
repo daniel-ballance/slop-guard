@@ -11,6 +11,7 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
+from slop_guard.checks.imports import module_parts
 from slop_guard.config import SlopGuardConfig
 from slop_guard.findings import Finding
 from slop_guard.syntax import docstring_expr_ids, path_matches_prefix
@@ -67,7 +68,18 @@ def _is_all_export_assign(stmt: ast.stmt) -> bool:
     )
 
 
-def _check_shim_init(rel: str, tree: ast.Module) -> list[Finding]:
+def _sibling_import(stmt: ast.stmt, package: str) -> bool:
+    if isinstance(stmt, ast.ImportFrom):
+        if stmt.level:
+            return stmt.level == 1
+        return stmt.module == package or (stmt.module or "").startswith(f"{package}.")
+    return isinstance(stmt, ast.Import) and all(
+        alias.name.startswith(f"{package}.") for alias in stmt.names
+    )
+
+
+def _check_shim_init(rel: str, tree: ast.Module, config: SlopGuardConfig) -> list[Finding]:
+    package = ".".join(module_parts(rel, config)[:-1])
     doc_ids = docstring_expr_ids(tree)
     return [
         Finding(
@@ -76,15 +88,13 @@ def _check_shim_init(rel: str, tree: ast.Module) -> list[Finding]:
             line=stmt.lineno,
             fingerprint=type(stmt).__name__,
             message=(
-                "Shim initializers may only use imports and unannotated `__all__`. "
-                "place shim code in a named module with SHIM(pkg): + Remove when:."
+                "Shim initializers may only use sibling imports and unannotated `__all__`. "
+                "Place shim code in a named module with SHIM(pkg): + Remove when:."
             ),
         )
         for stmt in tree.body
         if not (
-            id(stmt) in doc_ids
-            or isinstance(stmt, (ast.Import, ast.ImportFrom))
-            or _is_all_export_assign(stmt)
+            id(stmt) in doc_ids or _sibling_import(stmt, package) or _is_all_export_assign(stmt)
         )
     ]
 
@@ -245,6 +255,7 @@ def _validate_shim_tags(
         conditions = _tag_conditions(doc, shim_matches, idx)
         if (
             has_lock
+            and any(NUMERIC_THRESHOLD_RE.fullmatch(c) for c in conditions)
             and norm_pkg not in locked_versions
             and not _checks_package(norm_pkg, conditions)
         ):
@@ -313,7 +324,7 @@ def check_shim_policy(
             )
         ]
     if Path(rel).name in {"__init__.py", "__init__.pyi"}:
-        return _check_shim_init(rel, tree)
+        return _check_shim_init(rel, tree, config)
     if not shim_matches:
         return [
             Finding(

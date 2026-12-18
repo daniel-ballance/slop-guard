@@ -5,7 +5,11 @@ from __future__ import annotations
 import io
 import os
 import subprocess
+import tempfile
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import IO
 
 _BATCH_FIELDS = 3
 HARDENED_GIT_FLAGS: tuple[str, ...] = (
@@ -90,17 +94,10 @@ def resolve_merge_base(root: Path, base_ref: str) -> str:
 
 def _resolve_git_prefix(root: Path) -> str:
     proc = _run_git_text(root, ["rev-parse", "--show-prefix"])
-    if proc.returncode != 0:
-        return ""
-    raw = proc.stdout.strip()
-    if not raw:
-        return ""
-    return raw if raw.endswith("/") else f"{raw}/"
+    return proc.stdout.rstrip("\n") if proc.returncode == 0 else ""
 
 
 def _strip_git_prefix(git_path: str, prefix: str) -> str | None:
-    if not prefix:
-        return git_path
     return git_path[len(prefix) :] if git_path.startswith(prefix) else None
 
 
@@ -188,39 +185,38 @@ def git_diff_changed_paths(root: Path, base_sha: str) -> tuple[tuple[str, ...], 
     if proc.returncode != 0:
         msg = f"Failed to list changed paths from {base_sha}: {proc.stderr.strip()}"
         raise GitTrustError(msg)
-    untracked = _run_git_text(root, ["ls-files", "--others", "--exclude-standard", "-z"])
-    scoped: set[str] = set()
-    repo_wide: set[str] = set()
-    for item in proc.stdout.split("\0"):
-        if not item:
-            continue
-        repo_wide.add(item)
-        stripped = _strip_git_prefix(item, prefix)
-        if stripped is not None and stripped:
-            scoped.add(stripped)
+    untracked = _run_git_text(
+        root, ["status", "--porcelain=v1", "--no-renames", "--ignored=matching", "-uall", "-z"]
+    )
     if untracked.returncode:
         msg = f"Unable to list untracked files: {untracked.stderr.strip()}"
         raise GitTrustError(msg)
-    for item in untracked.stdout.split("\0"):
-        if item:
-            scoped.add(item)
-            repo_wide.add(f"{prefix}{item}")
+    repo_wide = {p for p in proc.stdout.split("\0") if p}
+    repo_wide.update(
+        row[3:]
+        for row in untracked.stdout.split("\0")
+        if row.startswith(("?? ", "!! ")) and not row.endswith("/")
+    )
+    scoped = {p for path in repo_wide if (p := _strip_git_prefix(path, prefix)) is not None}
     return tuple(sorted(scoped)), tuple(sorted(repo_wide))
+
+
+def untracked_protected_paths(root: Path, paths: set[str]) -> set[str]:
+    """Include explicitly protected paths even inside ignored untracked directories."""
+    if not paths:
+        return set()
+    proc = _run_git_text(
+        root, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", *sorted(paths)]
+    )
+    if proc.returncode:
+        raise GitTrustError(proc.stderr.strip())
+    return {p for p in proc.stdout.split("\0") if p}
 
 
 def git_top_level(root: Path) -> Path | None:
     """Return the physical repository root for a working directory."""
     top = _run_git_text(root, ["rev-parse", "--show-toplevel"])
     return Path(top.stdout.rstrip("\n")).resolve() if top.returncode == 0 else None
-
-
-def ignored_untracked_directory(root: Path, path: str) -> bool:
-    """Require both Git ignore evidence and an empty index under this directory."""
-    ignored = _run_git_text(root, ["check-ignore", "-q", "--", f"{path}/"])
-    if ignored.returncode:
-        return False
-    tracked = _run_git_bytes(root, ["--literal-pathspecs", "ls-files", "-z", "--", path])
-    return tracked.returncode == 0 and not tracked.stdout
 
 
 def _regular_blobs(root: Path, commit: str) -> list[tuple[bytes, Path]]:
@@ -243,9 +239,11 @@ def _regular_blobs(root: Path, commit: str) -> list[tuple[bytes, Path]]:
     return blobs
 
 
-def export_git_tree(root: Path, commit_sha: str, dest: Path) -> None:
+def export_git_tree(root: Path, commit_sha: str, dest: Path, *, ignores_only: bool = False) -> None:
     """Read regular blobs verbatim, independent of export-ignore and export-subst."""
     blobs = _regular_blobs(root, commit_sha)
+    if ignores_only:
+        blobs = [(key, path) for key, path in blobs if path.name == ".gitignore"]
     request = b"".join(key + b"\n" for key, _ in blobs)
     proc = _run_git_bytes(root, ["cat-file", "--batch"], request)
     if proc.returncode:
@@ -264,3 +262,75 @@ def export_git_tree(root: Path, commit_sha: str, dest: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("xb") as out:
             out.write(data)
+
+
+def _ignore_record(stream: IO[bytes]) -> list[bytes]:
+    record = bytearray()
+    remaining = 4
+    while remaining:
+        byte = stream.read(1)
+        if not byte:
+            msg = "Incomplete git check-ignore response"
+            raise GitTrustError(msg)
+        remaining -= byte == b"\0"
+        record.extend(byte)
+    return bytes(record[:-1]).split(b"\0")
+
+
+@contextmanager
+def ignored_directories(
+    root: Path, policy_sha: str | None
+) -> Generator[Callable[[str], bool] | None]:
+    """Query trusted ignore rules and the index together in one Git process per walk."""
+    top = git_top_level(root)
+    if top is None:
+        yield None
+        return
+    prefix = root.resolve().relative_to(top)
+    with tempfile.TemporaryDirectory(prefix="slop-guard-ignores-") as tmp:
+        worktree = top
+        if policy_sha is not None:
+            worktree = Path(tmp)
+            export_git_tree(top, policy_sha, worktree, ignores_only=True)
+        args = [
+            "git",
+            *HARDENED_GIT_FLAGS,
+            f"--work-tree={worktree}",
+            "check-ignore",
+            "--stdin",
+            "-z",
+            "--verbose",
+            "--non-matching",
+        ]
+        with subprocess.Popen(
+            args,
+            cwd=top,
+            env={**_git_env(), "GIT_FLUSH": "1"},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as proc:
+            writer, reader = proc.stdin, proc.stdout
+            if writer is None or reader is None:
+                msg = "Cannot open git check-ignore pipes"
+                raise GitTrustError(msg)
+
+            def ignored(rel: str) -> bool:
+                """Mark every byte as a literal prefix since check-ignore rejects :(literal)."""
+                path = prefix / rel
+                if policy_sha is not None:
+                    (worktree / path).mkdir(parents=True, exist_ok=True)
+                raw = os.fsencode(path.as_posix())
+                literal = f":(prefix:{len(raw)})".encode() + raw
+                writer.write(literal + b"\0")
+                writer.flush()
+                _, _, pattern, echoed = _ignore_record(reader)
+                if echoed != literal:
+                    msg = "Unexpected git check-ignore response"
+                    raise GitTrustError(msg)
+                return bool(pattern) and not pattern.startswith(b"!")
+
+            yield ignored
+            writer.close()
+            if proc.wait() not in {0, 1}:
+                msg = "Failed to check directory ignores"
+                raise GitTrustError(msg)

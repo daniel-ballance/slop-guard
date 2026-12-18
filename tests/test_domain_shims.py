@@ -98,3 +98,41 @@ def test_malformed_threshold_blocks(tmp_path, pkg, expected):
 def test_each_condition_evaluated(tmp_path, condition):
     doc = f'"""SHIM(real): concrete issue\nRemove when: {condition}"""'
     assert [v.rule for v in _shim(tmp_path, "x.py", doc) if v.blocking] == ["shim-retirement-due"]
+
+
+@pytest.mark.parametrize("name", ["__init__.py", "__init__.pyi"])
+@pytest.mark.parametrize(
+    "stmt",
+    [
+        "from typing import Any, cast",
+        "import typing",
+        "from .. import escapes",
+        "from other._shims.types import Any",
+    ],
+)
+def test_barrel_cannot_import_outside_shims(tmp_path, name, stmt):
+    directory = tmp_path / SHIM
+    directory.mkdir(parents=True)
+    (directory / name).write_text(f"{stmt}\n__all__=['Any', 'cast']")
+    config = SlopGuardConfig(source_roots=("src",), shim_paths=(SHIM,), max_shim_files=0)
+    assert [v.rule for v in scan_repository(tmp_path, config)] == ["shim-init-exports-only"]
+
+
+def test_barrel_sibling_imports(tmp_path):
+    text = "from .fix import X\nfrom pkg._shims.fix import Y\nimport pkg._shims.fix as z"
+    assert not _shim(tmp_path, "__init__.py", text)
+
+
+@pytest.mark.parametrize("stmt", ["from . import secret_io", "from pkg.domain import secret_io"])
+def test_domain_initializer_cannot_import_sibling(tmp_path, stmt):
+    package = tmp_path / "src/pkg/domain"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(stmt)
+    (package / "secret_io.py").write_text("import os")
+    config = SlopGuardConfig(source_roots=("src",), domain_paths=("src/pkg/domain/__init__.py",))
+    assert [f.rule for f in scan_repository(tmp_path, config)] == ["domain-purity"]
+
+
+def test_review_by_without_locked_python(tmp_path):
+    text = '"""SHIM(python): Missing stdlib support\nRemove when: review-by: 2099-01-01"""'
+    assert not _shim(tmp_path, "compat.py", text)

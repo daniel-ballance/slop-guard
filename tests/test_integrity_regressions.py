@@ -223,9 +223,9 @@ def test_unittest_subtest_discrepancy_and_anonymous_junit_cases(tmp_path: Path):
 
 def test_aliased_reader_and_cli_path_link(tmp_path: Path, capsys):
     assert _rules('read = Path("src/p/app.py").read_text\nread()') == ["no-source-scraping-tests"]
-    (tmp_path / "link").symlink_to(tmp_path, target_is_directory=True)
+    (tmp_path / "link").symlink_to(tmp_path / "src", target_is_directory=True)
     (tmp_path / "src").mkdir()
-    assert main(["check", str(tmp_path / "link/src"), "--json"]) == 2
+    assert main(["check", str(tmp_path / "link"), "--json"]) == 2
     assert "symlink" in json.loads(capsys.readouterr().out)["error"]
 
 
@@ -273,3 +273,9 @@ def test_zero_shim_budget_disallows_even_one_stub(tmp_path: Path):
     assert [v.rule for v in scan_repository(tmp_path, config)] == ["shim-budget-exceeded"]
     with pytest.raises(ValueError, match="max_shim_files"):
         parse_config_text(None, slop_guard_toml_text="[python]\nmax_shim_files=-1")
+
+
+def test_junit_result_skipped(tmp_path):
+    report = tmp_path / "results.xml"
+    report.write_text('<testsuite><testcase name="x" status="run" result="skipped"/></testsuite>')
+    assert "junit-skipped-tests" in {v.rule for v in evaluate_junit_xml(report)[1]}

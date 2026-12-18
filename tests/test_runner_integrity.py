@@ -202,3 +202,122 @@ def test_repeated_local_rebinding_uses_preceding_assignment():
     assert _rules(chain + "p.read_text()") == {"no-source-scraping-tests"}
     assert _rules(chain + "p=tmp_path / 'src'\np.read_text()") == set()
     assert _rules("p=tmp_path / 'src'\np.read_text()\np=Path('src/app.py')") == set()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "pytest_pyfunc_call",
+        "pytest_runtest_setup",
+        "pytest_runtestloop",
+        "pytest_collection",
+        "pytest_itemcollected",
+        "pytest_cmdline_main",
+        "pytest_sessionstart",
+        "pytest_generate_tests",
+        "pytest_plugins",
+        "pytest_future_hook",
+    ],
+)
+@pytest.mark.parametrize(
+    "form",
+    [
+        "def {}(): return True",
+        "async def {}(): pass",
+        "{}: object = callback",
+        "{} += x",
+        "globals()['{}'] = f",
+        "globals().update({{'{}': f}})",
+        "globals().update({}=f)",
+        "setattr(sys.modules[__name__], '{}', f)",
+        "from lib import hook as {}",
+    ],
+)
+def test_pytest_hook_policy(name, form):
+    assert "no-test-collection-tampering" in _rules(form.format(name))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "__test__ = 0",
+        "__test__ = None",
+        "OFF=False\n__test__=OFF",
+        "__test__ = unknown()",
+        "__test__ = ''",
+        "__test__ = {}",
+        "__test__ = []",
+        "globals().update(__test__=0)",
+        "setattr(test_fn, '__test__', False)",
+    ],
+)
+def test_test_flag_requires_truth(text):
+    assert "no-test-collection-tampering" in _rules(text)
+
+
+@pytest.mark.parametrize("value", ["[]", "()", "set()", "{}", "''", "range(0)"])
+def test_empty_parametrize_alias(value):
+    text = f"CASES={value}\nvalues=CASES\n@pytest.mark.parametrize('x',values)\ndef test_x(x): pass"
+    assert "no-test-collection-tampering" in _rules(text)
+
+
+def test_hook_allowlist_and_truthy_test_flag():
+    for name in (
+        "pytest_addoption",
+        "pytest_report_header",
+        "pytest_assertrepr_compare",
+        "pytest_make_parametrize_id",
+        "pytest_terminal_summary",
+    ):
+        assert _rules(f"def {name}(): pass") == set()
+    assert _rules("ON=1\n__test__=ON") == set()
+    assert _rules("fn=self.skipTest\nfn('reason')") == {"no-unapproved-test-skip"}
+    assert _rules("from _pytest.mark import MARK_GEN\n@MARK_GEN.skip\ndef test_x(): pass") == {
+        "no-unapproved-test-skip"
+    }
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import io; io.open_code('src/app.py').read()",
+        "Path(*['src','app.py']).read_text()",
+        "Path('src/other.py').with_stem('app').read_text()",
+        "Path('src/app.py').expanduser().read_text()",
+        "open('/'.join(['src','app.py'])).read()",
+        "open('{}/app.py'.format('src')).read()",
+        "open('%s/app.py' % 'src').read()",
+        "PATHS=['src/app.py']; Path(PATHS[0]).read_text()",
+        "PATHS={'a':'src/app.py'}; Path(PATHS['a']).read_text()",
+        "list(map(Path.read_text, [Path('src/app.py')]))",
+        "(Path(__file__).parents[-1] / 'src/app.py').read_text()",
+        "importlib.resources.files('pkg').joinpath('app.py').read_text()",
+    ],
+)
+def test_static_read_forms(code):
+    assert "no-source-scraping-tests" in _rules(code)
+
+
+@pytest.mark.parametrize("suffix", [".json", ".snap"])
+def test_sibling_fixture_suffix(suffix):
+    assert not _rules(f"Path(__file__).resolve().with_suffix('{suffix}').read_text()")
+
+
+@pytest.mark.timeout(2)
+@pytest.mark.parametrize(("op", "reader"), [("/", "p.read_text()"), ("+", "open(p + 'x.txt')")])
+def test_branch_resolution_bounded(op, reader):
+    branches = "".join(f"if flag == {i}: p = p {op} 'sub{i}/'\n" for i in range(12))
+    initial = "p=Path('fixtures')\n" if op == "/" else "p='fixtures/'\n"
+    assert not _rules(initial + branches + reader)
+
+
+def test_candidate_overflow_is_unresolved():
+    values = ["src/app.py", *(f"fixture/{n}" for n in range(65))]
+    assert not _rules(f"open({values!r})")
+
+
+def test_cycle_through_container_bindings():
+    assert not _rules("if flag: paths = [paths[0]]\nopen(paths[0])")
+    assert _rules("p=Path('src')\nif flag: p=p/'sub'\np.read_text()") == {
+        "no-source-scraping-tests"
+    }

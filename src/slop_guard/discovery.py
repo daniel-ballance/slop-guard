@@ -43,7 +43,9 @@ def _workspace_member_patterns(parsed_pyproject: dict[str, object]) -> list[str]
     members = ws.get("members", [])
     if not isinstance(members, list):
         return []
-    return [norm_rel(p) for p in members if isinstance(p, str) and p.strip()]
+    return [
+        norm_rel(p) for p in members if isinstance(p, str) and p.strip() and Path(p.strip()).parts
+    ]
 
 
 def workspace_member_dirs_from_tree(
@@ -135,6 +137,7 @@ def discover_layout(
         if d != "scripts"
         and not any(t.startswith(f"{d}/") for t in tests)
         and "tests" not in Path(d).parts
+        and not any(d.startswith(f"{source}/") for source in sources)
     )
     locks = tuple(sorted(p for p in paths if Path(p).name == "uv.lock"))
     return Layout(tuple(sorted(sources)), tuple(sorted(tests)), tuple(projects), locks)

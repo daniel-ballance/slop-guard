@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import os
+import tokenize
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from slop_guard.checks import (
     check_tracked_gitignored_files,
     load_locked_versions,
 )
+from slop_guard.checks.imports import module_parts
 from slop_guard.config import SlopGuardConfig, is_path_excluded, load_config
 from slop_guard.findings import Finding
 from slop_guard.syntax import build_aliases, path_matches_prefix
@@ -56,6 +58,7 @@ class _WalkState:
     suffixes: frozenset[str]
     files: list[Path]
     symlink_findings: list[Finding]
+    skip_roots: tuple[str, ...] = ()
 
 
 def _walk_python_files(rel_dir: str, state: _WalkState) -> None:
@@ -72,7 +75,7 @@ def _walk_python_files(rel_dir: str, state: _WalkState) -> None:
                 )
             )
             continue
-        if is_path_excluded(child_rel, state.config.exclude_paths):
+        if child_rel in state.skip_roots or is_path_excluded(child_rel, state.config.exclude_paths):
             continue
         if entry.is_dir(follow_symlinks=False):
             _walk_python_files(child_rel, state)
@@ -103,6 +106,7 @@ def _collect_source_files(root: Path, config: SlopGuardConfig) -> tuple[list[Fin
         suffixes=frozenset({".py", ".pyi"}),
         files=files,
         symlink_findings=root_findings,
+        skip_roots=config.test_roots,
     )
     for rel_root in config.source_roots:
         if _has_symlink_component(root, rel_root):
@@ -141,31 +145,36 @@ def _collect_source_files(root: Path, config: SlopGuardConfig) -> tuple[list[Fin
     return root_findings, sorted(set(files))
 
 
+def _parse_python(path: Path, rel: str, findings: list[Finding]) -> tuple[str, ast.Module] | None:
+    try:
+        with tokenize.open(path) as stream:
+            text = stream.read()
+        return text, ast.parse(text, filename=rel)
+    except (SyntaxError, UnicodeError) as exc:
+        message = exc.msg if isinstance(exc, SyntaxError) else str(exc)
+        findings.append(
+            Finding(
+                rule="syntax-error",
+                path=rel,
+                line=getattr(exc, "lineno", None) or 1,
+                fingerprint=message,
+                blocking=True,
+                message=message,
+            )
+        )
+        return None
+
+
 def _scan_one_source_file(
     rel: str,
-    text: str,
+    parsed: tuple[str, ast.Module],
     config: SlopGuardConfig,
     *,
     has_lock: bool,
     locked: dict[str, list[Version]],
 ) -> list[Finding]:
+    text, tree = parsed
     findings: list[Finding] = []
-    try:
-        tree: ast.Module | None = ast.parse(text, filename=rel)
-    except SyntaxError as exc:
-        findings.append(
-            Finding(
-                rule="syntax-error",
-                path=rel,
-                line=exc.lineno or 1,
-                fingerprint=str(exc.msg),
-                blocking=True,
-                message=str(exc.msg),
-            )
-        )
-        tree = None
-    if tree is None:
-        return findings
     findings.extend(check_comments(rel, text, tree))
     aliases = build_aliases(tree)
     findings.extend(check_escapes_and_monkey_patches(rel, tree, aliases, config))
@@ -214,22 +223,8 @@ def _scan_tests(root: Path, config: SlopGuardConfig, conftests: list[Path]) -> l
 
     for path in sorted(set(test_files)):
         rel = path.relative_to(root).as_posix()
-        text = path.read_text(encoding="utf-8")
-        try:
-            tree = ast.parse(text, filename=rel)
-        except SyntaxError as exc:
-            findings.append(
-                Finding(
-                    rule="syntax-error",
-                    path=rel,
-                    line=exc.lineno or 1,
-                    fingerprint=str(exc.msg),
-                    blocking=True,
-                    message=str(exc.msg),
-                )
-            )
-            continue
-        findings.extend(check_test_file(rel, text, tree, config, root=root))
+        if (parsed := _parse_python(path, rel, findings)) is not None:
+            findings.extend(check_test_file(rel, *parsed, config, root=root))
     return findings
 
 
@@ -244,6 +239,20 @@ def _select_lock(root: Path, rel: str, config: SlopGuardConfig) -> Path | None:
     return None
 
 
+def _module_index(root: Path, resolved: SlopGuardConfig, src_files: list[Path]) -> SlopGuardConfig:
+    packages = {path.parent for path in src_files if path.stem == "__init__"}
+    resolved = replace(
+        resolved, package_roots=tuple(r for r in resolved.source_roots if root / r in packages)
+    )
+    modules = (module_parts(path.relative_to(root).as_posix(), resolved) for path in src_files)
+    return replace(
+        resolved,
+        source_modules=frozenset(
+            ".".join(parts[:i]) for parts in modules for i in range(1, len(parts) + 1)
+        ),
+    )
+
+
 def scan_repository(root: Path, config: SlopGuardConfig | None = None) -> list[Finding]:
     """Run all configured checks across source roots and test roots."""
     resolved = load_config(root) if config is None else config
@@ -255,17 +264,16 @@ def scan_repository(root: Path, config: SlopGuardConfig | None = None) -> list[F
     root_findings, src_files = _collect_source_files(root, resolved)
     findings.extend(root_findings)
 
-    packages = {path.parent for path in src_files if path.stem == "__init__"}
-    resolved = replace(
-        resolved, package_roots=tuple(r for r in resolved.source_roots if root / r in packages)
-    )
+    resolved = _module_index(root, resolved, src_files)
     locks: dict[Path, tuple[bool, dict[str, list[Version]]]] = {}
     py_texts: dict[str, str] = {}
     shim_count = 0
 
     for path in src_files:
         rel = path.relative_to(root).as_posix()
-        text = path.read_text(encoding="utf-8")
+        parsed = _parse_python(path, rel, findings)
+        if parsed is None:
+            continue
         in_shim = path_matches_prefix(rel, resolved.shim_paths)
         has_lock, locked = False, {}
         if in_shim and (lock := _select_lock(root, rel, resolved)) is not None:
@@ -273,10 +281,10 @@ def scan_repository(root: Path, config: SlopGuardConfig | None = None) -> list[F
                 locks[lock] = load_locked_versions(lock)
             has_lock, locked = locks[lock]
         findings.extend(
-            _scan_one_source_file(rel, text, resolved, has_lock=has_lock, locked=locked)
+            _scan_one_source_file(rel, parsed, resolved, has_lock=has_lock, locked=locked)
         )
         if path.suffix == ".py":
-            py_texts[rel] = text
+            py_texts[rel] = parsed[0]
         if in_shim and path.stem != "__init__":
             shim_count += 1
 

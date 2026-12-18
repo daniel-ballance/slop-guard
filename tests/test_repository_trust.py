@@ -55,6 +55,16 @@ def test_additional_configs_block_and_are_protected(repo, capsys):
             ".flake8",
             ".pre-commit-config.yml",
             "pyrightconfig.json",
+            "prek.toml",
+            ".prek.toml",
+            ".markdownlint-cli2.jsonc",
+            ".markdownlint-cli2.yaml",
+            ".markdownlint-cli2.cjs",
+            ".markdownlintignore",
+            ".rumdlignore",
+            ".bandit",
+            ".pylintrc",
+            ".isort.cfg",
         )
     }
     for path in paths:
@@ -85,7 +95,7 @@ def test_only_git_ignored_untracked_caches_skipped(repo):
     _write(repo, ".gitignore", ".venv/\nnode_modules/\nbuild/\n")
     for name in ("node_modules", ".venv", "build"):
         _write(repo, f"{name}/ruff.toml")
-    assert [v.path for v in scan_repository(repo)] == ["build/ruff.toml"]
+    assert scan_repository(repo) == []
     _git(repo, "add", "-f", "node_modules/ruff.toml")
     assert {v.rule for v in scan_repository(repo) if v.path == "node_modules/ruff.toml"} == {
         "no-shadow-tool-config",
@@ -210,3 +220,161 @@ def test_initializer_approves_only_present_configs_and_pins_release(repo):
 def test_initializer_rejects_old_interpreter(repo):
     assert main(["init", str(repo), "--github", "--python-version", "3.8"]) == 2
     assert not (repo / "slop-guard.toml").exists()
+
+
+@pytest.mark.parametrize("link", [True, False])
+def test_bare_repo_without_config(repo, link):
+    folder = repo / "build/bare"
+    _write(folder, "HEAD", "ref: refs/heads/main\n")
+    (folder / "objects").mkdir()
+    if link:
+        (folder / "refs").symlink_to(repo / "src")
+    else:
+        (folder / "refs").mkdir()
+    assert "no-embedded-git-repo" in {f.rule for f in scan_repository(repo)}
+
+
+def test_custom_protected_links(repo):
+    _write(repo, "slop-guard.toml", '[python]\nallowed_tool_configs=["extra", "slop-guard.toml"]')
+    for name in ("scripts/check.sh", ".github/action", "extra"):
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).symlink_to(repo / "src/app.py")
+    assert {f.path for f in scan_repository(repo) if f.rule == "escaping-symlink"} == {
+        "scripts/check.sh",
+        ".github/action",
+        "extra",
+    }
+
+
+def test_gitignore_protected_but_not_shadow(repo, capsys):
+    _write(repo, "src/.gitignore", "tmp/")
+    assert main(["check", str(repo), "--base", "HEAD", "--protect-configs", "--json"]) == 1
+    (item,) = json.loads(capsys.readouterr().out)["violations"]
+    assert (item["rule"], item["path"]) == ("protected-config-modified", "src/.gitignore")
+
+
+def test_ignore_rules_require_approval(repo, capsys):
+    _write(repo, ".gitignore", "old/\n")
+    _commit(repo)
+    _write(repo, ".gitignore", "new/\n")
+    for name in ("old", "new"):
+        _write(repo, f"{name}/ruff.toml")
+    args = ["check", str(repo), "--base", "HEAD", "--json"]
+    for flags, expected in [([], "new"), (["--allow-config-changes"], "old")]:
+        assert main([*args, *flags]) == 1
+        data = json.loads(capsys.readouterr().out)
+        assert [v["path"] for v in data["violations"]] == [f"{expected}/ruff.toml"]
+
+
+def test_git_ignored_directories_use_literal_names(repo):
+    names = (".tox", ".nox", "mutants", "my-cache", ":cache", "nested/dir", "café")
+    _write(repo, ".gitignore", "".join(f"{n}/\n" for n in names))
+    for name in names:
+        _write(repo, f"{name}/pyproject.toml")
+    assert scan_repository(repo) == []
+    _write(repo, "src*/pyproject.toml")
+    _write(repo, ".gitignore", (repo / ".gitignore").read_text() + "src\\*/\n")
+    assert scan_repository(repo) == []
+    _git(repo, "--literal-pathspecs", "add", "-f", "my-cache/pyproject.toml", "src*/pyproject.toml")
+    assert {(v.rule, v.path) for v in scan_repository(repo)} == {
+        (rule, f"{directory}/pyproject.toml")
+        for directory in ("my-cache", "src*")
+        for rule in ("tracked-gitignored-file", "no-shadow-tool-config")
+    }
+
+
+def test_non_git_cache_fallback(tmp_path):
+    _write(tmp_path, "src/app.py")
+    for name in (
+        ".venv",
+        "venv",
+        ".tox",
+        ".nox",
+        "mutants",
+        "node_modules",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "build",
+    ):
+        _write(tmp_path, f"{name}/pyproject.toml")
+    assert [v.path for v in scan_repository(tmp_path)] == ["build/pyproject.toml"]
+
+
+def test_symlink_before_parent_traversal(repo, monkeypatch, capsys):
+    external = repo.parent / "external"
+    (external / "sub").mkdir(parents=True)
+    _git(external, "init")
+    (repo / "escape").symlink_to(external / "sub")
+    monkeypatch.chdir(repo)
+    for target in ("escape/..", str(repo / "escape/..")):
+        assert main(["doctor", target, "--json"]) == 2
+        assert "symlink" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_alias_above_plain_target(tmp_path):
+    _write(tmp_path, "real/project/src/app.py")
+    (tmp_path / "alias").symlink_to(tmp_path / "real")
+    assert main(["check", str(tmp_path / "alias/project")]) == 0
+    assert main(["doctor", str(tmp_path / "alias")]) == 2
+
+
+def test_workspace_root_member(repo):
+    _write(repo, "pyproject.toml", '[tool.uv.workspace]\nmembers=[".", "./", "packages/*"]')
+    _commit(repo)
+    for config in (load_config(repo), load_config(repo, base_ref="HEAD")):
+        assert config.source_roots == ("src",)
+
+
+def test_flat_workspace_tests_not_source(repo):
+    _write(repo, "pyproject.toml", '[tool.uv.workspace]\nmembers=["packages/*"]')
+    _write(repo, "packages/a/pyproject.toml")
+    _write(repo, "packages/a/a/__init__.py")
+    _write(repo, "packages/a/tests/test_a.py", "# honest comment\npytest.skip()")
+    assert [v.rule for v in scan_repository(repo)] == ["no-unapproved-test-skip"]
+
+
+def test_nested_scripts_already_covered(repo):
+    _write(repo, "src/pkg/scripts/tool.py")
+    assert load_config(repo).source_roots == ("src",)
+
+
+def test_source_and_tests_respect_encoding_cookie(repo):
+    for name in ("src/lib.py", "tests/test_app.py"):
+        _write(repo, name).write_bytes(b"# coding: latin-1\ns = 'caf\xe9'\n")
+    assert [f.rule for f in scan_repository(repo)] == ["no-hash-comments"]
+
+
+@pytest.mark.parametrize("path", ["CODEOWNERS", "docs/CODEOWNERS"])
+def test_init_preserves_existing_owners(repo, path, capsys):
+    owners = _write(repo, path, "* @owners")
+    assert main(["init", str(repo), "--github"]) == 0
+    assert not (repo / ".github/CODEOWNERS").exists()
+    assert owners.read_text() == "* @owners"
+    out = capsys.readouterr().out
+    assert path in out
+    assert "/slop-guard.toml @maintainers" in out
+
+
+def test_target_cannot_loop_back_into_repo(repo):
+    (repo / "escape").symlink_to(repo.parent)
+    assert main(["doctor", str(repo / "escape/repo")]) == 2
+
+
+def test_untrusted_ignore_cannot_hide_tracked_nested_config(repo, capsys):
+    _write(repo, ".gitignore", "generated/\n")
+    _commit(repo)
+    _write(repo, "generated/deep/ruff.toml")
+    _git(repo, "add", "-f", "generated/deep/ruff.toml")
+    (repo / ".gitignore").unlink()
+    assert main(["check", str(repo), "--base", "HEAD", "--json"]) == 1
+    assert "no-shadow-tool-config" in {
+        v["rule"] for v in json.loads(capsys.readouterr().out)["violations"]
+    }
+
+
+def test_invalid_encoding_is_blocking(repo):
+    for name in ("src/app.py", "tests/test_app.py"):
+        _write(repo, name, "# coding: not-an-encoding\n")
+    assert [f.rule for f in scan_repository(repo) if f.blocking] == ["syntax-error", "syntax-error"]

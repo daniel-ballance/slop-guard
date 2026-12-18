@@ -79,13 +79,10 @@ def _classify_testcase(elem: ET.Element) -> tuple[bool, bool, bool]:
             failed = True
         elif local in ERROR_TAGS:
             errored = True
-    raw_status = elem.attrib.get("status", "").strip().lower()
-    if raw_status in SKIPPED_STATUSES:
-        skipped = True
-    elif raw_status in FAILED_STATUSES:
-        failed = True
-    elif raw_status in ERROR_STATUSES:
-        errored = True
+    statuses = {elem.attrib.get(key, "").strip().lower() for key in ("status", "result")}
+    skipped |= bool(statuses & SKIPPED_STATUSES)
+    failed |= bool(statuses & FAILED_STATUSES)
+    errored |= bool(statuses & ERROR_STATUSES)
     return skipped, failed, errored
 
 
