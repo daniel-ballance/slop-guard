@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isatty } from "node:tty";
 import { APPROVAL_FILE, approvalFor, writeApproval } from "./approval-record.ts";
+import { DIFF_PATH_FLAGS } from "./git.ts";
 import { changesToApprove } from "./config-selection.ts";
 
 function ask(prompt: string) {
@@ -25,9 +26,19 @@ function showReview(root: string, ref: string, rows: ReturnType<typeof changesTo
     }
     const change = base === "-" ? "added" : head === "-" ? "deleted" : "modified";
     console.log(`${change}  ${file}`);
-    paths.push(quote(/^:|[*?[\\]/.test(file) ? ":(literal)" + file : file));
+    paths.push(quote(file));
   }
-  console.log(["Review with: git -C", quote(root), "diff", quote(ref), "--", ...paths].join(" "));
+  console.log(
+    [
+      "Review with: git --literal-pathspecs -C",
+      quote(root),
+      "diff",
+      ...DIFF_PATH_FLAGS,
+      quote(ref),
+      "--",
+      ...paths,
+    ].join(" "),
+  );
   console.log("Read any untracked files directly. Git diff omits them.");
 }
 

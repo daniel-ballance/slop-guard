@@ -2,7 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { DEPENDENCY_SEGMENTS } from "./config-defaults.ts";
 import { isUnderAny, type SlopGuardConfig } from "./config.ts";
-import { getGitPrefix, GitTrustError, isGitRepo, listGitTreeFiles, runGit } from "./git.ts";
+import {
+  getGitPrefix,
+  gitDiffNames,
+  GitTrustError,
+  isGitRepo,
+  listGitTreeFiles,
+  runGit,
+} from "./git.ts";
 
 const caches = new Set(["node_modules", "venv", ".venv", ".hg", ".stryker-tmp", "coverage"]);
 
@@ -88,9 +95,7 @@ export function diskVisibility(root: string, base: string | null, approved = fal
   const baseFiles = new Set(base ? listGitTreeFiles(repo, base) : []);
   const files = new Set([...baseFiles, ...names(repo, ["ls-files", "--cached", "-z"])]);
   const tracked = directories(files);
-  const changed = new Set(
-    base ? names(repo, ["diff", "--no-renames", "--name-only", "-z", base]) : [],
-  );
+  const changed = new Set(base ? gitDiffNames(repo, base) : []);
   const ignoreFiles = [...tracked]
     .filter((dir) => !prefix || dir.startsWith(prefix + "/"))
     .map((dir) => dir + "/.gitignore")

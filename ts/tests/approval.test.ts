@@ -79,7 +79,7 @@ it("lists each change and requires an exact confirmed reply at a terminal", () =
     "deleted  slop-guard.toml",
     "added  waivers.toml",
     expect.stringMatching(
-      /Review with: git .*diff HEAD -- package.json slop-guard.toml waivers.toml$/,
+      /Review with: git --literal-pathspecs -C .* diff --no-relative --ignore-submodules=none HEAD -- package.json slop-guard.toml waivers.toml$/,
     ),
     "Read any untracked files directly. Git diff omits them.",
   ]);

@@ -62,7 +62,7 @@ it("invalidates unrelated approval when inferred test and manifest-less member r
     "new root  packages/sneaky/",
     "new root  packages/sneaky/tests/",
     "new root  tests/",
-    expect.stringMatching(/ diff HEAD -- \.editorconfig$/),
+    expect.stringMatching(/ diff --no-relative --ignore-submodules=none HEAD -- \.editorconfig$/),
   ]);
   const paths = [".editorconfig", "packages/sneaky/", "packages/sneaky/tests/", "tests/"];
   expect(readApproval(root, "ts")?.paths).toEqual(paths);
@@ -87,7 +87,9 @@ it.each(["tests", "packages/new/src"])(
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     recordApproval(root);
     expect(out).toHaveBeenCalledWith("new root  " + dir + "/");
-    expect(out).toHaveBeenCalledWith(expect.stringMatching(/ diff HEAD --$/));
+    expect(out).toHaveBeenCalledWith(
+      expect.stringMatching(/ diff --no-relative --ignore-submodules=none HEAD --$/),
+    );
     expect(readApproval(root, "ts")).toEqual(
       approvalFor([{ path: dir + "/", base: "-", head: "root" }]),
     );

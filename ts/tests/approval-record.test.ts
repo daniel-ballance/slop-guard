@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { approvalObjects } from "../src/approval-blobs.ts";
 import { approvalFor, matchesApproval, readApproval } from "../src/approval-record.ts";
+import { gitDiffChangedPaths, gitDiffRenames } from "../src/git.ts";
 import { evaluateCheck } from "../src/index.ts";
 import { capture, recordApproval, repo } from "./policy-repo.ts";
 
@@ -392,4 +393,78 @@ it("does not treat a file inside a submodule as a surviving shim", () => {
     code: 0,
     stdout: "No protected changes to approve.",
   });
+});
+
+it("selects repository and member changes despite diff.relative", () => {
+  const root = repo();
+  const member = path.join(root, "app");
+  fs.mkdirSync(path.join(member, "src"), { recursive: true });
+  fs.writeFileSync(path.join(member, "src/a.ts"), "export {};");
+  fs.writeFileSync(path.join(member, "slop-guard.toml"), "[ts]");
+  const paths = ["../package.json", ".editorconfig"];
+  for (const file of paths) fs.writeFileSync(path.join(member, file), "{}");
+  git(root, "add", ".");
+  commitIndex(root);
+  git(root, "config", "diff.relative", "true");
+  for (const file of paths) fs.writeFileSync(path.join(member, file), "{ }");
+  expect(evaluateCheck(member, undefined, options).violations.map((v) => v.path)).toEqual(paths);
+  recordApproval(member);
+  expect(readApproval(member, "ts")?.paths).toEqual(paths);
+  expect(evaluateCheck(member, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    configChangesAllowed: paths,
+  });
+});
+
+it("selects and binds changed gitlinks despite ignore = all in .gitmodules", () => {
+  const root = repo('[ts]\nextra_protected_paths=["gates/"]');
+  const file = "gates/mod";
+  const revision = (id: string) =>
+    git(root, "update-index", "--add", "--cacheinfo", "160000," + id + "," + file);
+  fs.writeFileSync(
+    path.join(root, ".gitmodules"),
+    '[submodule "gate"]\npath = gates/mod\nignore = all\n',
+  );
+  git(root, "add", ".gitmodules");
+  const first = commitIndex(root);
+  revision(first);
+  const base = commitIndex(root);
+  fs.mkdirSync(path.join(root, file), { recursive: true });
+  revision(base);
+  expect(git(root, "diff", "--name-only", base)).toBe("");
+  expect(gitDiffChangedPaths(root, base).scoped).toEqual([file]);
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([file]);
+  recordApproval(root);
+  expect(readApproval(root, "ts")).toEqual(
+    approvalFor([{ path: file, base: "160000:" + first, head: "160000:" + base }]),
+  );
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    policySource: "head",
+    configChangesAllowed: [file],
+  });
+  revision(git(root, "rev-parse", "HEAD^^"));
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([
+    file,
+    "slop-guard.approval",
+  ]);
+});
+
+it("keeps rename detection independent of repository diff limits and ordering", () => {
+  const root = repo("[ts]");
+  const names = ["one", "two"];
+  for (const name of names) fs.writeFileSync(path.join(root, name), (name + "\n").repeat(10));
+  git(root, "add", ".");
+  const base = commitIndex(root);
+  for (const name of names) {
+    git(root, "mv", name, "moved-" + name);
+    fs.appendFileSync(path.join(root, "moved-" + name), "extra\n");
+  }
+  git(root, "config", "diff.renameLimit", "1");
+  const renames = new Map(names.map((name) => ["moved-" + name, name]));
+  expect(gitDiffRenames(root, base)).toEqual(renames);
+  git(root, "config", "diff.orderFile", "unavailable");
+  expect(gitDiffRenames(root, base)).toEqual(renames);
+  expect(evaluateCheck(root, undefined, options).ok).toBe(true);
 });

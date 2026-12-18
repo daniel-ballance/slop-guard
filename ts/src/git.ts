@@ -218,6 +218,17 @@ export function listTrackedGitignoredFiles(root: string): readonly string[] {
   return res.stdout.split("\0").filter((item) => item.length > 0);
 }
 
+export const DIFF_PATH_FLAGS = ["--no-relative", "--ignore-submodules=none"] as const;
+const DIFF_PATHS = ["diff", ...DIFF_PATH_FLAGS, "-O" + devNull, "-z"];
+
+export function gitDiffNames(root: string, baseSha: string) {
+  const res = runGit(root, [...DIFF_PATHS, "--no-renames", "--name-only", baseSha]);
+  if (!res.ok) {
+    throw new GitTrustError(`Failed to list changed paths from ${baseSha}: ${res.stderr}`);
+  }
+  return res.stdout.split("\0").slice(0, -1);
+}
+
 function recordRenameEntry(
   oldRaw: string,
   newRaw: string,
@@ -236,7 +247,7 @@ function recordRenameEntry(
  */
 export function gitDiffRenames(root: string, baseSha: string): ReadonlyMap<string, string> {
   const prefix = resolveGitPrefix(root);
-  const res = runGit(root, ["diff", "--name-status", "-M", "-z", baseSha]);
+  const res = runGit(root, [...DIFF_PATHS, "--name-status", "-M", "-l1000", baseSha]);
   if (!res.ok) {
     throw new GitTrustError(`Failed to compute git rename map from ${baseSha}: ${res.stderr}`);
   }
@@ -269,10 +280,7 @@ export function gitDiffChangedPaths(
   baseSha: string,
 ): { readonly scoped: readonly string[]; readonly repoWide: readonly string[] } {
   const prefix = resolveGitPrefix(root);
-  const res = runGit(root, ["diff", "--no-renames", "--name-only", "-z", baseSha]);
-  if (!res.ok) {
-    throw new GitTrustError(`Failed to list changed paths from ${baseSha}: ${res.stderr}`);
-  }
+  const changed = gitDiffNames(root, baseSha);
   const untracked = runGit(root, [
     "ls-files",
     "--full-name",
@@ -286,7 +294,7 @@ export function gitDiffChangedPaths(
   const scoped = new Set<string>();
   const repoWide = new Set<string>();
 
-  for (const item of [...res.stdout.split("\0"), ...untracked.stdout.split("\0")]) {
+  for (const item of [...changed, ...untracked.stdout.split("\0")]) {
     if (item.length === 0) {
       continue;
     }
