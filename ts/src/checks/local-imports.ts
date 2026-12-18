@@ -94,7 +94,7 @@ function roots(importer: string, spec: string, list: readonly Manifest[]) {
   if (spec.startsWith("node:")) return [];
   const result: string[] = [];
   for (const m of list) {
-    if (applies(m.dir, importer)) result.push(...compilerBases(m, spec));
+    if (applies(m.scope, importer)) result.push(...compilerBases(m, spec));
     result.push(...packageBases(m, spec));
   }
   if (spec.startsWith("@/")) result.push(posix.join("src", spec.slice(2)));
@@ -138,7 +138,13 @@ export class LocalImports {
   readonly #byName = new Map<string, string[]>();
   readonly #manifests: readonly Manifest[];
   readonly #edges = new Map<string, readonly Edge[]>();
-  constructor(files: ReadonlySet<string>, list: readonly Manifest[]) {
+  readonly #extra: ((file: string) => boolean) | undefined;
+  constructor(
+    files: ReadonlySet<string>,
+    list: readonly Manifest[],
+    extra?: (file: string) => boolean,
+  ) {
+    this.#extra = extra;
     this.#files = files;
     for (const file of files) {
       const lower = file.toLowerCase();
@@ -153,10 +159,17 @@ export class LocalImports {
     const spec = decoded(raw);
     const bases = localBases(importer, spec, this.#manifests);
     const possible = [...new Set(bases.flatMap(candidates))];
-    const targets = [...new Set(possible.flatMap((p) => this.#byName.get(p.toLowerCase()) ?? []))];
+    const targets = [...new Set(possible.flatMap((p) => this.localFiles(p)))];
     const local =
       spec.startsWith(".") || spec.startsWith("#") || spec.startsWith("@/") || targets.length > 0;
     return { possible: [...new Set([...possible, ...targets])], targets, local };
+  }
+
+  private localFiles(file: string) {
+    const names = this.#byName.get(file.toLowerCase());
+    if (names) return names;
+    if (!extensions.includes(posix.extname(file).toLowerCase())) return [];
+    return this.#extra?.(file) ? [file] : [];
   }
 
   edges(parsed: ParsedSource): readonly Edge[] {

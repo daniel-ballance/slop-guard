@@ -103,3 +103,14 @@ it("checks ambient augmentation and expired shims independently of test naming",
   expect(findings.map((f) => f.rule)).toContain("no-ambient-escape-outside-shims");
   expect(findings.some((f) => f.path.endsWith("old.test.ts") && f.blocking)).toBe(true);
 });
+it("follows JSONC compiler inheritance for workspace and root aliases without following cycles", () => {
+  const findings = scan({
+    "tsconfig.json": '{"extends":"./config/base"}',
+    "config/base.json":
+      '{"extends":"../tsconfig.json","compilerOptions":{"baseUrl":"../src","paths":{"@alias/*":["*.test.ts"]},},}',
+    "src/a.ts": 'import "@alias/internal";',
+    "src/internal.test.ts": "export const secret:any=1;",
+  });
+  expect(findings.find((f) => f.rule === "layer-boundary-violation")?.blocking).toBe(true);
+  expect(findings.map((f) => f.rule)).toContain("no-any-outside-shims");
+});

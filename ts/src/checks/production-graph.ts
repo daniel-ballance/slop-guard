@@ -1,4 +1,5 @@
 import path from "node:path";
+import fs from "node:fs";
 import { JS_EXTENSIONS, TS_EXTENSIONS } from "../file-classify.ts";
 import type { DiscoveredFiles } from "../files.ts";
 import { createFinding, type Finding } from "../findings.ts";
@@ -9,6 +10,7 @@ import type { Manifest } from "./manifests.ts";
 interface GraphInput {
   readonly discovered: DiscoveredFiles;
   readonly inventory: readonly string[];
+  readonly root?: string;
   readonly readText: (file: string) => string | null;
 }
 
@@ -52,6 +54,26 @@ function boundary(importer: string, line: number, target: string) {
   });
 }
 
+function extraFiles(root: string) {
+  const base = fs.realpathSync(root);
+  const cache = new Map<string, boolean>();
+  return (file: string) => {
+    const prior = cache.get(file);
+    if (prior !== undefined) return prior;
+    const full = path.resolve(base, file);
+    if (
+      file.includes("\0") ||
+      file.split("/").includes(".git") ||
+      !full.startsWith(base + path.sep)
+    )
+      return false;
+    const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+    const exists = Boolean(stat?.isFile() || stat?.isSymbolicLink());
+    cache.set(file, exists);
+    return exists;
+  };
+}
+
 export function productionGraph(input: GraphInput, list: readonly Manifest[], findings: Finding[]) {
   const { discovered, readText, inventory } = input;
   const regular = new Set([
@@ -62,7 +84,11 @@ export function productionGraph(input: GraphInput, list: readonly Manifest[], fi
   const tests = new Set(discovered.testFiles);
   const all = new Set([...regular, ...tests]);
   const parsed = parseFiles(all, readText, findings);
-  const resolver = new LocalImports(new Set([...all, ...inventory.filter(code)]), list);
+  const resolver = new LocalImports(
+    new Set([...all, ...inventory.filter(code)]),
+    list,
+    input.root ? extraFiles(input.root) : undefined,
+  );
   const production = new Set(regular);
 
   function reach(importer: string, line: number, target: string) {

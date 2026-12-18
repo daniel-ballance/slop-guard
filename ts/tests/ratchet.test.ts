@@ -265,3 +265,15 @@ it("verifies declared copies in each tree without exempting other rules", () => 
   fs.rmSync(path.join(repo, "src/copy.ts"));
   expect(check().violations.find((f) => f.rule === "generated-copy-mismatch")?.blocking).toBe(true);
 });
+it("checks even ignored build output when it is directly imported by production", () => {
+  const repo = initGitRepo({
+    "src/a.ts": "export {};",
+    ".gitignore": "/dist/\n",
+  });
+  fs.mkdirSync(path.join(repo, "dist"));
+  fs.writeFileSync(path.join(repo, "dist/a.js"), "eval('1')");
+  fs.writeFileSync(path.join(repo, "src/a.ts"), 'import "../dist/a.js";');
+  const findings = evaluateCheck(repo, undefined, { baseRef: "HEAD" }).violations;
+  expect(findings.find((f) => f.rule === "layer-boundary-violation")?.blocking).toBe(true);
+  expect(findings.map((f) => f.rule)).toContain("no-dynamic-eval-outside-shims");
+});

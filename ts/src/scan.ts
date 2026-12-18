@@ -46,6 +46,7 @@ export interface ScanReport {
 }
 
 interface ScanExecutionInput {
+  readonly root?: string;
   readonly inventory: readonly string[];
   readonly policyRead: (file: string) => string | null;
   readonly baseFiles?: ReadonlySet<string> | undefined;
@@ -257,6 +258,7 @@ export function scanWorkingTree(
   const policy = config.policySha;
   return runChecksOnDiscovered({
     policyRead: policy ? (file) => gitShowOptionalAtCommit(root, policy, file) : readText,
+    root,
     inventory: findUnscannedCodeFiles(root, config),
     baseFiles: baseSha ? new Set(listGitTreeFiles(root, baseSha)) : undefined,
     discovered: discoverFilesOnDisk(root, config),

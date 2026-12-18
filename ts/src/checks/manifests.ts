@@ -6,40 +6,69 @@ import { filters } from "./test-integrity-callbacks.ts";
 
 export interface Manifest {
   readonly dir: string;
+  readonly scope: string;
   readonly file: string;
   readonly data: Record<string, unknown>;
 }
 
-export function manifests(
-  config: SlopGuardConfig,
-  read: (name: string) => string | null,
-): Manifest[] {
+type Reader = (name: string) => string | null;
+
+function parseManifest(text: string) {
+  try {
+    const json = text
+      .replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (token) =>
+        token.startsWith("/") ? " " : token,
+      )
+      .replace(/"(?:\\.|[^"\\])*"|,(?=\s*[}\]])/g, (token) => (token === "," ? "" : token));
+    const data: unknown = JSON.parse(json.trim());
+    return isRecord(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function parents(m: Manifest) {
+  const value = m.data["extends"];
+  const result: string[] = [];
+  for (const entry of Array.isArray(value) ? value : [value]) {
+    if (typeof entry !== "string" || !/^\.\.?[\\/]/.test(entry)) continue;
+    const file = path.posix.join(m.dir, entry.replaceAll("\\", "/"));
+    if (file.startsWith("../") || file === ".." || file.includes("\0")) continue;
+    if (file.endsWith(".json")) result.push(file);
+    else result.push(file, file + ".json", file + "/tsconfig.json");
+  }
+  return result;
+}
+
+export function manifests(config: SlopGuardConfig, read: Reader): Manifest[] {
   const result: Manifest[] = [];
-  for (const file of new Set([
+  const keys = new Set([
     "package.json",
     "tsconfig.json",
     ...config.allowedToolConfigs,
     ...config.protectedPaths,
-  ])) {
-    if (
-      !/(?:^|\/)(?:package|tsconfig[^/]*)\.json$/.test(file) ||
-      file.includes("..") ||
-      path.isAbsolute(file)
+  ]);
+  const queue = [...keys]
+    .filter(
+      (f) =>
+        /(?:^|\/)(?:package|tsconfig[^/]*)\.json$/.test(f) &&
+        !f.split("/").includes("..") &&
+        !path.isAbsolute(f),
     )
-      continue;
+    .map((file) => ({ file, scope: path.posix.dirname(file) }));
+  const seen = new Set<string>();
+  for (const { file, scope } of queue) {
+    const id = scope + "\0" + file;
+    if (seen.has(id)) continue;
+    seen.add(id);
     const text = read(file);
     if (!text) continue;
-    try {
-      const json = text
-        .replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) =>
-          m.startsWith("/") ? " " : m,
-        )
-        .replace(/,\s*(?=[}\]])/g, "");
-      const data: unknown = JSON.parse(json);
-      if (isRecord(data)) result.push({ dir: path.posix.dirname(file), file, data });
-    } catch {
-      continue;
-    }
+    const data = parseManifest(text);
+    if (!data) continue;
+    const m = { file, scope, dir: path.posix.dirname(file), data };
+    result.push(m);
+    if (path.posix.basename(file) !== "package.json")
+      for (const parent of parents(m)) queue.push({ file: parent, scope });
   }
   return result;
 }
