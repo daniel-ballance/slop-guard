@@ -89,10 +89,20 @@ export function diskVisibility(root: string, base: string | null, approved = fal
   const files = new Set([...baseFiles, ...names(repo, ["ls-files", "--cached", "-z"])]);
   const tracked = directories(files);
   const changed = new Set(
-    base && !approved ? names(repo, ["diff", "--no-renames", "--name-only", "-z", base]) : [],
+    base ? names(repo, ["diff", "--no-renames", "--name-only", "-z", base]) : [],
+  );
+  const ignoreFiles = [...tracked]
+    .filter((dir) => !prefix || dir.startsWith(prefix + "/"))
+    .map((dir) => dir + "/.gitignore")
+    .filter((file) => files.has(file) || fs.existsSync(path.join(repo, file)))
+    .map((file) => path.posix.relative(prefix, file));
+  const protectedRules = new Set(
+    [".gitignore", ...ignoreFiles].map((file) => path.posix.join(prefix, file)),
   );
   const trusted = (source: string) =>
-    !base || approved || (baseFiles.has(source) && !changed.has(source));
+    !base ||
+    (approved && protectedRules.has(source)) ||
+    (baseFiles.has(source) && !changed.has(source));
   const ignored = matches(repo);
   const skipped = (file: string) => {
     let current = files.has(file) ? path.posix.dirname(file) : file;
@@ -103,11 +113,6 @@ export function diskVisibility(root: string, base: string | null, approved = fal
     return false;
   };
   const scoped = (file: string) => skipped(path.posix.join(prefix, file));
-  const ignoreFiles = [...tracked]
-    .filter((dir) => !prefix || dir.startsWith(prefix + "/"))
-    .map((dir) => dir + "/.gitignore")
-    .filter((file) => files.has(file) || fs.existsSync(path.join(repo, file)))
-    .map((file) => path.posix.relative(prefix, file));
   return { scoped, skipped, ignoreFiles };
 }
 

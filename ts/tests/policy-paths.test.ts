@@ -527,3 +527,18 @@ it("uses one NUL-delimited ignore query even when checking a JUnit report", () =
       .filter((line) => line.includes("git check-ignore")),
   ).toHaveLength(1);
 });
+
+it("does not let an undisclosed ignore rule change a base scan under approval", () => {
+  const root = repo();
+  put(root, { "work/.gitignore": "hidden/\n", "work/hidden/tsconfig.json": "{}" });
+  for (const allowConfigChanges of [false, true]) {
+    const result = evaluateCheck(root, undefined, {
+      baseRef: "HEAD",
+      protectConfigs: true,
+      allowConfigChanges,
+    });
+    expect(result.policySource).toBe("base");
+    expect(result.configChangesAllowed).toEqual([]);
+    expect(result.violations.map((f) => f.path)).toEqual(["work/hidden/tsconfig.json"]);
+  }
+});

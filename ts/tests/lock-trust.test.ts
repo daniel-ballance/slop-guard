@@ -1,3 +1,4 @@
+import { parseLockfileSnapshot, resolveInstalledPackageVersion } from "../src/checks/lockfile.ts";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -252,6 +253,16 @@ it("checks the workspace importer after a pnpm package manager document", () => 
   const preamble =
     "---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies: {}\n    packageManagerDependencies:\n      pnpm: {version: 12.29.0}\n---\n";
   put(root, "pnpm-lock.yaml", preamble + pnpm);
+  const lock = parseLockfileSnapshot({
+    pnpmLockText: preamble + pnpm.replace("  .:", "  packages/app:"),
+    packageLockText: null,
+    unsupportedLockName: null,
+  });
+  expect(resolveInstalledPackageVersion(lock, "packages/app/src/_shims/dep.ts", "dep")).toEqual({
+    status: "resolved",
+    version: "2.0.0",
+    importer: "packages/app",
+  });
   expect(runDoctor(root).lockfileKind).toBe("pnpm-lock.yaml");
   for (const invalid of [
     preamble + "{",
