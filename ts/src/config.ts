@@ -29,6 +29,7 @@ import {
   parseWaivers,
 } from "./config-parsers.ts";
 import { gitShowOptionalAtCommit, listGitTreeFiles, revParseCommit } from "./git.ts";
+import type { PolicyTree } from "./config-paths.ts";
 import { isRecord } from "./syntax.ts";
 import {
   detectReactInWorkspace,
@@ -127,24 +128,13 @@ interface ResolvedDefaults {
   readonly protectedPaths: readonly string[];
 }
 
-function buildPathAndRuleConfig(ts: Record<string, unknown>, defaults: ResolvedDefaults) {
-  const baseAllowed = asStrArray(
-    ts["allowed_tool_configs"],
-    defaults.allowedConfigs,
-    "allowed_tool_configs",
-  );
-  const extraAllowed = asStrArray(
-    ts["extra_allowed_tool_configs"],
-    [],
-    "extra_allowed_tool_configs",
-  );
-  const baseProtected = asStrArray(
-    ts["protected_paths"],
-    defaults.protectedPaths,
-    "protected_paths",
-  );
-  const extraProtected = asStrArray(ts["extra_protected_paths"], [], "extra_protected_paths");
+function buildPathAndRuleConfig(
+  ts: Record<string, unknown>,
+  defaults: ResolvedDefaults,
+  tree?: PolicyTree,
+) {
   return {
+    ...buildToolConfig(ts, defaults, tree),
     sourceRoots: asStrArray(ts["source_roots"], defaults.sourceRoots, "source_roots"),
     testRoots: asStrArray(ts["test_roots"], defaults.testRoots, "test_roots"),
     domainPaths: asStrArray(ts["domain_paths"], [], "domain_paths"),
@@ -157,15 +147,15 @@ function buildPathAndRuleConfig(ts: Record<string, unknown>, defaults: ResolvedD
       ts["allowed_ambient_paths"],
       ["src/vite-env.d.ts"],
       "allowed_ambient_paths",
+      tree,
     ),
-    allowedJsPaths: asStrArray(ts["allowed_js_paths"], [], "allowed_js_paths"),
+    allowedJsPaths: asStrArray(ts["allowed_js_paths"], [], "allowed_js_paths", tree),
     guardrailsTestExemptPaths: asStrArray(
       ts["guardrails_test_exempt_paths"],
       [],
       "guardrails_test_exempt_paths",
+      tree,
     ),
-    explicitToolConfigs: [...(ts["allowed_tool_configs"] ? baseAllowed : []), ...extraAllowed],
-    allowedToolConfigs: [...new Set([...baseAllowed, ...extraAllowed])],
     excludePaths: asStrArray(ts["exclude_paths"], DEFAULT_EXCLUDE_PATHS, "exclude_paths"),
     domainAllowedImports: asRawStrArray(
       ts["domain_allowed_imports"],
@@ -183,8 +173,46 @@ function buildPathAndRuleConfig(ts: Record<string, unknown>, defaults: ResolvedD
       DEFAULT_MAGIC_COMMENTS,
       "allowed_magic_comments",
     ),
-    protectedPaths: [...new Set([...baseProtected, ...extraAllowed, ...extraProtected])],
     disabledRules: asRawStrArray(ts["disabled_rules"], [], "disabled_rules"),
+  };
+}
+
+function buildToolConfig(
+  ts: Record<string, unknown>,
+  defaults: ResolvedDefaults,
+  tree?: PolicyTree,
+) {
+  const baseAllowed = asStrArray(
+    ts["allowed_tool_configs"],
+    defaults.allowedConfigs,
+    "allowed_tool_configs",
+    tree,
+  );
+  const extraAllowed = asStrArray(
+    ts["extra_allowed_tool_configs"],
+    [],
+    "extra_allowed_tool_configs",
+    tree,
+  );
+  const baseProtected = asStrArray(
+    ts["protected_paths"],
+    defaults.protectedPaths,
+    "protected_paths",
+    tree,
+  );
+  const extraProtected = asStrArray(ts["extra_protected_paths"], [], "extra_protected_paths", tree);
+  return {
+    explicitToolConfigs: [...(ts["allowed_tool_configs"] ? baseAllowed : []), ...extraAllowed],
+    allowedToolConfigs: [...new Set([...baseAllowed, ...extraAllowed])],
+    protectedPaths: [
+      ...new Set([
+        ...defaults.protectedPaths,
+        ...baseProtected,
+        ...baseAllowed,
+        ...extraAllowed,
+        ...extraProtected,
+      ]),
+    ],
   };
 }
 
@@ -232,18 +260,21 @@ export function parseConfigText(
     `${m}/tsconfig.json`,
     `${m}/package-lock.json`,
   ]);
-  const policySha = options.policySha ?? null;
 
   return {
-    ...buildPathAndRuleConfig(tsSection, {
-      sourceRoots: defaultSourceRoots,
-      testRoots: defaultTestRoots,
-      allowedConfigs: [...DEFAULT_ALLOWED_TOOL_CONFIGS, ...memberConfigs, ...memberLocks],
-      protectedPaths: [...DEFAULT_PROTECTED_PATHS, ...memberProtected],
-    }),
+    ...buildPathAndRuleConfig(
+      tsSection,
+      {
+        sourceRoots: defaultSourceRoots,
+        testRoots: defaultTestRoots,
+        allowedConfigs: [...DEFAULT_ALLOWED_TOOL_CONFIGS, ...memberConfigs, ...memberLocks],
+        protectedPaths: [...DEFAULT_PROTECTED_PATHS, ...memberProtected],
+      },
+      repoRoot === null ? undefined : { root: repoRoot, files: treePaths },
+    ),
     ...buildNumericAndFlagConfig(tsSection),
     requiredVersion: resolveRequiredVersion(tsSection),
-    policySha,
+    policySha: options.policySha ?? null,
     hasTsPolicy: table !== null,
     waivers: parseWaivers(options.waiversText),
   };

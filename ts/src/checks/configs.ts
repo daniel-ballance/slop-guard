@@ -2,6 +2,7 @@
  * Shadow tool config, embedded-git, tracked-gitignored file, and protected rubric diff checks.
  */
 
+import { protectExtends } from "./config-extends.ts";
 import { weakenedShimPaths } from "./shim-metadata.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -279,13 +280,14 @@ export function checkProtectedConfigChanges(
 ): readonly Finding[] {
   const changed = gitDiffChangedPaths(root, baseSha);
   const policies = ["slop-guard.toml", "waivers.toml"];
+  const files = listGitTreeFiles(root, baseSha);
+  const paths = protectConfigs
+    ? [...protectExtends(root, baseSha, files, config.protectedPaths)]
+    : [];
   const candidates = new Set(changed.scoped);
   const weakened = weakenedShimPaths(root, baseSha, config, changed.scoped);
   for (const file of policies) {
-    if (
-      fs.lstatSync(path.join(root, file), { throwIfNoEntry: false }) &&
-      !listGitTreeFiles(root, baseSha).includes(file)
-    ) {
+    if (fs.lstatSync(path.join(root, file), { throwIfNoEntry: false }) && !files.includes(file)) {
       candidates.add(file);
     }
   }
@@ -297,7 +299,8 @@ export function checkProtectedConfigChanges(
       (file) =>
         weakened.has(file) ||
         policies.includes(file) ||
-        (protectConfigs && isUnderAny(file, config.protectedPaths)),
+        isUnderAny(file, paths) ||
+        paths.some((protectedPath) => protectedPath.startsWith(file + "/")),
     )
     .toSorted()
     .map((file) =>

@@ -5,7 +5,7 @@
 import { parse as parseToml } from "smol-toml";
 import type { AuthoritativeLockfile, LayerRule, Waiver } from "./config-defaults.ts";
 import { isRecord } from "./syntax.ts";
-import { normalizeRelPath } from "./workspaces.ts";
+import { policyPath, type PolicyTree } from "./config-paths.ts";
 
 /**
  * Check whether an ISO YYYY-MM-DD string represents a real calendar date.
@@ -36,6 +36,7 @@ export function asStrArray(
   raw: unknown,
   fallback: readonly string[],
   field: string,
+  tree?: PolicyTree,
 ): readonly string[] {
   if (raw === undefined || raw === null) {
     return fallback;
@@ -43,7 +44,7 @@ export function asStrArray(
   if (!Array.isArray(raw) || !raw.every((item) => typeof item === "string")) {
     throw new Error(`[ts].${field} must be an array of strings`);
   }
-  return raw.map((item) => normalizeRelPath(item)).filter((item) => item.length > 0);
+  return raw.map((item) => policyPath(item, field, tree));
 }
 
 /**
@@ -99,7 +100,7 @@ export function parseAuthoritativeLockfile(raw: unknown): AuthoritativeLockfile 
   if (typeof raw !== "string") {
     throw new Error("[ts].authoritative_lockfile must be 'pnpm-lock.yaml' or 'package-lock.json'.");
   }
-  const clean = normalizeRelPath(raw);
+  const clean = policyPath(raw, "authoritative_lockfile");
   if (clean === "pnpm-lock.yaml" || clean === "package-lock.json") {
     return clean;
   }
@@ -137,7 +138,7 @@ function parseSingleWaiver(entry: unknown): Waiver {
     throw new Error("Each [[waiver]] entry must be a TOML table");
   }
   const rule = typeof entry["rule"] === "string" ? entry["rule"].trim() : "";
-  const relPath = typeof entry["path"] === "string" ? normalizeRelPath(entry["path"]) : "";
+  const relPath = typeof entry["path"] === "string" ? policyPath(entry["path"], "waiver.path") : "";
   const reason = typeof entry["reason"] === "string" ? entry["reason"].trim() : "";
   const rawExpires = entry["expires"];
   const expires =

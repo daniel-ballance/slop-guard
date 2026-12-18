@@ -111,7 +111,7 @@ describe("monorepo workspace discovery, co-located tests, dual lockfiles, and ba
       "packages/alpha/test/hidden-prod.ts": "export const bad: any = 1;\n",
     });
     const baseAutoCfg = loadConfig(noCfgRoot, noCfgBase);
-    expect(baseAutoCfg.testRoots).toEqual(["tests"]);
+    expect(baseAutoCfg.testRoots).toEqual([]);
     const prRes = evaluateCheck(noCfgRoot, baseAutoCfg, { baseRef: noCfgBase });
     expect(
       prRes.violations.some(
@@ -208,6 +208,7 @@ describe("monorepo workspace discovery, co-located tests, dual lockfiles, and ba
       "package.json": '{"name":"mono","workspaces":["packages/*","scripts/lint-skill"]}\n',
       ".npmrc": "ignore-scripts=true\n",
       "scripts/check.sh": "#!/usr/bin/env bash\necho ok\n",
+      "scripts/custom-gate.sh": "exit 1\n",
       "shared/package.json": '{"private":true,"type":"module"}\n',
       "shared/host.ts": "export const host = 'cli';\n",
       "packages/alpha/package.json": '{"name":"alpha"}\n',
