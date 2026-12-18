@@ -1,3 +1,4 @@
+import { APPROVAL_FILE } from "./approval-record.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeRelPath } from "./workspaces.ts";
@@ -23,6 +24,8 @@ export function policyPath(raw: string, key: string, tree?: PolicyTree): string 
   ) {
     throw new Error(error);
   }
+  if (normalized === APPROVAL_FILE && /(?:protected_paths|tool_configs)$/.test(key))
+    return normalized;
   if (tree && !matchesEntry(tree, key, value, normalized)) {
     throw new Error(`${error}: no matching file in the trusted tree.`);
   }

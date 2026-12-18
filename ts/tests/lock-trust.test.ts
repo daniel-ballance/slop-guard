@@ -1,3 +1,4 @@
+import { recordApproval } from "./policy-repo.ts";
 import { parseLockfileSnapshot, resolveInstalledPackageVersion } from "../src/checks/lockfile.ts";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -151,7 +152,8 @@ it.each([
   expect(result.violations).toContainEqual(
     expect.objectContaining({ rule: "protected-config-modified", path: file, blocking: true }),
   );
-  const allowed = evaluateCheck(root, undefined, { ...opts, allowConfigChanges: true });
+  recordApproval(root, opts.baseRef);
+  const allowed = evaluateCheck(root, undefined, opts);
   expect(allowed).toMatchObject({ ok: true, configChangesAllowed: [file], policySource: "head" });
   fs.unlinkSync(path.join(root, file));
   expect(evaluateCheck(root, undefined, opts).ok).toBe(true);
@@ -229,9 +231,8 @@ it("protects edited moves to ignored shim names without protecting pure deletion
   expect(evaluateCheck(root, undefined, options).violations.map((f) => f.rule)).toContain(
     "protected-config-modified",
   );
-  expect(
-    evaluateCheck(root, undefined, { ...options, allowConfigChanges: true }).configChangesAllowed,
-  ).toEqual([moved]);
+  recordApproval(root, options.baseRef);
+  expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual([moved]);
 });
 
 it("preserves unchanged-body detection across unstaged package changes", () => {

@@ -19,7 +19,6 @@ export interface CheckOptions {
   readonly baseRef?: string | null;
   readonly todayIso?: string;
   readonly protectConfigs?: boolean;
-  readonly allowConfigChanges?: boolean;
 }
 
 export interface CheckResult extends PolicySelection {

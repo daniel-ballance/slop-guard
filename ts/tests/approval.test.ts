@@ -1,0 +1,354 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { approve } from "../src/approve.ts";
+import { APPROVAL_FILE, readApproval } from "../src/approval-record.ts";
+import { evaluateCheck, loadConfig, runDoctor } from "../src/index.ts";
+import { capture, recordApproval, repo } from "./policy-repo.ts";
+
+const options = { baseRef: "HEAD", protectConfigs: true };
+const policy = "slop-guard.toml";
+const digest = "sha256:eec7adecaac2643cf47f50f69d31a89a645ab7b45fdf00c979bef57583e61602";
+const header =
+  "# Written by `slop-guard approve`. An owner records approval here; do not edit by hand.";
+const python = `[python]
+digest = "${digest}"
+paths = [
+    "a.toml",
+    "dir/b.json",
+    "z.lock",
+]
+`;
+
+function write(root: string, file: string, contents: string) {
+  fs.writeFileSync(path.join(root, file), contents);
+}
+
+function commit(root: string) {
+  execFileSync("git", ["add", "."], { cwd: root });
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=", "commit", "-qm", "update"], {
+    cwd: root,
+  });
+}
+
+it("requires one base and rejects the removed flag and unattended options", () => {
+  const run = capture();
+  for (const flag of ["--allow-config-changes", "--allow-config-changes=true"]) {
+    const result = run(["check", "--base", "HEAD", flag]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("removed in 0.3.0");
+    expect(result.stderr).toContain("slop-guard-ts approve --base <ref>");
+  }
+  for (const args of [[], ["--base="], ["--base=HEAD", "--base=HEAD"], ["--yes"], ["--json"]])
+    expect(run(["approve", ...args]).code).toBe(2);
+  for (const command of [[], ["check"], ["approve"]]) {
+    const { stdout } = run([...command, "--help"]);
+    expect(stdout).toContain(APPROVAL_FILE);
+    expect(stdout).not.toContain("allow-config-changes");
+  }
+  expect(run(["approve", "-h"]).stdout).not.toContain("--json");
+  expect(run(["--version"]).stdout).toBe("slop-guard-ts 0.3.0");
+});
+
+it("leaves an unused record untouched even without a terminal", () => {
+  const root = repo("[ts]");
+  write(root, APPROVAL_FILE, "broken");
+  const run = capture();
+  expect(run(["approve", root, "--base", "HEAD"])).toMatchObject({
+    code: 0,
+    stdout: "No protected changes to approve.",
+  });
+  expect(fs.readFileSync(path.join(root, APPROVAL_FILE), "utf8")).toBe("broken");
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({ ok: true, policySource: "base" });
+  write(root, "package.json", "{}");
+  expect(evaluateCheck(root, undefined, { baseRef: "HEAD" })).toMatchObject({
+    ok: true,
+    policySource: "base",
+  });
+  expect(evaluateCheck(root).policySource).toBe("worktree");
+});
+
+it("lists each change and requires an exact confirmed reply at a terminal", () => {
+  const root = repo("[ts]");
+  write(root, "package.json", "{}");
+  commit(root);
+  fs.unlinkSync(path.join(root, policy));
+  write(root, "package.json", '{"name":"test"}');
+  write(root, "waivers.toml", "");
+  const out = vi.spyOn(console, "log").mockImplementation(() => {});
+  const err = vi.spyOn(console, "error").mockImplementation(() => {});
+  const prompt = vi.fn<(prompt: string) => string>(() => "Approve");
+  expect(approve(root, "HEAD", false, prompt)).toBe(2);
+  expect(prompt).not.toHaveBeenCalled();
+  expect(err).toHaveBeenCalledWith(expect.stringContaining("a person at a terminal"));
+  expect(out.mock.calls.flat()).toEqual([
+    "modified  package.json",
+    "deleted  slop-guard.toml",
+    "added  waivers.toml",
+    expect.stringMatching(
+      /Review with: git .*diff HEAD -- package.json slop-guard.toml waivers.toml$/,
+    ),
+  ]);
+  expect(fs.existsSync(path.join(root, APPROVAL_FILE))).toBe(false);
+  expect(approve(root, "HEAD", true, prompt)).toBe(1);
+  expect(prompt).toHaveBeenCalledWith('Type "approve" to record approval of these 3 path(s): ');
+  expect(out).toHaveBeenCalledWith("Not approved.");
+  expect(fs.existsSync(path.join(root, APPROVAL_FILE))).toBe(false);
+  expect(approve(root, "HEAD", true, () => "  approve \n")).toBe(0);
+  expect(out).toHaveBeenCalledWith(expect.stringContaining("Commit slop-guard.approval"));
+  expect(readApproval(root, "ts")?.paths).toEqual(["package.json", policy, "waivers.toml"]);
+});
+
+it("canonicalizes the Python table and replaces only the TypeScript approval", () => {
+  const root = repo();
+  write(root, policy, '[ts]\nextra_protected_paths=["gates/"]');
+  fs.mkdirSync(path.join(root, "gates"));
+  write(root, 'gates/é"check', "test");
+  write(
+    root,
+    APPROVAL_FILE,
+    `[ts]\nbad=1\n[python]\npaths=['a.toml', 'dir/b.json', 'z.lock']\ndigest='${digest}'`,
+  );
+  recordApproval(root);
+  const file = path.join(root, APPROVAL_FILE);
+  const first = fs.readFileSync(file, "utf8");
+  const table = readApproval(root, "ts");
+  expect(first).toBe(`${header}
+
+${python}
+[ts]
+digest = "${table?.digest}"
+paths = [
+    "gates/é\\"check",
+    "slop-guard.toml",
+]
+`);
+  recordApproval(root);
+  expect(fs.readFileSync(file, "utf8")).toBe(first);
+  write(root, policy, "[ts]");
+  recordApproval(root);
+  expect(fs.readFileSync(file, "utf8")).toContain(header + "\n\n" + python + "\n[ts]\n");
+  expect(readApproval(root, "ts")?.paths).toEqual([policy]);
+});
+
+it.each([
+  "[python]\npaths=[]",
+  "[python]\ndigest=123",
+  "[python",
+  `[python]\ndigest="${digest}"\npaths=["z","a"]`,
+])("refuses to overwrite a malformed Python table %s", (original) => {
+  const root = repo();
+  write(root, policy, "[ts]");
+  write(root, APPROVAL_FILE, original);
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const err = vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(approve(root, "HEAD", true, () => "approve")).toBe(2);
+  expect(err).toHaveBeenCalledWith(expect.stringContaining("Cannot write slop-guard.approval"));
+  expect(fs.readFileSync(path.join(root, APPROVAL_FILE), "utf8")).toBe(original);
+});
+
+it("only reads the root TypeScript table and keeps first adoption guidance until approval", () => {
+  const root = repo();
+  write(root, policy, "[ts]");
+  recordApproval(root);
+  fs.renameSync(path.join(root, APPROVAL_FILE), path.join(root, "src", APPROVAL_FILE));
+  const run = capture();
+  const args = ["check", root, "--base", "HEAD", "--protect-configs", "--json"];
+  for (const content of [null, python]) {
+    if (content) write(root, APPROVAL_FILE, content);
+    const result = run(args);
+    expect(result.code).toBe(1);
+    expect(result.json).toMatchObject({
+      policy_source: "base",
+      violations: [
+        {
+          path: policy,
+          blocking: true,
+          message: expect.stringMatching(
+            /first adoption.*slop-guard-ts approve --base <ref> at a terminal and commit slop-guard.approval/,
+          ),
+        },
+      ],
+    });
+  }
+  recordApproval(root);
+  expect(run(args)).toMatchObject({
+    code: 0,
+    stderr: expect.stringContaining(
+      "Approved by slop-guard.approval: slop-guard.toml. The head policy is in effect for both scans.",
+    ),
+    json: { policy_source: "head", policy_sha: null, config_changes_allowed: [policy] },
+  });
+  write(
+    root,
+    APPROVAL_FILE,
+    fs
+      .readFileSync(path.join(root, APPROVAL_FILE), "utf8")
+      .replace("[python]", "[python]\nextra=true"),
+  );
+  expect(run(args).code).toBe(0);
+});
+
+it.each([
+  "invalid TOML",
+  "ts = false",
+  "[ts]\npaths=[]",
+  `[ts]\ndigest="${digest}"\npaths=[1]`,
+  `[ts]\ndigest="${digest}"\npaths="a"`,
+  `[ts]\ndigest="${digest}"\npaths=["a"]\nextra=true`,
+  `[ts]\ndigest="${digest.toUpperCase()}"\npaths=[]`,
+  '[ts]\ndigest="sha256:abc"\npaths=[]',
+  "[ts]\ndigest=1\npaths=[]",
+])("blocks unreadable records alongside the normal findings for %s", (text) => {
+  const root = repo();
+  write(root, policy, "invalid head policy");
+  write(root, APPROVAL_FILE, text);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    policySource: "base",
+    configChangesAllowed: [],
+    ok: false,
+    violations: [
+      { path: policy, blocking: true },
+      {
+        path: APPROVAL_FILE,
+        rule: "protected-config-modified",
+        blocking: true,
+        message: expect.stringContaining("cannot be read"),
+      },
+    ],
+  });
+});
+
+it("binds the full protected diff, including changes beyond the ordinary check", () => {
+  const root = repo("[ts]");
+  write(root, policy, "[ts]\nmax_file_loc=500");
+  write(root, "package.json", "{}");
+  recordApproval(root);
+  const run = capture();
+  const args = ["check", root, "--base", "HEAD", "--json"];
+  write(root, "src/a.ts", "export const b=2;");
+  expect(run(args)).toMatchObject({
+    code: 0,
+    json: { policy_source: "head", config_changes_allowed: ["package.json", policy] },
+  });
+  commit(root);
+  expect(run(["check", root, "--base", "HEAD^"]).code).toBe(0);
+  args[3] = "HEAD^";
+  for (const content of ["{ }", null]) {
+    if (content) write(root, "package.json", content);
+    else fs.unlinkSync(path.join(root, "package.json"));
+    const result = run(args);
+    expect(result.code).toBe(1);
+    expect(result.stdout).not.toContain("sha256:");
+    expect(result.json).toMatchObject({
+      policy_source: "base",
+      config_changes_allowed: [],
+      violations: [
+        { path: policy },
+        {
+          path: APPROVAL_FILE,
+          rule: "protected-config-modified",
+          blocking: true,
+          message: expect.stringMatching(/covers different changes.*re-run slop-guard-ts approve/),
+        },
+      ],
+    });
+  }
+});
+
+it("requires the paths to match even when the digest matches", () => {
+  const root = repo();
+  write(root, policy, "[ts]");
+  recordApproval(root);
+  const file = path.join(root, APPROVAL_FILE);
+  write(root, APPROVAL_FILE, fs.readFileSync(file, "utf8").replace('"slop-guard.toml"', '"other"'));
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([
+    policy,
+    APPROVAL_FILE,
+  ]);
+});
+
+it("excludes the record from protection, shadow checks and unscanned code even if listed", () => {
+  const root = repo('[ts]\nextra_protected_paths=["slop-guard.approval"]');
+  write(root, APPROVAL_FILE, "broken");
+  write(root, "tsconfig.json", '{"extends":"./slop-guard.approval"}');
+  commit(root);
+  expect(loadConfig(root).protectedPaths).not.toContain(APPROVAL_FILE);
+  for (const content of ["changed", null]) {
+    if (content) write(root, APPROVAL_FILE, content);
+    else fs.unlinkSync(path.join(root, APPROVAL_FILE));
+    expect(evaluateCheck(root, undefined, options)).toMatchObject({
+      ok: true,
+      policySource: "base",
+      configChangesAllowed: [],
+    });
+    expect(runDoctor(root).unscannedCodeFiles).toEqual([]);
+  }
+  write(root, "package.json", "{}");
+  recordApproval(root);
+  expect(evaluateCheck(root, undefined, options)).toMatchObject({
+    ok: true,
+    configChangesAllowed: ["package.json"],
+  });
+});
+
+it("keeps inferred base roots under approval even after workspace removal", () => {
+  const root = repo("[ts]");
+  write(root, "package.json", '{"workspaces":["lib"]}');
+  fs.mkdirSync(path.join(root, "lib"));
+  write(root, "lib/package.json", "{}");
+  write(root, "lib/a.ts", "export const a=1;");
+  commit(root);
+  write(root, "package.json", "{}");
+  recordApproval(root);
+  const result = evaluateCheck(root, undefined, options);
+  expect(result.config.sourceRoots).toContain("lib");
+  expect(result.policySource).toBe("head");
+});
+
+it("distinguishes root and member paths with the same file name", () => {
+  const root = repo();
+  const member = path.join(root, "lib");
+  fs.mkdirSync(path.join(member, "src"), { recursive: true });
+  write(member, policy, "[ts]");
+  write(member, "src/a.ts", "export {};");
+  write(member, "package.json", "{}");
+  write(root, "package.json", "{}");
+  recordApproval(member);
+  expect(evaluateCheck(member, undefined, options).configChangesAllowed).toEqual([
+    "../package.json",
+    "package.json",
+    policy,
+  ]);
+  write(root, "package.json", "{ }");
+  expect(evaluateCheck(member, undefined, options).policySource).toBe("base");
+});
+
+it("refuses to read or overwrite a symlinked approval", () => {
+  const root = repo();
+  write(root, policy, "[ts]");
+  const target = path.join(root, "other");
+  fs.writeFileSync(target, python);
+  fs.symlinkSync(target, path.join(root, APPROVAL_FILE));
+  capture();
+  expect(approve(root, "HEAD", true, () => "approve")).toBe(2);
+  expect(fs.readFileSync(target, "utf8")).toBe(python);
+  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toEqual([
+    policy,
+    APPROVAL_FILE,
+  ]);
+});
+
+it.each(["a\tb", "a\nb"])("reports ambiguous protected path %j as an operational error", (file) => {
+  const root = repo('[ts]\nextra_protected_paths=["gates/"]');
+  fs.mkdirSync(path.join(root, "gates"));
+  write(root, "gates/" + file, "check");
+  const run = capture();
+  for (const args of [["approve"], ["check", "--protect-configs"]])
+    expect(run([...args, root, "--base", "HEAD"])).toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining("tabs or newlines"),
+    });
+  expect(fs.existsSync(path.join(root, APPROVAL_FILE))).toBe(false);
+});

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { repo, capture } from "./policy-repo.ts";
+import { repo, capture, recordApproval } from "./policy-repo.ts";
 
 const switches = Array.from({ length: 32 }, (_, i) => ({
   basePolicy: Boolean(i & 16),
@@ -21,9 +21,9 @@ it.each(switches)("selects policy for %o", ({ basePolicy, headPolicy, base, prot
   const args = ["check", dir, "--json"];
   if (base) args.push("--base", "HEAD");
   if (protect) args.push("--protect-configs");
-  if (allow) args.push("--allow-config-changes");
+  if (allow) recordApproval(dir);
   const result = capture()(args);
-  const invalid = !base && (protect || allow);
+  const invalid = !base && protect;
   const sha = expect.stringMatching(/^[a-f0-9]{40}$/);
   const different = basePolicy || headPolicy;
   const approved = base && different && allow;
@@ -52,9 +52,11 @@ it("reports a missing TS policy even on success, and applies approved changes to
     '[ts]\nrequired_version=">=0.2.0"\nmax_function_loc=1',
   );
   expect(run(args).stdout).toContain("first adoption");
-  expect(run([...args, "--allow-config-changes"]).code).toBe(0);
+  recordApproval(dir);
+  expect(run(args).code).toBe(0);
   fs.writeFileSync(path.join(dir, "slop-guard.toml"), '[ts]\nrequired_version="<0.2.0"');
-  expect(run([...args, "--allow-config-changes"]).stdout).toContain("engine-version-mismatch");
+  recordApproval(dir);
+  expect(run(args).stdout).toContain("engine-version-mismatch");
 });
 
 it("never reads unapproved head policy or waivers, even when ignored", () => {
@@ -78,7 +80,7 @@ it("rejects invalid dispatch, extra positionals and empty bases and gives comman
     expect(run([name]).code).toBe(2);
     expect(run(["explain", name, "--json"]).code).toBe(2);
   }
-  for (const command of ["check", "init", "doctor", "explain"]) {
+  for (const command of ["check", "approve", "init", "doctor", "explain"]) {
     expect(run([command, ".", "extra"]).code).toBe(2);
     for (const flag of ["--help", "-h"]) {
       expect(run([command, flag])).toMatchObject({
@@ -116,7 +118,7 @@ it("uses the requested base policy even when the merge base is older", () => {
 it("grandfathers existing debt under the approved policy and reports approved waivers", () => {
   const root = repo();
   const run = capture();
-  const args = ["check", root, "--base", "HEAD", "--json", "--allow-config-changes"];
+  const args = ["check", root, "--base", "HEAD", "--json"];
   fs.writeFileSync(path.join(root, "src/a.ts"), "export const a = 1;\nexport const b = 2;");
   execFileSync(
     "git",
@@ -124,11 +126,13 @@ it("grandfathers existing debt under the approved policy and reports approved wa
     { cwd: root },
   );
   fs.writeFileSync(path.join(root, "slop-guard.toml"), "[ts]\nmax_file_loc=1");
+  recordApproval(root);
   expect(run(args).json).toMatchObject({ ok: true, grandfathered_count: 1, policy_source: "head" });
   fs.writeFileSync(
     path.join(root, "waivers.toml"),
     '[[waiver]]\nrule="max-file-loc"\npath="src/a.ts"\nreason="migration"\nexpires="2099-01-01"',
   );
+  recordApproval(root);
   expect(run(args).json).toMatchObject({
     waived_count: 1,
     grandfathered_count: 0,
@@ -151,7 +155,8 @@ it("discloses changed files covered by the approved policy as well as the base",
   fs.writeFileSync(path.join(root, "old/gate.sh"), "exit 0");
   fs.writeFileSync(path.join(root, "new.sh"), "exit 0");
   fs.writeFileSync(path.join(root, "slop-guard.toml"), '[ts]\nextra_protected_paths=["new.sh"]');
-  const result = capture()(["check", root, "--base", "HEAD", "--allow-config-changes", "--json"]);
+  recordApproval(root);
+  const result = capture()(["check", root, "--base", "HEAD", "--protect-configs", "--json"]);
   expect(result.json).toMatchObject({
     ok: true,
     config_changes_allowed: ["new.sh", "old/gate.sh", "slop-guard.toml"],
@@ -160,6 +165,7 @@ it("discloses changed files covered by the approved policy as well as the base",
 });
 
 it.each([
+  ["protected-config-modified", "slop-guard.approval"],
   ["conflicting-lockfiles", "npm-shrinkwrap.json"],
   ["no-dynamic-eval-outside-shims", "createRequire"],
   ["no-ambient-escape-outside-shims", "module-local"],
@@ -188,15 +194,25 @@ it.each(["slop-guard.toml", "waivers.toml", "pnpm-lock.yaml"])(
       target,
       file === "pnpm-lock.yaml" ? "lockfileVersion: '9.0'\nimporters: { .: {} }" : "",
     );
-    fs.symlinkSync(target, path.join(root, file));
+    const link = path.join(root, file);
+    fs.symlinkSync(target, link);
     const run = capture();
-    for (const flags of [[], ["--base", "HEAD", "--allow-config-changes"]]) {
-      expect(run(["check", root, ...flags])).toMatchObject({
+    const args = ["check", root, "--base", "HEAD", "--protect-configs"];
+    expect(run(args).code).toBe(file === "pnpm-lock.yaml" ? 2 : 1);
+    if (file === "pnpm-lock.yaml") recordApproval(root);
+    else {
+      fs.unlinkSync(link);
+      fs.writeFileSync(link, "");
+      recordApproval(root);
+      fs.unlinkSync(link);
+      fs.symlinkSync(target, link);
+    }
+    for (const command of [["check", root], args]) {
+      expect(run(command)).toMatchObject({
         code: 2,
         stderr: expect.stringMatching(/symlink/i),
       });
     }
-    expect(run(["check", root, "--base", "HEAD"]).code).toBe(file === "pnpm-lock.yaml" ? 2 : 1);
   },
 );
 
@@ -214,11 +230,13 @@ it("identifies enclosing policy and protects repo-wide untracked changes for ind
   fs.writeFileSync(path.join(member, "slop-guard.toml"), "[ts]");
   fs.mkdirSync(path.join(root, ".github"));
   fs.writeFileSync(path.join(root, ".github/ci.yml"), "new");
-  expect(run(["check", member, "--base", "HEAD", "--allow-config-changes"]).stderr).toContain(
+  recordApproval(member);
+  expect(run(["check", member, "--base", "HEAD", "--protect-configs"]).stderr).toContain(
     ".github/ci.yml",
   );
   fs.writeFileSync(path.join(root, ".gitignore"), ".github/ci.yml\n");
-  expect(run(["check", member, "--base", "HEAD", "--allow-config-changes"]).stderr).toContain(
+  recordApproval(member);
+  expect(run(["check", member, "--base", "HEAD", "--protect-configs"]).stderr).toContain(
     ".github/ci.yml",
   );
 });
@@ -227,7 +245,8 @@ it("discloses approved head-only extends targets on stderr and in JSON", () => {
   const root = repo();
   fs.writeFileSync(path.join(root, "tsconfig.json"), '{"extends":"./rules"}');
   fs.writeFileSync(path.join(root, "rules.json"), "{}");
-  const result = capture()(["check", root, "--base", "HEAD", "--allow-config-changes", "--json"]);
+  recordApproval(root);
+  const result = capture()(["check", root, "--base", "HEAD", "--protect-configs", "--json"]);
   expect(result.stderr).toContain("rules.json");
   expect(result.json).toMatchObject({ config_changes_allowed: ["rules.json", "tsconfig.json"] });
 });
@@ -277,7 +296,7 @@ it("returns a clean diagnostic for malformed or escaping compiler inheritance", 
   const run = capture();
   for (const doc of ["{", '{"extends":"../outside"}']) {
     fs.writeFileSync(path.join(root, "tsconfig.json"), doc);
-    const result = run(["check", root, "--base", "HEAD", "--allow-config-changes"]);
+    const result = run(["approve", root, "--base", "HEAD"]);
     expect(result.code).toBe(2);
     expect(result.stderr).not.toMatch(/\n\s+at /);
   }

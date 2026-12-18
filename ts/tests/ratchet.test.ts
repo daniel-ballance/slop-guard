@@ -1,3 +1,4 @@
+import { recordApproval } from "./policy-repo.ts";
 import { createFinding, displayWidth } from "../src/findings.ts";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -128,11 +129,11 @@ describe("git-base differential ratchet, strict git trust, and waivers", () => {
     expect(protectedFail.ok).toBe(false);
     expect(protectedFail.violations.some((v) => v.rule === "protected-config-modified")).toBe(true);
 
+    recordApproval(repo, baseSha);
     const protectedAllowed = evaluateCheck(repo, config, {
       baseRef: baseSha,
       todayIso: "2026-12-15",
       protectConfigs: true,
-      allowConfigChanges: true,
     });
     expect(protectedAllowed.ok).toBe(true);
   });

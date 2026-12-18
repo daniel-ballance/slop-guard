@@ -34,6 +34,7 @@ function headBlob(repo: string, file: string) {
 }
 
 export function approvalRows(root: string, commit: string, files: readonly string[]) {
+  if (!files.length) return [];
   const prefix = getGitPrefix(root);
   const repo = path.resolve(root, path.posix.relative("/" + prefix, "/"));
   const blobs = baseBlobs(repo, commit);

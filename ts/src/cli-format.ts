@@ -18,7 +18,7 @@ export function renderCheckOutput(
   if (result.basePolicyMissing) console.error("The base has no slop-guard policy for TypeScript.");
   if (result.configChangesAllowed.length > 0) {
     console.error(
-      `Approved protected changes: ${JSON.stringify(result.configChangesAllowed)}. The head policy is in effect for both scans.`,
+      `Approved by slop-guard.approval: ${result.configChangesAllowed.join(", ")}. The head policy is in effect for both scans.`,
     );
   }
   if (asJson) {

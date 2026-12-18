@@ -229,7 +229,7 @@ describe("audit P0/P1 trust boundary, discovery, and config hardening", () => {
     });
     expect(
       svcRes.violations.some(
-        (v) => v.rule === "protected-config-modified" && v.path === ".github/workflows/ci.yml",
+        (v) => v.rule === "protected-config-modified" && v.path === "../.github/workflows/ci.yml",
       ),
     ).toBe(true);
   });

@@ -1,6 +1,6 @@
 {
   "name": "slop-guard-ts",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Deterministic structural guardrails, anti-gaming checks, optional React rules, and git-base differential ratchets for TypeScript repositories.",
   "type": "module",
   "engines": {

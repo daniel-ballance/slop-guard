@@ -25,14 +25,16 @@ function comparePaths(left: string, right: string) {
   return Buffer.compare(Buffer.from(left), Buffer.from(right));
 }
 
+export function validateApprovalPath(file: string) {
+  if (/[\t\n]/.test(file))
+    throw new Error("Protected paths cannot contain tabs or newlines: " + JSON.stringify(file));
+}
+
 export function approvalFor(rows: readonly Row[]): Approval {
   const hash = createHash("sha256");
   const paths: string[] = [];
   for (const row of rows.toSorted((a, b) => comparePaths(a.path, b.path))) {
-    if (/[\t\n]/.test(row.path))
-      throw new Error(
-        "Protected paths cannot contain tabs or newlines: " + JSON.stringify(row.path),
-      );
+    validateApprovalPath(row.path);
     paths.push(row.path);
     hash.update(`${row.path}\t${row.base}\t${row.head}\n`);
   }

@@ -1,8 +1,9 @@
+import { APPROVAL_FILE, validateApprovalPath } from "../approval-record.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { isUnderAny, type SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
-import { ignoredRootConfigs, gitDiffChangedPaths, listGitTreeFiles } from "../git.ts";
+import { getGitPrefix, ignoredRootConfigs, gitDiffChangedPaths, listGitTreeFiles } from "../git.ts";
 import { diskReader } from "../config-paths.ts";
 import { commitReader } from "../git-snapshot.ts";
 import { protectExtends } from "./config-extends.ts";
@@ -129,33 +130,42 @@ export function checkProtectedConfigChanges(
   }
   const weakened = weakenedShimPaths(root, baseSha, config, [...shimChanges], tracked);
   for (const file of weakened) candidates.add(file);
+  const protectedPath = (file: string) =>
+    protectedPaths.has(file) ||
+    isUnderAny(file, paths) ||
+    allPaths.some((candidate) => candidate.startsWith(file + "/"));
+  const selected = new Set(
+    [...candidates].filter((file) => weakened.has(file) || protectedPath(file)),
+  );
   if (protectConfigs) {
-    for (const file of [...changed.repoWide, ...ignoredRootConfigs(root, allPaths)])
-      if (!visibility?.skipped(file)) candidates.add(file);
+    const prefix = getGitPrefix(root);
+    for (const file of [...changed.repoWide, ...ignoredRootConfigs(root, allPaths)]) {
+      if (!visibility?.skipped(file) && protectedPath(file))
+        selected.add(path.posix.relative("/" + prefix, "/" + file));
+    }
   }
-  return [...candidates]
-    .filter(
-      (file) =>
-        weakened.has(file) ||
-        policies.includes(file) ||
-        protectedPaths.has(file) ||
-        isUnderAny(file, paths) ||
-        allPaths.some((protectedPath) => protectedPath.startsWith(file + "/")),
-    )
+  selected.delete(APPROVAL_FILE);
+  return [...selected]
     .toSorted()
-    .map((file) =>
-      createFinding({
-        rule: "protected-config-modified",
-        path: file,
-        line: 1,
-        blocking: true,
-        message: weakened.has(file)
-          ? "A surviving shim weakened or removed its retirement trigger. Restore it or obtain owner review and re-run with --allow-config-changes."
-          : file === "slop-guard.toml" &&
-              !config.hasTsPolicy &&
-              fs.existsSync(path.join(root, file))
-            ? "The base has no slop-guard policy for TypeScript. This looks like first adoption. An owner should review slop-guard.toml and re-run with --allow-config-changes."
-            : `Protected rubric/config path '${file}' modified without --allow-config-changes.`,
-      }),
-    );
+    .map((file) => protectedFinding(root, file, config, weakened.has(file)));
+}
+
+function protectedFinding(root: string, file: string, config: SlopGuardConfig, weakened: boolean) {
+  validateApprovalPath(file);
+  const first =
+    file === "slop-guard.toml" && !config.hasTsPolicy && fs.existsSync(path.join(root, file));
+  const reason = weakened
+    ? "A surviving shim weakened or removed its retirement trigger."
+    : first
+      ? "The base has no slop-guard policy for TypeScript. This looks like first adoption."
+      : `Protected rubric/config path '${file}' changed without approval.`;
+  return createFinding({
+    rule: "protected-config-modified",
+    path: file,
+    line: 1,
+    blocking: true,
+    message:
+      reason +
+      " An owner must review the listed paths, run slop-guard-ts approve --base <ref> at a terminal and commit slop-guard.approval.",
+  });
 }

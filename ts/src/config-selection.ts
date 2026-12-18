@@ -1,10 +1,12 @@
+import { APPROVAL_FILE, approvalFor, matchesApproval, readApproval } from "./approval-record.ts";
+import { approvalRows } from "./approval-blobs.ts";
 import { diskVisibility, diskExclusions } from "./files-visibility.ts";
 import { checkProtectedConfigChanges } from "./checks/protected-changes.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { findAncestorPolicyRoot, loadConfig, type SlopGuardConfig } from "./config.ts";
 import { findUnscannedCodeFiles } from "./unscanned.ts";
-import { createFinding } from "./findings.ts";
+import { createFinding, type Finding } from "./findings.ts";
 import {
   getGitPrefix,
   gitShowOptionalAtRepoRoot,
@@ -32,18 +34,10 @@ export function selectPolicy(
   local: SlopGuardConfig | undefined,
   options: CheckOptions,
 ) {
-  if (!fs.existsSync(path.join(root, "slop-guard.toml"))) {
-    const ancestor = findAncestorPolicyRoot(root);
-    if (ancestor)
-      throw new Error(
-        "No local policy. Run check from the enclosing policy or workspace root: " + ancestor,
-      );
-  }
+  checkLocalRoot(root);
   if (options.baseRef == null) {
-    if (options.protectConfigs || options.allowConfigChanges) {
-      throw new GitTrustError(
-        "--protect-configs and --allow-config-changes require --base <git-ref>.",
-      );
+    if (options.protectConfigs) {
+      throw new GitTrustError("--protect-configs requires --base <git-ref>.");
     }
     const policy: PolicySelection = {
       config: local ?? loadConfig(root),
@@ -56,6 +50,16 @@ export function selectPolicy(
     return { policy, blocking: [], visibility: undefined };
   }
   return selectBase(root, options.baseRef, options);
+}
+
+function checkLocalRoot(root: string) {
+  if (!fs.existsSync(path.join(root, "slop-guard.toml"))) {
+    const ancestor = findAncestorPolicyRoot(root);
+    if (ancestor)
+      throw new Error(
+        "No local policy. Run check from the enclosing policy or workspace root: " + ancestor,
+      );
+  }
 }
 
 function checkEnclosingPolicy(root: string, commit: string) {
@@ -73,35 +77,107 @@ function checkEnclosingPolicy(root: string, commit: string) {
   }
 }
 
-function selectBase(root: string, ref: string, options: CheckOptions) {
+function loadBase(root: string, ref: string) {
   const base = loadConfig(root, ref);
   const commit = base.policySha;
   if (!commit) throw new GitTrustError("Expected a verified --base commit.");
   checkEnclosingPolicy(root, commit);
-  const baseSha = resolveMergeBase(root, commit);
-  const head = options.allowConfigChanges ? loadConfig(root) : null;
-  const visibility = diskVisibility(root, commit, !!head);
+  return { base, commit, baseSha: resolveMergeBase(root, commit) };
+}
+
+type Base = ReturnType<typeof loadBase>;
+
+function fullDiff(root: string, { base, commit }: Base) {
+  const head = loadConfig(root);
+  const visibility = diskVisibility(root, commit, true);
   const changes = checkProtectedConfigChanges(root, commit, base, {
-    protectConfigs: Boolean(options.protectConfigs || head),
+    protectConfigs: true,
     visibility,
     head,
   });
-  const allowed = new Set(head ? changes.map((change) => change.path) : []);
-  const approved = head !== null && allowed.size > 0;
-  const config = approved ? head : base;
+  const rows = approvalRows(
+    root,
+    commit,
+    changes.map((change) => change.path),
+  );
+  return { rows, head, visibility };
+}
+
+export function changesToApprove(root: string, ref: string) {
+  checkLocalRoot(root);
+  return fullDiff(root, loadBase(root, ref)).rows;
+}
+
+function recordFinding(message: string) {
+  return createFinding({
+    rule: "protected-config-modified",
+    path: APPROVAL_FILE,
+    line: 1,
+    blocking: true,
+    message,
+  });
+}
+
+function checkApproval(root: string, context: Base, changes: readonly Finding[]) {
+  const denied = (message?: string) => ({
+    approved: null,
+    blocking: message ? [...changes, recordFinding(message)] : changes,
+  });
+  if (!changes.length) return denied();
+  let record;
+  try {
+    record = readApproval(root, "ts");
+  } catch {
+    return denied(
+      "The approval record cannot be read. Check the TOML and the [ts] digest and paths.",
+    );
+  }
+  if (!record) return denied();
+  const { rows, head, visibility } = fullDiff(root, context);
+  const expected = approvalFor(rows);
+  if (!matchesApproval(record, expected)) {
+    return denied(
+      "The record covers different changes. An owner must re-run slop-guard-ts approve --base <ref> at a terminal and commit slop-guard.approval.",
+    );
+  }
+  const { base } = context;
+  const config =
+    head.hasExplicitSourceRoots || base.hasExplicitSourceRoots
+      ? head
+      : {
+          ...head,
+          sourceRoots: [...new Set([...base.sourceRoots, ...head.sourceRoots])].toSorted(),
+        };
+  return { approved: { config, visibility, paths: expected.paths }, blocking: [] };
+}
+
+function selectBase(root: string, ref: string, options: CheckOptions) {
+  const context = loadBase(root, ref);
+  const { base, commit, baseSha } = context;
+  const ordinary = diskVisibility(root, commit);
+  const changes = checkProtectedConfigChanges(root, commit, base, {
+    protectConfigs: Boolean(options.protectConfigs),
+    visibility: ordinary,
+    head: null,
+  });
+  const { approved, blocking } = checkApproval(root, context, changes);
+  const config = approved?.config ?? base;
+  const visibility = approved?.visibility ?? ordinary;
   const policy: PolicySelection = {
     config,
     baseSha,
     policySha: approved ? null : commit,
     policySource: approved ? "head" : "base",
-    configChangesAllowed: [...allowed].toSorted(),
+    configChangesAllowed: approved?.paths ?? [],
     basePolicyMissing: !base.hasTsPolicy,
   };
-  const blocking = approved ? [] : [...changes];
-  blocking.push(
-    ...uncoveredChanges(root, baseSha, config, diskExclusions(root, config, visibility)),
+  const uncovered = uncoveredChanges(
+    root,
+    baseSha,
+    config,
+    diskExclusions(root, config, visibility),
   );
-  return { policy, blocking, visibility };
+  return { policy, blocking: [...blocking, ...uncovered], visibility };
 }
 
 function uncoveredChanges(

@@ -1,3 +1,4 @@
+import { approve } from "../src/approve.ts";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -37,4 +38,16 @@ export function capture() {
     const json: unknown = stdout.startsWith("{") ? JSON.parse(stdout) : null;
     return { code, stdout, stderr, json };
   };
+}
+
+export function recordApproval(root: string, base = "HEAD") {
+  const output = vi.isMockFunction(console.log)
+    ? null
+    : vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    if (approve(root, base, true, () => "approve") !== 0)
+      throw new Error("Could not record approval.");
+  } finally {
+    output?.mockRestore();
+  }
 }

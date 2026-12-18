@@ -3,6 +3,7 @@
  */
 
 import { parseCopies } from "./checks/generated-copies.ts";
+import { APPROVAL_FILE } from "./approval-record.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -137,6 +138,7 @@ function buildPathAndRuleConfig(
 ) {
   return {
     ...buildToolConfig(ts, defaults, tree),
+    hasExplicitSourceRoots: ts["source_roots"] !== undefined,
     sourceRoots: asStrArray(ts["source_roots"], defaults.sourceRoots, "source_roots"),
     testRoots: asStrArray(ts["test_roots"], defaults.testRoots, "test_roots"),
     domainPaths: asStrArray(ts["domain_paths"], [], "domain_paths"),
@@ -215,7 +217,7 @@ function buildToolConfig(
         ...extraAllowed,
         ...extraProtected,
       ]),
-    ],
+    ].filter((file) => file !== APPROVAL_FILE),
   };
 }
 
