@@ -125,3 +125,36 @@ it("reviews a leading colon literally without expanding a pathspec", () => {
   expect(diff).toMatch(/^diff --git .*:gate\/input .*:gate\/input$/m);
   expect(diff).toContain("-before\n+after");
 });
+
+it("keeps Git warnings from a failed full diff out of both CLI output streams", () => {
+  const root = repo("[ts]");
+  fs.writeFileSync(path.join(root, ".gitattributes"), ".editorconfig filter=notice\n");
+  commit(root);
+  fs.writeFileSync(path.join(root, ".editorconfig"), "root = true");
+  recordApproval(root);
+  fs.mkdirSync(path.join(root, ".github"));
+  fs.writeFileSync(path.join(root, ".github/bad\tname"), "invalid path");
+  const filter = "echo filter-warning >&2; echo ran >.git/filter-ran; cat";
+  execFileSync("git", ["config", "filter.notice.clean", filter], { cwd: root });
+  const marker = path.join(root, ".git/filter-ran");
+  const cli = (command: string) => {
+    const { status, stdout, stderr } = spawnSync(
+      process.execPath,
+      [path.resolve("dist/cli.js"), command, "--base", "HEAD"],
+      { cwd: root },
+    );
+    return { status, stdout, stderr };
+  };
+  const approval = cli("approve");
+  expect(approval.status).toBe(2);
+  expect(approval.stderr.toString()).toContain("ASCII control");
+  fs.unlinkSync(marker);
+  const withRecord = cli("check");
+  expect(withRecord.status).toBe(0);
+  expect(withRecord.stderr).toHaveLength(0);
+  expect(fs.existsSync(marker)).toBe(true);
+  fs.unlinkSync(marker);
+  fs.unlinkSync(path.join(root, APPROVAL_FILE));
+  expect(cli("check")).toEqual(withRecord);
+  expect(fs.existsSync(marker)).toBe(false);
+});

@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { approvalObjects } from "../src/approval-blobs.ts";
 import { approvalFor, matchesApproval, readApproval } from "../src/approval-record.ts";
-import { gitDiffChangedPaths, gitDiffRenames } from "../src/git.ts";
+import { gitDiffChangedPaths, gitDiffNames, gitDiffRenames } from "../src/git.ts";
 import { evaluateCheck } from "../src/index.ts";
 import { capture, recordApproval, repo } from "./policy-repo.ts";
 
@@ -469,7 +469,15 @@ it("keeps rename detection independent of repository diff limits and ordering", 
   git(root, "config", "diff.renameLimit", "1");
   const renames = new Map(names.map((name) => ["moved-" + name, name]));
   expect(gitDiffRenames(root, base)).toEqual(renames);
+  const selected = gitDiffNames(root, base);
+  const order = path.join(root, ".git", "order");
+  fs.writeFileSync(order, "moved-two\ntwo\n");
+  git(root, "config", "diff.orderFile", order);
+  expect(git(root, "diff", "--no-renames", "--name-only", base).split("\n")).not.toEqual(selected);
+  expect(gitDiffNames(root, base)).toEqual(selected);
+  expect([...gitDiffRenames(root, base)]).toEqual([...renames]);
   git(root, "config", "diff.orderFile", "unavailable");
+  expect(gitDiffNames(root, base)).toEqual(selected);
   expect(gitDiffRenames(root, base)).toEqual(renames);
   expect(evaluateCheck(root, undefined, options).ok).toBe(true);
 });
