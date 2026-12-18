@@ -8,7 +8,7 @@ import {
   type AstNode,
   type ParsedSource,
 } from "../syntax.ts";
-import { nameOf, type Bindings } from "./bindings.ts";
+import { bindingsFor, nameOf, type Bindings } from "./bindings.ts";
 import { normalized, options, RunnerBindings } from "./test-integrity-bindings.ts";
 
 function skip(parsed: ParsedSource, node: AstNode, flag: string, identity: unknown) {
@@ -23,7 +23,7 @@ function skip(parsed: ParsedSource, node: AstNode, flag: string, identity: unkno
 }
 
 export function filters(text: string) {
-  return /(?:^|[\s=])--test-(?:skip-pattern|name-pattern|only)(?:[=\s"']|$)/.test(text);
+  return /(?:^|[\s="'])--test-(?:skip-pattern|name-pattern|only)(?:[=\s"']|$)/.test(text);
 }
 
 function checkExit(node: AstNode, b: Bindings): boolean {
@@ -55,9 +55,15 @@ function checkMethod(
   const b = ctx.bindings;
   const args = getNodeArrayProp(node, "arguments");
   const first = args[0] ?? null;
+  const runner = normalized(getNodeProp(node, "callee") ?? getNodeProp(node, "tag"), b);
   if (method === "runner" || method === "run") {
     return options(args, b).map(([key, expr]) =>
-      skip(parsed, node, key, [ctx.identity(node), normalized(first, b), normalized(expr, b)]),
+      skip(parsed, node, key, [
+        runner,
+        ctx.identity(node),
+        normalized(first, b),
+        normalized(expr, b),
+      ]),
     );
   }
   if (method === "stubEnv" && b.string(first) !== "VITEST") return [];
@@ -67,7 +73,9 @@ function checkMethod(
   const values = args
     .filter((arg) => !arg.type.includes("Function"))
     .map((arg) => normalized(arg, b));
-  return [skip(parsed, node, method, [ctx.identity(node), normalized(name ?? null, b), values])];
+  return [
+    skip(parsed, node, method, [runner, ctx.identity(node), normalized(name ?? null, b), values]),
+  ];
 }
 
 function callees(node: AstNode): AstNode[] {
@@ -99,4 +107,16 @@ export function runnerChecks(parsed: ParsedSource, b: Bindings): Finding[] {
     if (method) findings.push(...checkMethod(node, method, ctx, parsed));
   }
   return findings;
+}
+
+export function sourceScriptFilters(parsed: ParsedSource) {
+  const b = bindingsFor(parsed.program);
+  const result: Finding[] = [];
+  for (const [node, parent] of b.parent) {
+    if (parent.type === "BinaryExpression" && parent["operator"] === "+") continue;
+    if (!["Literal", "TemplateLiteral", "BinaryExpression"].includes(node.type)) continue;
+    const value = b.string(node);
+    if (value && filters(value)) result.push(skip(parsed, node, "runner filter", value));
+  }
+  return result;
 }

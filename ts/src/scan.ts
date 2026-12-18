@@ -30,6 +30,7 @@ import {
   gitShowOptionalAtRepoRoot,
   listGitTreeFiles,
 } from "./git.ts";
+import { sourceScriptFilters } from "./checks/test-integrity-callbacks.ts";
 import { compilerChecked } from "./checks/checked-js.ts";
 import { manifests, scriptFilters } from "./checks/manifests.ts";
 import type { ParsedSource } from "./syntax.ts";
@@ -201,30 +202,27 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
     );
   }
   const list = manifests(config, readText);
-  findings.push(...scriptFilters(list));
+  findings.push(...scriptFilters(list, config, readText));
   const policy = input.policyRead === readText ? [] : manifests(config, input.policyRead);
-  const {
-    resolver,
-    production,
-    sources: parsedSources,
-    tests: parsedTests,
-    all,
-  } = productionGraph(input, [...list, ...policy], findings);
-  findings.push(...untypedFindings(input, parsedSources));
+  const graph = productionGraph(input, [...list, ...policy], findings);
+  const { resolver, production, sources, tests, all } = graph;
+  findings.push(...untypedFindings(input, sources));
 
-  for (const parsed of parsedSources) {
+  for (const parsed of sources) {
     findings.push(...checkComments(parsed, config));
     findings.push(...checkFileStructure(parsed, config, false));
     findings.push(...checkEscapes(parsed, config));
     findings.push(...checkImportsAndLayers(parsed, config, resolver));
     findings.push(...checkProdTestDetection(parsed));
+    if (!discovered.testFiles.includes(parsed.relPath))
+      findings.push(...sourceScriptFilters(parsed));
   }
 
-  findings.push(...checkDuplicateBlocks(parsedSources, config));
+  findings.push(...checkDuplicateBlocks(sources, config));
   findings.push(...checkShims(all, config, lockfile, todayIso, resolver));
-  findings.push(...checkReactGuardrails(parsedSources, config));
+  findings.push(...checkReactGuardrails(sources, config));
 
-  for (const parsed of parsedTests) {
+  for (const parsed of tests) {
     if (!production.has(parsed.relPath)) {
       findings.push(...checkFileStructure(parsed, config, true));
       findings.push(
@@ -255,7 +253,7 @@ export function scanWorkingTree(
   todayIso: string = new Date().toISOString().slice(0, 10),
   baseSha?: string | null,
 ): ScanReport {
-  const readText = (relPath: string) => readOptionalDisk(path.join(root, relPath));
+  const readText = diskReader(root);
   const policy = config.policySha;
   return runChecksOnDiscovered({
     policyRead: policy ? (file) => gitShowOptionalAtCommit(root, policy, file) : readText,
@@ -293,7 +291,7 @@ export function scanGitCommit(
         ? readCommitText
         : policy
           ? (file) => gitShowOptionalAtCommit(root, policy, file)
-          : (file) => readOptionalDisk(path.join(root, file)),
+          : diskReader(root),
     discovered: partitionTreeFiles(treePaths, config, readCommitText),
     readText: readCommitText,
     config,
@@ -324,4 +322,18 @@ function untypedFindings(input: ScanExecutionInput, parsedSources: readonly Pars
       untyped.add(file.relPath);
   }
   return checkUntypedJsInSrc([...untyped], config);
+}
+
+function diskReader(root: string) {
+  const base = fs.realpathSync(root);
+  return (rel: string) => {
+    const full = path.resolve(base, rel);
+    if (
+      !full.startsWith(base + path.sep) ||
+      !fs.lstatSync(full, { throwIfNoEntry: false })?.isFile() ||
+      fs.realpathSync(full) !== full
+    )
+      return null;
+    return fs.readFileSync(full, "utf8");
+  };
 }

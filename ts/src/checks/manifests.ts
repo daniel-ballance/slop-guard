@@ -44,7 +44,11 @@ export function manifests(
   return result;
 }
 
-export function scriptFilters(list: readonly Manifest[]): Finding[] {
+export function scriptFilters(
+  list: readonly Manifest[],
+  config: SlopGuardConfig,
+  read: (file: string) => string | null,
+): Finding[] {
   const findings: Finding[] = [];
   for (const { file, data } of list) {
     const scripts = data["scripts"];
@@ -59,6 +63,24 @@ export function scriptFilters(list: readonly Manifest[]): Finding[] {
             symbol: name,
             fingerprint: cmd,
             message: "Package script filters the Node test inventory.",
+          }),
+        );
+    }
+  }
+  for (const file of config.protectedPaths) {
+    if (!/\.(?:sh|bash)$/.test(file)) continue;
+    const script = read(file);
+    if (!script) continue;
+    for (const [index, line] of script.split("\n").entries()) {
+      if (!line.trimStart().startsWith("#") && filters(line))
+        findings.push(
+          createFinding({
+            rule: "no-unapproved-test-skip",
+            path: file,
+            line: index + 1,
+            symbol: "runner filter",
+            fingerprint: line.trim(),
+            message: "Protected script filters the Node test inventory.",
           }),
         );
     }

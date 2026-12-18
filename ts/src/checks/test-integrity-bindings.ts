@@ -142,7 +142,7 @@ export class RunnerBindings {
       (first === last || this.bindings.value(first).type === "ObjectExpression"
         ? nameOf(getNodeProp(fn, "id"))
         : parsedText.slice(first.start, first.end));
-    names.push(name);
+    names.push(JSON.stringify([normalized(getNodeProp(node, "callee"), this.bindings), name]));
     this.identities.set(fn, names);
   }
 
@@ -179,7 +179,7 @@ export function normalized(node: AstNode | null, b: Bindings) {
 
 function knownFalse(value: AstNode, b: Bindings): boolean {
   const v = b.value(value);
-  if (v.type === "Literal") return !v["value"];
+  if (v.type === "Literal") return v["value"] === false || v["value"] === null || v["value"] === 0;
   if (v.type === "Identifier") return nameOf(v) === "undefined" && !b.binding(v);
   const arg = getNodeProp(v, "argument");
   return v["operator"] === "!" && arg?.type === "Literal" && Boolean(arg["value"]);

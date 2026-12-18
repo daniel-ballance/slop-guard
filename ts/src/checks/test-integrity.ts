@@ -42,6 +42,8 @@ function argumentPath(expr: AstNode, b: Bindings, budget = { left: 128 }): strin
     const right = getNodeProp(v, "right");
     if (left && right) return next(left) + next(right);
   }
+  const obj = getNodeProp(v, "object");
+  if (obj && ["pathname", "href"].includes(staticMemberName(v) ?? "")) return next(obj);
   return callPath(v, expr, next);
 }
 function callPath(v: AstNode, expr: AstNode, next: (x: AstNode) => string): string {
@@ -58,7 +60,6 @@ function callPath(v: AstNode, expr: AstNode, next: (x: AstNode) => string): stri
 
 function targetsSource(arg: AstNode, config: SlopGuardConfig, b: Bindings) {
   const raw = argumentPath(arg, b);
-  if (raw.startsWith("<temp>/")) return false;
   const target = raw.split(/[#?]/, 1)[0] ?? "";
   let decoded = target;
   try {
@@ -67,7 +68,7 @@ function targetsSource(arg: AstNode, config: SlopGuardConfig, b: Bindings) {
     return true;
   }
   const file = path.posix.normalize(decoded.replaceAll("\\", "/"));
-  if (DATA.test(file)) return false;
+  if (file.startsWith("<temp>/") || DATA.test(file)) return false;
   return config.sourceRoots.some((root) => ("/" + file + "/").includes("/" + root + "/"));
 }
 

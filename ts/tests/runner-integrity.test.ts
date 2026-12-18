@@ -25,6 +25,8 @@ it("tracks named and implicit callbacks, spreads, lexical bindings, aliases and 
     'function f(t){t.skip()}test("x",f)',
     'import {default as check} from "node:test";check.skip("x",()=>{})',
     'it.todo("x")',
+    'test("x",{skip:""},()=>{})',
+    'test("x",{todo:""},()=>{})',
     'describe.skip("suite",()=>{})',
     'test("x",{only:process.env.X},()=>{})',
     'const opts={skip:false};{const opts={only:true};test("x",opts,()=>{})}',
@@ -32,7 +34,7 @@ it("tracks named and implicit callbacks, spreads, lexical bindings, aliases and 
     'test("x",t=>{const {skip:s}=t;s()})',
     'test("x",{...opts},()=>{})',
     'test("x",options,()=>{})',
-    'process.env.NODE_OPTIONS="--test-name-pattern=x"',
+    ['process.env.NODE_OPTIONS="--test-', 'name-pattern=x"'].join(""),
     "process.exit(0)",
     'import {run} from "node:test";run({testSkipPatterns:["x"]})',
   ])
@@ -46,6 +48,9 @@ it("fingerprints the suite, test name, option, expression, and runtime guard", (
     'test("x",{skip:process.platform==="win32"},()=>{})',
     'test("x",{skip:true},()=>{})',
     'test("y",{skip:true},()=>{})',
+    'describe("x",{skip:true},()=>{})',
+    'test.skip("x",()=>{})',
+    'describe.skip("x",()=>{})',
     'describe("p",()=>test("x",{skip:true},()=>{}))',
     'test("x",{only:true},()=>{})',
     'test("x",t=>{if(bad)t.skip()})',
@@ -64,6 +69,8 @@ it("evaluates final read targets before granting a data exemption", () => {
     'import raw from "../src/a.ts" with {type:"text"}',
     'fetch(import.meta.resolve("../src/a.ts"))',
     'execFileSync("cat",["src/a.ts"])',
+    'fs.readFileSync(path.join(temp,"../src/a.ts"))',
+    'fs.readFileSync(new URL("../src/%61.ts?mask.txt",import.meta.url).pathname)',
   ])
     expect(testChecks(code).map((f) => f.rule)).toEqual(["no-source-scraping-tests"]);
   expect(testChecks('fs.readFileSync(path.join("src","a.json"))')).toEqual([]);

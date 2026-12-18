@@ -190,7 +190,15 @@ it("catches test pattern filters in package scripts", () => {
     path.join(repo, "package.json"),
     JSON.stringify({ scripts: { test: ["node --test ", "--test-", "skip-pattern=bad"].join("") } }),
   );
-  expect(evaluateCheck(repo).violations.map((f) => f.rule)).toContain("no-unapproved-test-skip");
+  const flag = ["--test", "name-pattern=good"].join("-");
+  fs.writeFileSync(path.join(repo, "src/run.ts"), 'spawn("node", ["' + flag + '"]);');
+  fs.mkdirSync(path.join(repo, "scripts"));
+  fs.writeFileSync(path.join(repo, "scripts/check.sh"), "node --test " + flag);
+  expect(
+    evaluateCheck(repo)
+      .violations.filter((f) => f.rule === "no-unapproved-test-skip")
+      .map((f) => f.path),
+  ).toEqual(["package.json", "scripts/check.sh", "src/run.ts"]);
 });
 
 it("always parses JS, requires explicit directory grants and checks new JSDoc with tsc", () => {

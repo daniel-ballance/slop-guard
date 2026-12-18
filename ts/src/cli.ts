@@ -188,7 +188,7 @@ function runDoctorCommand(argv: readonly string[]): number {
 
 const USAGE: Readonly<Record<string, string>> = {
   check:
-    "[path] [--base <ref> [--protect-configs] [--allow-config-changes]] [--junit <xml> --min-tests <n>] [--stryker-report <json> --stryker-min-score <score>]",
+    "[path] [--base <ref> [--protect-configs] [--allow-config-changes]] [--junit <xml> [--min-tests <n>]]... [--stryker-report <json> [--stryker-min-score <score>]]",
   doctor: "[path]",
   init: "[path] [--dry-run] [--github] [--react] [--node-version <version>]",
   explain: "[rule]",
