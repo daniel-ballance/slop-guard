@@ -1,256 +1,102 @@
-/**
- * Runtime test-context skip and tagged-template `.each` helpers for `checkTestIntegrity`.
- */
-
 import { createFinding, type Finding } from "../findings.ts";
 import {
   getNodeArrayProp,
   getNodeProp,
-  getStringProp,
   offsetToLine,
-  staticStringValue,
+  staticMemberName,
   unwrapExpr,
-  walkAst,
   type AstNode,
   type ParsedSource,
 } from "../syntax.ts";
-import {
-  BANNED_TEST_MODIFIERS,
-  collectMemberChainWithConsts,
-  findBannedOptionInObject,
-  type TestFileBindings,
-} from "./test-integrity-bindings.ts";
+import { nameOf, type Bindings } from "./bindings.ts";
+import { normalized, options, RunnerBindings } from "./test-integrity-bindings.ts";
 
-const BANNED_CTX_METHODS = new Set(["skip", "todo"]);
-
-function collectContextSkipNames(firstParam: AstNode): {
-  readonly ctxNames: ReadonlySet<string>;
-  readonly directSkipNames: ReadonlySet<string>;
-} {
-  const ctxNames = new Set<string>();
-  const directSkipNames = new Set<string>();
-  if (firstParam.type === "Identifier") {
-    const name = getStringProp(firstParam, "name");
-    if (name !== null) {
-      ctxNames.add(name);
-    }
-    return { ctxNames, directSkipNames };
-  }
-  if (firstParam.type !== "ObjectPattern") {
-    return { ctxNames, directSkipNames };
-  }
-  for (const prop of getNodeArrayProp(firstParam, "properties")) {
-    const key = getNodeProp(prop, "key");
-    const val = getNodeProp(prop, "value");
-    const keyName = key !== null ? (getStringProp(key, "name") ?? staticStringValue(key)) : null;
-    const valName = val?.type === "Identifier" ? getStringProp(val, "name") : null;
-    if (keyName !== null && BANNED_CTX_METHODS.has(keyName) && valName !== null) {
-      directSkipNames.add(valName);
-    }
-  }
-  return { ctxNames, directSkipNames };
-}
-
-function checkSubtestCall(
-  inner: AstNode,
-  objName: string,
-  props: readonly string[],
-  parsed: ParsedSource,
-  findings: Finding[],
-): void {
-  const line = offsetToLine(parsed.lineStarts, inner.start ?? 0);
-  const badMod = props.find((p) => BANNED_TEST_MODIFIERS.has(p));
-  if (badMod !== undefined) {
-    findings.push(
-      createFinding({
-        rule: "no-unapproved-test-skip",
-        path: parsed.relPath,
-        line,
-        symbol: `${objName}.test.${badMod}`,
-        message: `Subtest modifier \`${objName}.test.${badMod}\` silences or isolates subtests.`,
-      }),
-    );
-    return;
-  }
-  const args = getNodeArrayProp(inner, "arguments");
-  const optFlag = findBannedOptionInObject(args[1] ?? null);
-  if (optFlag !== null) {
-    findings.push(
-      createFinding({
-        rule: "no-unapproved-test-skip",
-        path: parsed.relPath,
-        line,
-        symbol: `${objName}.test({ ${optFlag} })`,
-        message: `Subtest option '${optFlag}' silences or masks subtests.`,
-      }),
-    );
-  }
-  checkCallbackContextSkip(args[1], parsed, findings);
-  checkCallbackContextSkip(args[2], parsed, findings);
-}
-
-function checkMemberContextSkip(
-  inner: AstNode,
-  unwrapped: AstNode,
-  parsed: ParsedSource,
-  ctxNames: ReadonlySet<string>,
-  findings: Finding[],
-): void {
-  if (unwrapped.type !== "MemberExpression") {
-    return;
-  }
-  const chain = collectMemberChainWithConsts(unwrapped, new Map());
-  if (chain.root === null || !ctxNames.has(chain.root)) {
-    return;
-  }
-  const firstProp = chain.props[0] ?? "";
-  const line = offsetToLine(parsed.lineStarts, inner.start ?? 0);
-  if (chain.props.length === 1 && BANNED_CTX_METHODS.has(firstProp)) {
-    findings.push(
-      createFinding({
-        rule: "no-unapproved-test-skip",
-        path: parsed.relPath,
-        line,
-        symbol: `${chain.root}.${firstProp}()`,
-        message: `Runtime context \`${chain.root}.${firstProp}()\` silences tests dynamically.`,
-      }),
-    );
-    return;
-  }
-  if (firstProp === "test") {
-    checkSubtestCall(inner, chain.root, chain.props.slice(1), parsed, findings);
-  }
-}
-
-function inspectContextCall(
-  inner: AstNode,
-  parsed: ParsedSource,
-  ctxNames: ReadonlySet<string>,
-  directSkipNames: ReadonlySet<string>,
-  findings: Finding[],
-): void {
-  const callee = getNodeProp(inner, "callee");
-  const unwrapped = callee !== null ? unwrapExpr(callee) : null;
-  if (unwrapped === null) {
-    return;
-  }
-  const line = offsetToLine(parsed.lineStarts, inner.start ?? 0);
-  if (
-    unwrapped.type === "Identifier" &&
-    directSkipNames.has(getStringProp(unwrapped, "name") ?? "")
-  ) {
-    findings.push(
-      createFinding({
-        rule: "no-unapproved-test-skip",
-        path: parsed.relPath,
-        line,
-        symbol: "context.skip()",
-        message: "Destructured runtime `skip()`/`todo()` silences tests dynamically.",
-      }),
-    );
-    return;
-  }
-  checkMemberContextSkip(inner, unwrapped, parsed, ctxNames, findings);
-}
-
-/**
- * Flag runtime `ctx.skip()`, `ctx.todo()`, and skipped `ctx.test(...)` subtests inside test callbacks.
- */
-export function checkCallbackContextSkip(
-  callbackNode: AstNode | undefined,
-  parsed: ParsedSource,
-  findings: Finding[],
-): void {
-  if (
-    callbackNode === undefined ||
-    (callbackNode.type !== "ArrowFunctionExpression" && callbackNode.type !== "FunctionExpression")
-  ) {
-    return;
-  }
-  const firstParam = getNodeArrayProp(callbackNode, "params")[0];
-  const body = getNodeProp(callbackNode, "body");
-  if (firstParam === undefined || body === null) {
-    return;
-  }
-  const { ctxNames, directSkipNames } = collectContextSkipNames(firstParam);
-  if (ctxNames.size === 0 && directSkipNames.size === 0) {
-    return;
-  }
-  walkAst(body, (inner) => {
-    if (inner.type === "CallExpression") {
-      inspectContextCall(inner, parsed, ctxNames, directSkipNames, findings);
-    }
+function skip(parsed: ParsedSource, node: AstNode, flag: string, identity: unknown) {
+  return createFinding({
+    rule: "no-unapproved-test-skip",
+    path: parsed.relPath,
+    line: offsetToLine(parsed.lineStarts, node.start ?? 0),
+    symbol: flag,
+    fingerprint: JSON.stringify([flag, identity]),
+    message: "Test modifier or option '" + flag + "' can skip, isolate or mask failing tests.",
   });
 }
 
-/**
- * Return true if a member chain starts from a test runner or `vitestNamespace.runner`.
- */
-export function isRunnerOrNamespaceChain(
-  rootName: string | null,
-  props: readonly string[],
-  bindings: TestFileBindings,
-): boolean {
-  if (rootName === null) {
+export function filters(text: string) {
+  return /(?:^|[\s=])--test-(?:skip-pattern|name-pattern|only)(?:[=\s"']|$)/.test(text);
+}
+
+function checkExit(node: AstNode, b: Bindings): boolean {
+  const callee = getNodeProp(node, "callee");
+  if (
+    !callee ||
+    staticMemberName(callee) !== "exit" ||
+    nameOf(getNodeProp(callee, "object")) !== "process"
+  )
     return false;
+  const arg = getNodeArrayProp(node, "arguments")[0];
+  return !arg || b.value(arg)["value"] === 0;
+}
+
+function emptyTable(node: AstNode, b: Bindings) {
+  const first = getNodeArrayProp(node, "arguments")[0];
+  const table = first ? b.value(first) : null;
+  if (table?.type === "ArrayExpression") return getNodeArrayProp(table, "elements").length === 0;
+  const quasi = getNodeProp(node, "quasi");
+  return !!quasi && (b.string(quasi)?.trim().split(/\r?\n/).length ?? 2) <= 1;
+}
+
+function checkMethod(
+  node: AstNode,
+  method: string,
+  ctx: RunnerBindings,
+  parsed: ParsedSource,
+): Finding[] {
+  const b = ctx.bindings;
+  const args = getNodeArrayProp(node, "arguments");
+  const first = args[0] ?? null;
+  if (method === "runner" || method === "run") {
+    return options(args, b).map(([key, expr]) =>
+      skip(parsed, node, key, [ctx.identity(node), normalized(first, b), normalized(expr, b)]),
+    );
   }
-  if (bindings.runners.has(rootName)) {
-    return true;
-  }
-  return (
-    bindings.vitestNamespaces.has(rootName) &&
-    props[0] !== undefined &&
-    bindings.runners.has(props[0])
+  if (method === "stubEnv" && b.string(first) !== "VITEST") return [];
+  if (["each", "for"].includes(method) && !emptyTable(node, b)) return [];
+  const outer = b.parent.get(node);
+  const name = outer?.["callee"] === node ? getNodeArrayProp(outer, "arguments")[0] : null;
+  const values = args
+    .filter((arg) => !arg.type.includes("Function"))
+    .map((arg) => normalized(arg, b));
+  return [skip(parsed, node, method, [ctx.identity(node), normalized(name ?? null, b), values])];
+}
+
+function callees(node: AstNode): AstNode[] {
+  const expr = getNodeProp(node, "callee") ?? getNodeProp(node, "tag");
+  if (!expr) return [];
+  const callee = unwrapExpr(expr);
+  if (callee.type !== "ConditionalExpression") return [callee];
+  return [getNodeProp(callee, "consequent"), getNodeProp(callee, "alternate")].filter(
+    (n): n is AstNode => !!n,
   );
 }
 
-/**
- * Flag header-only tagged-template `it.each\`a | b\`(...)` with zero data rows.
- */
-export function checkTaggedEachTemplate(
-  node: AstNode,
-  parsed: ParsedSource,
-  bindings: TestFileBindings,
-  findings: Finding[],
-): void {
-  const tag = getNodeProp(node, "tag");
-  if (tag === null) {
-    return;
+export function runnerChecks(parsed: ParsedSource, b: Bindings): Finding[] {
+  const ctx = new RunnerBindings(b);
+  const calls: { node: AstNode; callee: AstNode }[] = [];
+  const findings: Finding[] = [];
+  for (const node of b.parent.keys()) {
+    if (node.type === "Literal" && typeof node["value"] === "string" && filters(node["value"]))
+      findings.push(skip(parsed, node, "runner filter", node["value"]));
+    if (node.type !== "CallExpression" && node.type !== "TaggedTemplateExpression") continue;
+    if (checkExit(node, b)) findings.push(skip(parsed, node, "process.exit", ctx.identity(node)));
+    for (const callee of callees(node)) {
+      calls.push({ node, callee });
+      if (ctx.method(callee) === "runner") ctx.register(node, parsed.text);
+    }
   }
-  const chain = collectMemberChainWithConsts(tag, bindings.stringConsts);
-  const lastProp = chain.props[chain.props.length - 1] ?? "";
-  if (
-    (lastProp !== "each" && lastProp !== "for") ||
-    !isRunnerOrNamespaceChain(chain.root, chain.props, bindings)
-  ) {
-    return;
+  for (const { node, callee } of calls) {
+    const method = ctx.method(callee);
+    if (method) findings.push(...checkMethod(node, method, ctx, parsed));
   }
-  const quasi = getNodeProp(node, "quasi");
-  const quasis = quasi !== null ? getNodeArrayProp(quasi, "quasis") : [];
-  const combined = quasis
-    .map((q) => {
-      const val = q["value"];
-      return typeof val === "object" &&
-        val !== null &&
-        "raw" in val &&
-        typeof val["raw"] === "string"
-        ? val["raw"]
-        : "";
-    })
-    .join("");
-  const nonEmptyLines = combined
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-  if (nonEmptyLines.length <= 1) {
-    findings.push(
-      createFinding({
-        rule: "no-unapproved-test-skip",
-        path: parsed.relPath,
-        line: offsetToLine(parsed.lineStarts, node.start ?? 0),
-        symbol: `${chain.root ?? "test"}.${lastProp}\`...\``,
-        message: "Tagged template `.each` contains no data rows (header only).",
-      }),
-    );
-  }
+  return findings;
 }

@@ -167,3 +167,28 @@ it("extends colliding digest prefixes for display", () => {
     ]),
   ).toBe(15);
 });
+it("does not let conditionals pay for unconditional or renamed skips", () => {
+  const prefix = 'import test from "node:test";';
+  const repo = initGitRepo({
+    "src/a.ts": "export {};",
+    "tests/r.mjs": prefix + 'test("x",{skip:process.env.X},()=>{})',
+  });
+  for (const next of [
+    'test("x",{skip:true},()=>{})',
+    'test("y",{skip:process.env.X},()=>{})',
+    'test("x",{todo:process.env.X},()=>{})',
+  ]) {
+    fs.writeFileSync(path.join(repo, "tests/r.mjs"), prefix + next);
+    expect(
+      evaluateCheck(repo, undefined, { baseRef: "HEAD" }).violations.map((v) => v.rule),
+    ).toEqual(["no-unapproved-test-skip"]);
+  }
+});
+it("catches test pattern filters in package scripts", () => {
+  const repo = initGitRepo({ "src/a.ts": "export {};", "package.json": "{}" });
+  fs.writeFileSync(
+    path.join(repo, "package.json"),
+    JSON.stringify({ scripts: { test: ["node --test ", "--test-", "skip-pattern=bad"].join("") } }),
+  );
+  expect(evaluateCheck(repo).violations.map((f) => f.rule)).toContain("no-unapproved-test-skip");
+});

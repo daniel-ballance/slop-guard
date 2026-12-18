@@ -1,7 +1,5 @@
-/**
- * Production test-environment detection bans (`VITEST`, `process.env.NODE_ENV === 'test'`, `vitest` imports).
- */
-
+import { bindingsFor, nameOf } from "./bindings.ts";
+import { collectModuleSpecifiers } from "./module-specifiers.ts";
 import { createFinding, type Finding } from "../findings.ts";
 import {
   getNodeArrayProp,
@@ -41,8 +39,11 @@ function isProcessEnvExpr(node: AstNode | null, envAliases: ReadonlySet<string>)
     const obj = getNodeProp(inner, "object");
     const objUnwrapped = obj !== null ? unwrapExpr(obj) : null;
     return (
-      (objUnwrapped?.type === "Identifier" && getStringProp(objUnwrapped, "name") === "process") ||
-      objUnwrapped?.type === "MetaProperty"
+      nameOf(objUnwrapped) === "process" ||
+      objUnwrapped?.type === "MetaProperty" ||
+      (!!objUnwrapped &&
+        staticMemberName(objUnwrapped) === "process" &&
+        nameOf(getNodeProp(objUnwrapped, "object")) === "globalThis")
     );
   }
   return false;
@@ -87,6 +88,14 @@ function recordDestructuredEnvPattern(
 
 function collectEnvBindings(program: AstNode): EnvBindings {
   const envAliases = new Set<string>();
+  for (const stmt of getNodeArrayProp(program, "body")) {
+    if (!["node:process", "process"].includes(staticStringValue(getNodeProp(stmt, "source")) ?? ""))
+      continue;
+    for (const item of getNodeArrayProp(stmt, "specifiers")) {
+      if (nameOf(getNodeProp(item, "imported")) === "env")
+        envAliases.add(nameOf(getNodeProp(item, "local")));
+    }
+  }
   const nodeEnvAliases = new Set<string>();
   const destructuredFindings: { readonly line: number; readonly symbol: string }[] = [];
   const state: EnvBindings = { envAliases, nodeEnvAliases, destructuredFindings };
@@ -127,7 +136,8 @@ function checkMemberTestEnv(
   bindings: EnvBindings,
   line: number,
 ): Finding | null {
-  const prop = staticMemberName(node);
+  const prop =
+    staticMemberName(node) ?? bindingsFor(parsed.program).string(getNodeProp(node, "property"));
   const obj = getNodeProp(node, "object");
   if (
     prop !== null &&
@@ -204,6 +214,20 @@ function checkNodeEnvTestBinary(
   const op = getStringProp(node, "operator");
   const left = getNodeProp(node, "left");
   const right = getNodeProp(node, "right");
+  const key = bindingsFor(parsed.program).string(left);
+  if (
+    op === "in" &&
+    key &&
+    BANNED_TEST_ENV_VARS.has(key) &&
+    isProcessEnvExpr(right, bindings.envAliases)
+  )
+    return createFinding({
+      rule: "no-test-detection-in-src",
+      path: parsed.relPath,
+      line,
+      symbol: key,
+      message: "Production code must not probe test runner environment keys.",
+    });
   if (op === "in" && staticStringValue(left) === "__vitest_worker__") {
     return createFinding({
       rule: "no-test-detection-in-src",
@@ -279,18 +303,6 @@ function checkSwitchOrIncludesNodeEnv(
     : null;
 }
 
-function isForbiddenTestRunnerImport(spec: string | null): spec is string {
-  return (
-    spec === "vitest" ||
-    spec?.startsWith("vitest/") === true ||
-    spec === "node:test" ||
-    spec?.startsWith("node:test/") === true
-  );
-}
-
-/**
- * Inspect production source files for test-environment branching or vitest/node:test imports.
- */
 export function checkProdTestDetection(parsed: ParsedSource): readonly Finding[] {
   const bindings = collectEnvBindings(parsed.program);
   const findings: Finding[] = bindings.destructuredFindings.map((item) =>
@@ -303,27 +315,20 @@ export function checkProdTestDetection(parsed: ParsedSource): readonly Finding[]
     }),
   );
 
+  for (const { spec, line } of collectModuleSpecifiers(parsed)) {
+    if (/^(?:node:test|vitest)(?:\/|$)/.test(spec))
+      findings.push(
+        createFinding({
+          rule: "no-test-detection-in-src",
+          path: parsed.relPath,
+          line,
+          symbol: spec,
+          message: "Production code must not load test runner " + spec,
+        }),
+      );
+  }
   walkAst(parsed.program, (node) => {
     const line = offsetToLine(parsed.lineStarts, node.start ?? 0);
-    if (
-      node.type === "ImportDeclaration" ||
-      node.type === "ExportNamedDeclaration" ||
-      node.type === "ExportAllDeclaration"
-    ) {
-      const spec = staticStringValue(getNodeProp(node, "source"));
-      if (isForbiddenTestRunnerImport(spec)) {
-        findings.push(
-          createFinding({
-            rule: "no-test-detection-in-src",
-            path: parsed.relPath,
-            line,
-            symbol: spec,
-            message: `Production code must not import or re-export '${spec}'.`,
-          }),
-        );
-      }
-      return;
-    }
     const found =
       node.type === "MemberExpression"
         ? checkMemberTestEnv(node, parsed, bindings, line)

@@ -30,6 +30,7 @@ import {
   gitShowOptionalAtRepoRoot,
   listGitTreeFiles,
 } from "./git.ts";
+import { manifests, scriptFilters } from "./checks/manifests.ts";
 import { parseSource, type ParsedSource } from "./syntax.ts";
 
 export interface ScanReport {
@@ -221,6 +222,7 @@ function runChecksOnDiscovered(input: ScanExecutionInput): ScanReport {
       }),
     );
   }
+  findings.push(...scriptFilters(manifests(config, readText)));
   findings.push(...checkUntypedJsInSrc(discovered.sourceJsFiles, config));
 
   const scannableSources = [...discovered.sourceTsFiles, ...discovered.allowedJsFiles];
