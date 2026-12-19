@@ -41,7 +41,7 @@ def _check_call_escape(ctx: _FileEscapeContext, node: ast.Call, sym: str) -> Fin
     called = dotted_name(node.func, ctx.aliases)
     fp = short_hash(ast.unparse(node))
     rule_msg: tuple[str, str] | None = None
-    if called == "typing.cast":
+    if called in {"typing.cast", "typing_extensions.cast"}:
         rule_msg = ("no-cast-outside-shims", "`typing.cast` is banned outside shims.")
     elif _is_setattr_escape(called, node):
         rule_msg = (
@@ -116,21 +116,72 @@ def _check_mutation_targets(
     return findings
 
 
-def _check_node_escape(ctx: _FileEscapeContext, node: ast.AST, sym: str) -> list[Finding]:
-    is_any = (isinstance(node, ast.Name) and ctx.aliases.get(node.id) == "typing.Any") or (
-        isinstance(node, ast.Attribute) and dotted_name(node, ctx.aliases) == "typing.Any"
-    )
-    if is_any:
-        return [
-            Finding(
-                rule="no-any-outside-shims",
-                path=ctx.rel,
-                line=node.lineno,
-                symbol=sym,
-                fingerprint="typing.Any",
-                message="`typing.Any` is banned outside canonical shim paths.",
+def _is_any(node: ast.AST, aliases: dict[str, str]) -> bool:
+    return isinstance(node, (ast.Name, ast.Attribute)) and dotted_name(node, aliases) in {
+        "typing.Any",
+        "typing_extensions.Any",
+    }
+
+
+def _annotation(node: ast.AST) -> ast.expr | None:
+    if isinstance(node, (ast.AnnAssign, ast.arg)):
+        return node.annotation
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return node.returns
+    if isinstance(node, ast.TypeAlias):
+        return node.value
+    return None
+
+
+def _type_children(expr: ast.AST, aliases: dict[str, str]) -> list[ast.AST]:
+    if isinstance(expr, ast.Subscript):
+        name = dotted_name(expr.value, aliases)
+        if name in {"typing.Literal", "typing_extensions.Literal"}:
+            return []
+        if name in {"typing.Annotated", "typing_extensions.Annotated"}:
+            return (
+                [expr.slice.elts[0]]
+                if isinstance(expr.slice, ast.Tuple) and expr.slice.elts
+                else []
             )
-        ]
+    if isinstance(expr, ast.Call):
+        return []
+    return list(ast.iter_child_nodes(expr))
+
+
+def _quoted_any(annotation: ast.expr, aliases: dict[str, str]) -> list[int]:
+    """Inspect forward references as syntax, excluding literal values and annotation metadata."""
+    pending: list[tuple[ast.AST, int | None]] = [(annotation, None)]
+    lines: list[int] = []
+    while pending:
+        expr, origin = pending.pop()
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+            try:
+                quoted = ast.parse(expr.value.strip(), mode="eval").body
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+            pending.append((quoted, origin or expr.lineno))
+        elif origin is not None and _is_any(expr, aliases):
+            lines.append(origin)
+        else:
+            pending.extend((child, origin) for child in _type_children(expr, aliases))
+    return lines
+
+
+def _any_finding(ctx: _FileEscapeContext, line: int, sym: str) -> Finding:
+    return Finding(
+        rule="no-any-outside-shims",
+        path=ctx.rel,
+        line=line,
+        symbol=sym,
+        fingerprint="typing.Any",
+        message="`typing.Any` is banned outside canonical shim paths.",
+    )
+
+
+def _check_node_escape(ctx: _FileEscapeContext, node: ast.AST, sym: str) -> list[Finding]:
+    if isinstance(node, (ast.Name, ast.Attribute)) and _is_any(node, ctx.aliases):
+        return [_any_finding(ctx, node.lineno, sym)]
     if isinstance(node, ast.Attribute) and node.attr == "__dict__":
         return [
             Finding(
@@ -186,5 +237,10 @@ def check_escapes_and_monkey_patches(
     sym_map = build_symbol_map(tree)
     findings: list[Finding] = []
     for node in ast.walk(tree):
-        findings.extend(_check_node_escape(ctx, node, sym_map.get(id(node), "")))
+        sym = sym_map.get(id(node), "")
+        findings.extend(_check_node_escape(ctx, node, sym))
+        if (annotation := _annotation(node)) is not None:
+            findings.extend(
+                _any_finding(ctx, line, sym) for line in _quoted_any(annotation, aliases)
+            )
     return findings

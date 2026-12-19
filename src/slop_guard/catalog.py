@@ -146,13 +146,13 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "no-any-outside-shims": RuleDoc(
         rule="no-any-outside-shims",
-        summary="`typing.Any` used outside canonical shim quarantine.",
+        summary="Any from typing or typing_extensions outside shims, including quoted types.",
         why="`Any` silently disables static type checking across call graphs.",
         fix="Use concrete types, Protocols, TypeVars, or `object`, or quarantine in shims.",
     ),
     "no-cast-outside-shims": RuleDoc(
         rule="no-cast-outside-shims",
-        summary="`typing.cast` used outside canonical shim quarantine.",
+        summary="cast from typing or typing_extensions used outside shims.",
         why="Unchecked casts silence type errors without runtime validation.",
         fix="Narrow types with `isinstance`, TypeGuard/TypeIs, or Pydantic validation.",
     ),
