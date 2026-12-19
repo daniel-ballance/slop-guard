@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import gzip
 import hashlib
+import importlib
 import json
 import os
 import platform
@@ -20,6 +21,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from profiling.sampling.stack_collector import FlamegraphCollector
 from socketserver import ThreadingMixIn
 from typing import TYPE_CHECKING, Any, TextIO
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
@@ -715,37 +717,23 @@ async def _drive_tachyon_traffic(client: httpx2.AsyncClient) -> None:
         await asyncio.sleep(0.03)
 
 
+def _profile_uvicorn(uvicorn_pid: int, flamegraph_path: Path) -> None:
+    """Sample from Uvicorn's parent so Linux can enforce descendant-only tracing."""
+    sampler = importlib.import_module("profiling.sampling.sample")
+    collector = FlamegraphCollector(sample_interval_usec=1000)
+    sampler.sample(uvicorn_pid, collector, duration_sec=1, async_aware="running")
+    _require(collector.export(str(flamegraph_path)), "Tachyon collected no server samples")
+
+
 async def _flow_live_tachyon_profile(
     client: httpx2.AsyncClient,
-    venv_python: Path,
     uvicorn_pid: int,
     artifact_dir: Path,
 ) -> dict[str, object]:
     flamegraph_path = artifact_dir / "tachyon_flamegraph.html"
-    profiler = await asyncio.create_subprocess_exec(
-        str(venv_python),
-        "-m",
-        "profiling.sampling",
-        "attach",
-        "-d",
-        "1",
-        "--async-aware",
-        "--flamegraph",
-        "-o",
-        str(flamegraph_path),
-        str(uvicorn_pid),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    (stdout_bytes, stderr_bytes), _ = await asyncio.gather(
-        profiler.communicate(),
+    await asyncio.gather(
+        asyncio.to_thread(_profile_uvicorn, uvicorn_pid, flamegraph_path),
         _drive_tachyon_traffic(client),
-    )
-    _require(
-        profiler.returncode == 0,
-        f"Tachyon attach failed (rc={profiler.returncode}): "
-        f"{stderr_bytes.decode('utf-8', errors='replace')} "
-        f"{stdout_bytes.decode('utf-8', errors='replace')}",
     )
     _require(flamegraph_path.is_file(), f"Tachyon did not create {flamegraph_path}")
     html_text = flamegraph_path.read_text(encoding="utf-8", errors="replace")
@@ -997,7 +985,6 @@ async def _run_primary_server_flows(
         chaos_res = await _flow_chaos_and_redaction(client)
         profile_res = await _flow_live_tachyon_profile(
             client,
-            ctx.venv_python,
             uvicorn_pid,
             ctx.artifact_dir,
         )
