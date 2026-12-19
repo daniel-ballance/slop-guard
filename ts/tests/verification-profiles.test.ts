@@ -76,7 +76,6 @@ it("surfaces scenarios and available profiles and keeps default and profile rece
     code: 0,
     json: {
       plan: {
-        profile: null,
         checks: ["responsive-dialogs"],
         scenarios: [
           "Verify mobile composer stays above virtual keyboard",
@@ -89,6 +88,7 @@ it("surfaces scenarios and available profiles and keeps default and profile rece
       },
     },
   });
+  expect(planned.json).not.toHaveProperty("plan.profile");
 
   const text = run(["plan", root, "--base", "HEAD"]).stdout;
   expect(text).toContain("scenario  Verify mobile composer stays above virtual keyboard");

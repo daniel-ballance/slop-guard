@@ -14,7 +14,8 @@ def receipt_path(root: Path, explicit: str | None, plan: Plan) -> Path:
     if explicit is not None:
         return root / explicit
     scope = hashlib.sha256(plan["project"].encode()).hexdigest()[:16]
-    suffix = f"-{plan['profile']}" if plan["profile"] is not None else ""
+    profile = plan.get("profile")
+    suffix = f"-{profile}" if profile is not None else ""
     location = git(root, "rev-parse", "--git-path", f"slop-guard-python-{scope}{suffix}.json")
     return root / os.fsdecode(location.rstrip())
 

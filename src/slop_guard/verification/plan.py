@@ -6,7 +6,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from slop_guard.config import SlopGuardConfig
 from slop_guard.git import GitTrustError, git_diff_changed_paths, rev_parse_commit, run_git_bytes
@@ -33,7 +33,7 @@ class Plan(Obligations):
     schema_version: int
     engine: str
     full: bool
-    profile: str | None
+    profile: NotRequired[str]
     inactive_areas: list[str]
     base_sha: str
     policy_sha: str
@@ -42,8 +42,8 @@ class Plan(Obligations):
     diff_sha256: str
     changed: list[str]
     areas: dict[str, list[str]]
-    scenarios: list[str]
-    available_profiles: dict[str, list[str]]
+    scenarios: NotRequired[list[str]]
+    available_profiles: NotRequired[dict[str, list[str]]]
     lines: dict[str, list[list[int]]]
     unmapped: list[str]
     runner: list[str]
@@ -254,11 +254,12 @@ def build_plan(
         if selected_profile is not None
         else list(policy.runner)
     )
-    return {
+    scenarios = sorted({item for area in selected for item in area.scenarios})
+    available = _available_profiles(selected)
+    plan: Plan = {
         "schema_version": 1,
         "engine": "python",
         "full": opts.full,
-        "profile": selected_profile,
         "inactive_areas": [area.id for area in policy.areas if area.id not in impact],
         "base_sha": base,
         "policy_sha": tip,
@@ -267,8 +268,6 @@ def build_plan(
         "project": git(root, "rev-parse", "--show-prefix").decode().rstrip(),
         "changed": changed,
         "areas": impact,
-        "scenarios": sorted({item for area in selected for item in area.scenarios}),
-        "available_profiles": _available_profiles(selected),
         "lines": lines,
         "unmapped": unmapped,
         "runner": runner,
@@ -278,3 +277,10 @@ def build_plan(
             selected, code=has_code or opts.full, lines=bool(lines), profile=selected_profile
         ),
     }
+    if selected_profile is not None:
+        plan["profile"] = selected_profile
+    if scenarios:
+        plan["scenarios"] = scenarios
+    if available:
+        plan["available_profiles"] = available
+    return plan

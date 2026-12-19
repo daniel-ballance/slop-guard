@@ -109,7 +109,7 @@ def _run(capsys: pytest.CaptureFixture[str], root: Path, command: str, code: int
 def test_scenarios_and_profiles_plan_verify_and_coexist(project: Path, capsys):
     (project / "src/tui/app.py").write_text("VALUE = 2\n")
     default_plan = _run(capsys, project, "plan")["plan"]
-    assert default_plan["profile"] is None
+    assert "profile" not in default_plan
     assert default_plan["checks"] == ["tmux_smoke"]
     assert default_plan["scenarios"] == [
         "Launch app interactively and confirm modal focus returns to composer",

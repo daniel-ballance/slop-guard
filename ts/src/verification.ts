@@ -92,7 +92,7 @@ function evaluate(folder: string, { root, result, plan, errors }: Context) {
 function reports(context: Context, command: string, explicit: string | undefined) {
   const { root, plan, errors } = context;
   const needsRun =
-    plan.reports.length > 0 || (plan.profile === null && Object.keys(plan.areas).length > 0);
+    plan.reports.length > 0 || (plan.profile === undefined && Object.keys(plan.areas).length > 0);
   if (command === "plan" || !plan.runner.length || !needsRun) return {};
   const receipt = receiptPath(root, explicit, plan);
   if (command === "verify") {
@@ -104,7 +104,7 @@ function reports(context: Context, command: string, explicit: string | undefined
       plan.base_sha,
       {
         full: plan.full,
-        profile: plan.profile,
+        profile: plan.profile ?? null,
       },
     );
     if (!isDeepStrictEqual(current, plan))
@@ -130,8 +130,8 @@ function renderPlanSections(plan: Plan) {
   for (const key of ["reports", "tests", "checks", "gates"] as const) {
     if (plan[key].length) console.log(key + "  " + plan[key].join(", "));
   }
-  for (const scenario of plan.scenarios) console.log("scenario  " + scenario);
-  if (plan.profile === null) {
+  for (const scenario of plan.scenarios ?? []) console.log("scenario  " + scenario);
+  if (plan.profile === undefined && plan.available_profiles) {
     for (const [name, checks] of Object.entries(plan.available_profiles))
       console.log("profile " + name + "  " + checks.join(", "));
   }
@@ -141,7 +141,7 @@ function renderPlanSections(plan: Plan) {
 
 function render({ plan, errors, result }: Context, command: string, ok: boolean) {
   const status = command === "plan" ? "PLANNED" : "PASS";
-  const profileLabel = plan.profile === null ? "" : "  ·  profile " + plan.profile;
+  const profileLabel = plan.profile === undefined ? "" : "  ·  profile " + plan.profile;
   console.log(
     (ok ? status : "INCOMPLETE") +
       "  " +

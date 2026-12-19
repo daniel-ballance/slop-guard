@@ -211,12 +211,14 @@ export function buildPlan(
     profile: selectedProfile,
   });
   const runner = selectedProfile === null ? policy.runner : profileRunner(policy, selectedProfile);
+  const scenarios = unique(selected.flatMap((a) => a.scenarios));
+  const available = availableProfiles(selected);
   return {
     schema_version: 1,
     engine: "ts",
     inactive_areas: policy.areas.filter((a) => !Object.hasOwn(areas, a.id)).map((a) => a.id),
     full,
-    profile: selectedProfile,
+    ...(selectedProfile !== null ? { profile: selectedProfile } : {}),
     base_sha: base,
     policy_sha: tip,
     head_sha: revParseCommit(root, "HEAD"),
@@ -224,8 +226,8 @@ export function buildPlan(
     project: getGitPrefix(root),
     changed,
     areas,
-    scenarios: unique(selected.flatMap((a) => a.scenarios)),
-    available_profiles: availableProfiles(selected),
+    ...(scenarios.length ? { scenarios } : {}),
+    ...(Object.keys(available).length ? { available_profiles: available } : {}),
     lines,
     unmapped,
     runner,
