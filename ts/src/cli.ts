@@ -220,10 +220,10 @@ const APPROVAL_HELP =
 const USAGE: Readonly<Record<string, string>> = {
   check:
     "[path] [--base <ref> [--protect-configs]] [--junit <xml> [--min-tests <n>]]... [--conformance-report <json>] [--stryker-report <json> [--stryker-min-score <score>]]",
-  plan: "[path] --base <ref> [--full]",
+  plan: "[path] --base <ref> [--full] [--profile <name>]",
   verify:
-    "[path] --base <ref> [--full] [--receipt <file>] (executes the base policy runner in the project)",
-  evidence: "[path] --base <ref> [--full] [--receipt <file>]",
+    "[path] --base <ref> [--full] [--profile <name>] [--receipt <file>] (executes the base policy runner in the project)",
+  evidence: "[path] --base <ref> [--full] [--profile <name>] [--receipt <file>]",
   approve: "[path] --base <ref>",
   doctor: "[path]",
   init: "[path] [--dry-run] [--profile strict|integrity] [--github] [--react] [--node-version <version>]",

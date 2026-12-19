@@ -12,7 +12,7 @@ slop-guard verify . --base origin/main
 slop-guard evidence . --base origin/main --json
 ```
 
-The TypeScript CLI accepts the same arguments. Replace `slop-guard` with `node "$GUARD_DIR/ts/dist/cli.js"`. Use the same project, base, and `--full` setting for all three commands.
+The TypeScript CLI accepts the same arguments. Replace `slop-guard` with `node "$GUARD_DIR/ts/dist/cli.js"`. Use the same project, base, `--full`, and `--profile` setting for all three commands.
 
 1. **Plan** runs protected static checks and shows the changed files, selected areas, reasons, line ranges and required reports. It also identifies inactive areas. Planning runs no project commands. A successful plan still needs verification.
 2. **Verify** executes the reviewed command in the target project. It collects fresh reports, checks for mid-run edits, evaluates the evidence and saves a receipt. Runner output goes to stderr. Use a disposable, low-privilege environment for untrusted projects.
@@ -50,12 +50,24 @@ runner = ["node", "scripts/check.ts", "--planned"]
 min_tests = 10
 mutation_score = 0.85
 
+[ts-verification.profiles.ios]
+runner = ["node", "scripts/check-ios.ts", "--planned"]
+
 [[ts-verification.areas]]
 id = "api"
 paths = ["src/interfaces/api"]
 tests = ["Orders > lists only cancelled orders"]
 checks = ["http-crud-and-validation"]
 needs = ["storage"]
+
+[[ts-verification.areas]]
+id = "ui"
+paths = ["src/interfaces/ui"]
+checks = ["browser-desktop-and-mobile-axe"]
+scenarios = [
+  "Open composer on a narrow viewport and confirm primary actions remain reachable",
+]
+profile_checks = { ios = ["ios-sim-keyboard"] }
 
 [[ts-verification.areas]]
 id = "storage"
@@ -71,8 +83,10 @@ See the working [Python policy](./reference/pyproject.toml) and [runner](./refer
 - The base tip supplies the verification policy. The merge base supplies the change comparison. Approval of a proposed static policy does not change the current run's verification requirements.
 - The plan includes tracked edits, additions, deletions, both sides of renames and visible untracked files. Paths are relative to the project. Each prefix selects the named file or directory and descendants. Use `.` for the whole project. Globs are unsupported.
 - Give each area a unique `id`. All matching areas contribute requirements. A `needs` list adds other areas recursively. Include downstream consumers, schemas, migrations and shared libraries explicitly. Dependencies come from the policy.
-- Code changes require JUnit. Added or modified production lines under source roots also require LCOV. Deletions still select tests. Once areas exist, unmapped production code blocks verification. Map every production root before rollout.
-- Unmatched documentation edits get static checks only. Map documentation to a runner and named checks to require link or example tests. `--full` selects every area and requires JUnit even on a clean tree. Coverage still applies to the change.
+- Code changes require JUnit. Added or modified production lines under source roots also require LCOV. Deletions still select tests. Once areas exist, unmapped production code and UI/runtime assets under source roots (`.css`, `.scss`, `.less`, `.tcss`, `.html`, `.htm`, `.sql`) block verification; assets do not require LCOV counters. Map every production root before rollout.
+- Unmatched documentation edits get static checks only. Map documentation to a runner and named checks to require link or example tests. `--full` selects every area and requires JUnit on default runs even on a clean tree. Coverage still applies to the change.
+- Areas can declare descriptive `scenarios = ["..."]`. `plan` surfaces matched scenarios (including transitive `needs`) without prescribing which browser, terminal, simulator, or manual workflow an environment uses, and without requiring extra report files on its own.
+- Areas can declare capability-scoped `profile_checks = { <profile> = ["..."] }` with an optional `[<engine>-verification.profiles.<profile>]` `runner` override. Default runs enforce only portable `checks` and disclose matched profiles in `available_profiles`. Passing `--profile <name>` to `plan`, `verify`, and `evidence` enforces only that profile's matched checks via `checks.xml` under its own receipt, skipping runner execution when no matched area declares checks for that profile. Never fake or silently skip missing hardware in default `checks`.
 - `min_tests` defaults to 1. `mutation_score` defaults to 0.8 and must be greater than zero and at most 1. Protect the runner, test settings, thresholds, lockfiles, manifests and workflow through owner review.
 
 ### Runner contract

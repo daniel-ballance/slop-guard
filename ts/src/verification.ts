@@ -91,12 +91,9 @@ function evaluate(folder: string, { root, result, plan, errors }: Context) {
 
 function reports(context: Context, command: string, explicit: string | undefined) {
   const { root, plan, errors } = context;
-  if (
-    command === "plan" ||
-    !plan.runner.length ||
-    !(plan.reports.length || Object.keys(plan.areas).length)
-  )
-    return {};
+  const needsRun =
+    plan.reports.length > 0 || (plan.profile === undefined && Object.keys(plan.areas).length > 0);
+  if (command === "plan" || !plan.runner.length || !needsRun) return {};
   const receipt = receiptPath(root, explicit, plan);
   if (command === "verify") {
     collect(root, receipt, plan);
@@ -105,7 +102,10 @@ function reports(context: Context, command: string, explicit: string | undefined
       loadConfig(root, plan.policy_sha),
       plan.policy_sha,
       plan.base_sha,
-      plan.full,
+      {
+        full: plan.full,
+        profile: plan.profile ?? null,
+      },
     );
     if (!isDeepStrictEqual(current, plan))
       errors.push("Candidate changed during verification. Rerun verify.");
@@ -124,8 +124,24 @@ function reports(context: Context, command: string, explicit: string | undefined
   }
 }
 
+function renderPlanSections(plan: Plan) {
+  for (const [name, scope] of Object.entries(plan.areas))
+    console.log(name + " ← " + scope.join(", "));
+  for (const key of ["reports", "tests", "checks", "gates"] as const) {
+    if (plan[key].length) console.log(key + "  " + plan[key].join(", "));
+  }
+  for (const scenario of plan.scenarios ?? []) console.log("scenario  " + scenario);
+  if (plan.profile === undefined && plan.available_profiles) {
+    for (const [name, checks] of Object.entries(plan.available_profiles))
+      console.log("profile " + name + "  " + checks.join(", "));
+  }
+  if (plan.inactive_areas.length)
+    console.log("No matching change or dependency  " + plan.inactive_areas.join(", "));
+}
+
 function render({ plan, errors, result }: Context, command: string, ok: boolean) {
   const status = command === "plan" ? "PLANNED" : "PASS";
+  const profileLabel = plan.profile === undefined ? "" : "  ·  profile " + plan.profile;
   console.log(
     (ok ? status : "INCOMPLETE") +
       "  " +
@@ -133,15 +149,10 @@ function render({ plan, errors, result }: Context, command: string, ok: boolean)
       " changed paths  ·  policy " +
       plan.policy_sha.slice(0, 10) +
       "  ·  base " +
-      plan.base_sha.slice(0, 10),
+      plan.base_sha.slice(0, 10) +
+      profileLabel,
   );
-  for (const [name, scope] of Object.entries(plan.areas))
-    console.log(name + " ← " + scope.join(", "));
-  for (const key of ["reports", "tests", "checks", "gates"] as const) {
-    if (plan[key].length) console.log(key + "  " + plan[key].join(", "));
-  }
-  if (plan.inactive_areas.length)
-    console.log("No matching change or dependency  " + plan.inactive_areas.join(", "));
+  renderPlanSections(plan);
   if (!plan.reports.length) console.log("Static checks only. No report requirements matched.");
   for (const [name, spans] of Object.entries(plan.lines))
     console.log(
@@ -151,12 +162,19 @@ function render({ plan, errors, result }: Context, command: string, ok: boolean)
   for (const issue of errors) console.log("FAIL  " + issue);
 }
 
+function selectProfile(profiles: readonly string[] | undefined): string | null {
+  if (!profiles?.length) return null;
+  if (profiles.length > 1) throw new Error("Select at most one --profile for verification.");
+  return profiles[0] ?? null;
+}
+
 function parse(command: string, argv: readonly string[]) {
   const { values, positionals } = parseArgs({
     args: [...argv],
     allowPositionals: true,
     options: {
       base: { type: "string", multiple: true },
+      profile: { type: "string", multiple: true },
       json: { type: "boolean" },
       receipt: { type: "string" },
       full: { type: "boolean", default: false },
@@ -171,7 +189,7 @@ function parse(command: string, argv: readonly string[]) {
   )
     throw new Error(command + " requires [path] --base <ref>.");
   const root = fs.realpathSync(positionals[0] ?? ".");
-  return { root, ref, values };
+  return { root, ref, values, profile: selectProfile(values.profile) };
 }
 
 export function verification(
@@ -179,11 +197,11 @@ export function verification(
   argv: readonly string[],
   version: (v: string | null) => Finding | null,
 ) {
-  const { root, ref, values } = parse(command, argv);
+  const { root, ref, values, profile } = parse(command, argv);
   const tip = revParseCommit(root, ref);
   const result = evaluateCheck(root, undefined, { baseRef: tip, protectConfigs: true });
   const config = loadConfig(root, tip);
-  const plan = buildPlan(root, config, tip, result.baseSha ?? tip, values.full);
+  const plan = buildPlan(root, config, tip, result.baseSha ?? tip, { full: values.full, profile });
   const errors: string[] = [];
   const mismatch = version(result.config.requiredVersion);
   if (mismatch) errors.push(mismatch.message);
