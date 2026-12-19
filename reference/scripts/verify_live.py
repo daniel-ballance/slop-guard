@@ -839,7 +839,7 @@ async def _run_desktop_browser_check(
         if message.type == "error":
             if diag.allow_validation_422 and "status of 422" in message.text:
                 return
-            diag.console_errors.append(message.text)
+            diag.console_errors.append(f"{message.text} at {message.location.get('url')}")
 
     def _on_pageerror(error: Exception) -> None:
         diag.page_errors.append(str(error))
@@ -863,6 +863,13 @@ async def _run_desktop_browser_check(
 
     await page.goto(f"{base_url}/", wait_until="networkidle")
     await expect(page.get_by_role("status")).to_have_text("Health: ok")
+    await page.locator('link[rel~="icon"]').evaluate(
+        """async link => {
+            const icon = new Image();
+            icon.src = link.href;
+            await icon.decode();
+        }"""
+    )
     await page.get_by_label("Customer ID").fill(customer_tag)
     await page.get_by_label("SKU").fill("PW-DYN-1")
     await page.get_by_label("Quantity").fill("3")
