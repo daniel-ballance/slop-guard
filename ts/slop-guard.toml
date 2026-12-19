@@ -24,3 +24,19 @@ max_test_file_loc = 600
 max_function_loc = 60
 max_nesting_depth = 4
 max_public_methods = 12
+
+[ts-verification]
+runner = [
+  "pnpm", "exec", "vitest", "run", "--coverage.enabled",
+  "--coverage.reporter=lcov", "--coverage.reportsDirectory={evidence}",
+  "--reporter=default", "--reporter=junit", "--outputFile.junit={evidence}/junit.xml",
+]
+min_tests = 428
+
+[[ts-verification.areas]]
+id = "engine"
+paths = ["src", "tests", "action.yml"]
+tests = [
+  "requires the union of transitive checks, validates new reports and binds replay to the change",
+  "rejects malformed or duplicate coverage data",
+]

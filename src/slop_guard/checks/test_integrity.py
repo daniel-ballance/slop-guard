@@ -164,6 +164,7 @@ def check_test_file(
                 path=rel,
                 line=line_count,
                 metric_value=line_count,
+                target=config.max_test_file_loc,
                 message=f"Test file has {line_count} lines (cap {config.max_test_file_loc}).",
             )
         )

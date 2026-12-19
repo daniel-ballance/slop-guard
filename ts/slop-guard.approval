@@ -1,10 +1,9 @@
 # Written by `slop-guard approve`. An owner records approval here; do not edit by hand.
 
 [ts]
-digest = "sha256:9d30e6068b93ac45115bb7cea686c5db57fdde62c117e2d48fae5e17bc46890e"
+digest = "sha256:071db683c82e20ad26ddfeeaf398cf8dd3d2abe9776d1c85408f78177179afae"
 paths = [
-    "../.github/CODEOWNERS",
     "../.github/workflows/ci.yml",
-    "../action.yml",
-    "action.yml",
+    "slop-guard.toml",
+    "vitest.config.ts",
 ]

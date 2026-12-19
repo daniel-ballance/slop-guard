@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import gzip
 import hashlib
+import importlib
 import json
 import os
 import platform
@@ -20,6 +21,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from profiling.sampling.stack_collector import FlamegraphCollector
 from socketserver import ThreadingMixIn
 from typing import TYPE_CHECKING, Any, TextIO
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
@@ -715,37 +717,23 @@ async def _drive_tachyon_traffic(client: httpx2.AsyncClient) -> None:
         await asyncio.sleep(0.03)
 
 
+def _profile_uvicorn(uvicorn_pid: int, flamegraph_path: Path) -> None:
+    """Sample from Uvicorn's parent so Linux can enforce descendant-only tracing."""
+    sampler = importlib.import_module("profiling.sampling.sample")
+    collector = FlamegraphCollector(sample_interval_usec=1000)
+    sampler.sample(uvicorn_pid, collector, duration_sec=1, async_aware="running")
+    _require(collector.export(str(flamegraph_path)), "Tachyon collected no server samples")
+
+
 async def _flow_live_tachyon_profile(
     client: httpx2.AsyncClient,
-    venv_python: Path,
     uvicorn_pid: int,
     artifact_dir: Path,
 ) -> dict[str, object]:
     flamegraph_path = artifact_dir / "tachyon_flamegraph.html"
-    profiler = await asyncio.create_subprocess_exec(
-        str(venv_python),
-        "-m",
-        "profiling.sampling",
-        "attach",
-        "-d",
-        "1",
-        "--async-aware",
-        "--flamegraph",
-        "-o",
-        str(flamegraph_path),
-        str(uvicorn_pid),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    (stdout_bytes, stderr_bytes), _ = await asyncio.gather(
-        profiler.communicate(),
+    await asyncio.gather(
+        asyncio.to_thread(_profile_uvicorn, uvicorn_pid, flamegraph_path),
         _drive_tachyon_traffic(client),
-    )
-    _require(
-        profiler.returncode == 0,
-        f"Tachyon attach failed (rc={profiler.returncode}): "
-        f"{stderr_bytes.decode('utf-8', errors='replace')} "
-        f"{stdout_bytes.decode('utf-8', errors='replace')}",
     )
     _require(flamegraph_path.is_file(), f"Tachyon did not create {flamegraph_path}")
     html_text = flamegraph_path.read_text(encoding="utf-8", errors="replace")
@@ -851,7 +839,7 @@ async def _run_desktop_browser_check(
         if message.type == "error":
             if diag.allow_validation_422 and "status of 422" in message.text:
                 return
-            diag.console_errors.append(message.text)
+            diag.console_errors.append(f"{message.text} at {message.location.get('url')}")
 
     def _on_pageerror(error: Exception) -> None:
         diag.page_errors.append(str(error))
@@ -875,6 +863,13 @@ async def _run_desktop_browser_check(
 
     await page.goto(f"{base_url}/", wait_until="networkidle")
     await expect(page.get_by_role("status")).to_have_text("Health: ok")
+    await page.locator('link[rel~="icon"]').evaluate(
+        """async link => {
+            const icon = new Image();
+            icon.src = link.href;
+            await icon.decode();
+        }"""
+    )
     await page.get_by_label("Customer ID").fill(customer_tag)
     await page.get_by_label("SKU").fill("PW-DYN-1")
     await page.get_by_label("Quantity").fill("3")
@@ -997,7 +992,6 @@ async def _run_primary_server_flows(
         chaos_res = await _flow_chaos_and_redaction(client)
         profile_res = await _flow_live_tachyon_profile(
             client,
-            ctx.venv_python,
             uvicorn_pid,
             ctx.artifact_dir,
         )
@@ -1028,7 +1022,11 @@ def _poll_tmux_marker(session: str, marker: str) -> str:
             ["tmux", "capture-pane", "-t", session, "-p"],
             capture_output=True,
             text=True,
-            check=True,
+            check=False,
+        )
+        _require(
+            cap.returncode == 0,
+            f"tmux lost the pane before {marker!r}: {cap.stderr.strip()}\n{plain_output}",
         )
         plain_output = cap.stdout
         if marker in plain_output.splitlines():
@@ -1039,6 +1037,7 @@ def _poll_tmux_marker(session: str, marker: str) -> str:
 
 
 def _flow_cli_tmux_pty(venv_refsvc: Path, artifact_dir: Path) -> dict[str, object]:
+    """Catch Ctrl-C in the reporting shell while leaving the CLI's SIGINT handler intact."""
     _require(shutil.which("tmux") is not None, "tmux is required for cli_tmux_pty verification")
     session = f"refsvc-live-{os.getpid()}-{int(time.time())}"
     cli_port = _find_free_port()
@@ -1046,6 +1045,7 @@ def _flow_cli_tmux_pty(venv_refsvc: Path, artifact_dir: Path) -> dict[str, objec
     shell_script = (
         f"{quoted} --version; printf 'LIVE_EXIT=%s\\n' $?; "
         f"{quoted} --bad-flag 2>&1; printf 'BAD_EXIT=%s\\n' $?; "
+        "trap ':' INT; "
         f"{quoted} --host 127.0.0.1 --port {cli_port}; "
         "printf 'SERVER_EXIT=%s\\nLIVE_TMUX_%s\\n' $? DONE; "
         "sleep 30"

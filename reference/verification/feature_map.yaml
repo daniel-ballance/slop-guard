@@ -46,7 +46,7 @@ flows:
 
   - id: live_tachyon_profile
     kind: profile
-    entrypoint: "python -m profiling.sampling attach <uvicorn_pid>"
+    entrypoint: "scripts/verify_live.py::_profile_uvicorn"
     api_routes: []
     description: "Attach Python 3.15 Tachyon live to the running Uvicorn process under load and verify sampled server/app frames."
     proof: "tachyon_flamegraph.html emitted with verified server/application frames"

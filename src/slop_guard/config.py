@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
@@ -27,6 +27,7 @@ from slop_guard.discovery import (
     workspace_member_dirs_from_tree,
 )
 from slop_guard.git import git_show_optional_at_commit, list_git_tree_files, rev_parse_commit
+from slop_guard.requirements import Verification, parse_verification, with_verification
 
 __all__ = [
     "DEFAULT_ALLOWED_TOOL_CONFIGS",
@@ -81,6 +82,7 @@ class SlopGuardConfig:
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS
     domain_allowed_imports: tuple[str, ...] = DEFAULT_DOMAIN_ALLOWED_IMPORTS
     disabled_rules: tuple[str, ...] = ()
+    verification: Verification = field(default_factory=Verification)
     max_file_loc: int = 350
     max_test_file_loc: int = 600
     max_function_loc: int = 60
@@ -180,7 +182,7 @@ def _extract_policy_section(
 ) -> tuple[str | None, dict[str, object]]:
     py_section = parsed_slop_guard_toml.get("python")
     if isinstance(py_section, dict):
-        return "slop-guard.toml", py_section
+        return "slop-guard.toml", with_verification(py_section, parsed_slop_guard_toml, "python")
     if "python" in parsed_slop_guard_toml:
         msg = "slop-guard.toml requires a [python] table"
         raise TypeError(msg)
@@ -188,10 +190,15 @@ def _extract_policy_section(
     if isinstance(tool, dict):
         sg = tool.get("slop-guard")
         if isinstance(sg, dict):
-            return "pyproject.toml", sg
+            return "pyproject.toml", with_verification(sg, tool, "slop-guard")
         if sg is not None:
             msg = "pyproject.toml requires a [tool.slop-guard] table"
             raise TypeError(msg)
+    if "python-verification" in parsed_slop_guard_toml or (
+        isinstance(tool, dict) and "slop-guard-verification" in tool
+    ):
+        msg = "Verification requires a static policy in the same file."
+        raise ValueError(msg)
     return None, {}
 
 
@@ -293,6 +300,7 @@ def parse_config_text(
             DEFAULT_DOMAIN_ALLOWED_IMPORTS,
         ),
         disabled_rules=_as_str_tuple(section.get("disabled_rules"), ()),
+        verification=parse_verification(section.get("verification", {})),
         max_file_loc=_as_int(section.get("max_file_loc"), 350, "max_file_loc"),
         max_test_file_loc=_as_int(section.get("max_test_file_loc"), 600, "max_test_file_loc"),
         max_function_loc=_as_int(section.get("max_function_loc"), 60, "max_function_loc"),

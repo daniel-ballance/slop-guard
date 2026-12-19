@@ -11,6 +11,7 @@ export interface ReportContext {
   readonly inventory: TestInventory | undefined;
   readonly node: boolean;
   totalSuites: number;
+  readonly names: string[];
   readonly identities: Set<string>;
 }
 
@@ -33,6 +34,10 @@ export function attribute(node: Record<string, unknown>, key: string): string {
   return typeof value === "string"
     ? value
         .replace(/&#(x[\da-fA-F]+|\d+);/g, decodeReference)
+        .replaceAll("&lt;", "<")
+        .replaceAll("&gt;", ">")
+        .replaceAll("&quot;", '"')
+        .replaceAll("&apos;", "'")
         .replaceAll("&amp;", "&")
         .trim()
     : "";
@@ -45,6 +50,7 @@ export function validateIdentity(
 ) {
   const { xmlPath, findings, inventory, identities } = ctx;
   const name = attribute(tc, "name");
+  ctx.names.push(name);
   const cls = attribute(tc, "classname");
   const file = attribute(tc, "file").replaceAll("\\", "/");
   const canonical = file ? path.resolve(inventory?.root ?? ".", file) : "";
@@ -94,7 +100,12 @@ export function checkOutcome(node: Record<string, unknown>, suite: boolean, ctx:
       !(suite && ["testcase", "testsuite", "testsuites"].includes(local))
     ) {
       ctx.findings.push(
-        junitError(ctx.xmlPath, "Unexpected or nonpassing JUnit element: " + local),
+        junitError(
+          ctx.xmlPath,
+          "Unexpected or nonpassing JUnit element: " +
+            local +
+            (suite ? "" : " in " + attribute(node, "name")),
+        ),
       );
     }
   }

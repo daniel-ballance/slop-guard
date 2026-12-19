@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +21,11 @@ TIER_PR = 2
 
 def _run(cmd: list[str], *, cwd: Path = ROOT) -> None:
     print(f"+ {' '.join(cmd)}")
-    subprocess.run(cmd, cwd=cwd, check=True)
+    env = os.environ.copy()
+    if "pytest" in cmd:
+        env.pop("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", None)
+        env.pop("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", None)
+    subprocess.run(cmd, cwd=cwd, check=True, env=env)
 
 
 def _slop_guard_cmd(*extra_args: str) -> list[str]:
@@ -34,9 +40,29 @@ def _slop_guard_cmd(*extra_args: str) -> list[str]:
     ]
 
 
+def _publish(source: Path, name: str) -> None:
+    folder = os.environ.get("SLOP_GUARD_EVIDENCE")
+    if folder is not None:
+        shutil.copyfile(source, Path(folder) / name)
+
+
 def run_live() -> None:
     """Live gate: locked built wheel + Uvicorn + DB + OTLP + Tachyon + Playwright/CDP + tmux."""
-    _run(["uv", "run", "--locked", "python", "scripts/verify_live.py"])
+    command = ["uv", "run", "--locked", "python", "scripts/verify_live.py"]
+    folder = os.environ.get("SLOP_GUARD_EVIDENCE")
+    if folder is None:
+        _run(command)
+        return
+    target = Path(folder)
+    _run([*command, "--output-dir", str(target)])
+    report = json.loads((target / "report.json").read_text())
+    if report["status"] != "passed":
+        msg = "Live verification incomplete"
+        raise RuntimeError(msg)
+    suite = ET.Element("testsuite", name="live")
+    for name in report["flows"]:
+        ET.SubElement(suite, "testcase", name=name)
+    ET.ElementTree(suite).write(target / "checks.xml", encoding="utf-8")
 
 
 def _check_mutmut_threshold() -> None:
@@ -51,6 +77,7 @@ def _check_mutmut_threshold() -> None:
     with tempfile.TemporaryDirectory(prefix="refsvc-mutmut-") as tmp_dir:
         results_file = Path(tmp_dir) / "mutmut_results.txt"
         results_file.write_text(proc.stdout, encoding="utf-8")
+        _publish(results_file, "mutation.txt")
         _run(
             _slop_guard_cmd(
                 "check",
@@ -93,10 +120,11 @@ def run_conformance(*, formal: bool = False) -> None:
         if formal:
             cmd.append("--formal")
         _run(cmd)
+        _publish(Path(report), "conformance.json")
         _run(_slop_guard_cmd("check", ".", "--conformance-report", report))
 
 
-def run_tier_2() -> None:
+def run_tier_2(*, live: bool = True) -> None:
     """PR merge gate: strict static + coverage + JUnit zero-skip via slop-guard + live harness."""
     _run(["uv", "run", "--locked", "ruff", "check", "."])
     _run(["uv", "run", "--locked", "ruff", "format", "--check", "."])
@@ -137,9 +165,13 @@ def run_tier_2() -> None:
                 "--timeout=120",
                 "--cov=refsvc",
                 "--cov-fail-under=85",
+                "--cov-report=term",
+                f"--cov-report=lcov:{tmp_dir}/coverage.info",
                 f"--junitxml={junit_all}",
             ]
         )
+        _publish(junit_all, "junit.xml")
+        _publish(Path(tmp_dir) / "coverage.info", "coverage.info")
         _run(
             _slop_guard_cmd(
                 "check",
@@ -151,7 +183,8 @@ def run_tier_2() -> None:
             )
         )
     run_conformance()
-    run_live()
+    if live:
+        run_live()
 
 
 def run_formal(*, require_lean: bool = False) -> None:
@@ -198,10 +231,19 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tier", type=int, choices=(1, 2, 3), default=None)
+    mode.add_argument("--planned", action="store_true")
     mode.add_argument("--live", action="store_true")
     mode.add_argument("--formal", action="store_true")
     parser.add_argument("--require-lean", action="store_true")
     args = parser.parse_args()
+    if args.planned:
+        plan = json.loads(os.environ["SLOP_GUARD_PLAN"])
+        run_tier_2(live=bool(plan["checks"]))
+        if "mutation" in plan["gates"]:
+            _check_mutmut_threshold()
+        if "formal" in plan["areas"]:
+            run_formal()
+        return 0
     if args.live:
         run_live()
         return 0

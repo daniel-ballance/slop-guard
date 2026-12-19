@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  BASE_SHA: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || github.sha }}
+
 jobs:
   python-guard:
     name: Python slop-guard verification
@@ -16,6 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.13.15"
@@ -32,17 +36,36 @@ jobs:
           uv run --locked tach check-external
           uv run --locked slop-guard check .
           uv run --locked vulture src --min-confidence 85
-          uv run --locked rumdl check README.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
-          uv run --locked pytest -q
+          uv run --locked rumdl check README.md VERIFICATION.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
+          if git cat-file -e "$BASE_SHA:src/slop_guard/verification/verdict.py"; then
+            mkdir -p "$RUNNER_TEMP/python-proof"
+            uv run --locked slop-guard verify --base "$BASE_SHA" --full --receipt "$RUNNER_TEMP/python-proof/engine.json"
+          else
+            echo "::notice::First rollout. The base predates change verification."
+            uv run --locked pytest -q
+          fi
 
       - name: Set up Java 21 for pinned TLC
         uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
         with:
           distribution: temurin
           java-version: "21"
-      - name: Check Python reference model, trace conformance and proofs
-        working-directory: reference
-        run: uv run --locked --group formal python scripts/check.py --formal
+      - name: Install tmux for Python live verification
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
+      - name: Check Python reference tests, live flows, model and proofs
+        run: |
+          if git cat-file -e "$BASE_SHA:src/slop_guard/verification/verdict.py"; then
+            uv run --locked slop-guard verify reference --base "$BASE_SHA" --full --receipt "$RUNNER_TEMP/python-proof/reference.json"
+          else
+            cd reference
+            uv run --locked python scripts/check.py --tier 2
+            uv run --locked --group formal python scripts/check.py --formal
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: python-proof
+          path: ${{ runner.temp }}/python-proof/
 
   python-reference-trusted-static:
     name: Check Python reference against base guardrails
@@ -51,9 +74,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || github.sha }}
+          persist-credentials: false
           path: .trusted-guard
       - uses: ./.trusted-guard
         with:
@@ -70,12 +95,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Checkout immutable base-commit scanner into isolated directory
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           # The scanner comes from the commit the change is compared with: the pull request base,
           # or the previous tip on a push. A newly created branch has no previous tip.
           ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || github.sha }}
+          persist-credentials: false
           path: .trusted-guard
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
@@ -118,6 +145,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
           version: "12.29.0"
@@ -135,7 +163,18 @@ jobs:
         working-directory: ts
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
-          pnpm run check
+          if git cat-file -e "$BASE_SHA:ts/src/verification.ts"; then
+            mkdir -p "$RUNNER_TEMP/ts-proof"
+            pnpm run build
+            pnpm run typecheck
+            pnpm run lint
+            pnpm run format:check
+            pnpm run knip
+            pnpm run dogfood
+            node dist/cli.js verify --base "$BASE_SHA" --full --receipt "$RUNNER_TEMP/ts-proof/engine.json"
+          else
+            pnpm run check
+          fi
       - name: Install reference-ts and Chromium browser
         working-directory: reference-ts
         run: |
@@ -143,10 +182,74 @@ jobs:
           pnpm exec playwright install --with-deps chromium
       - name: Run full reference-ts verification (Tier 1 + Live + Stryker + Formal)
         working-directory: reference-ts
-        run: node scripts/check.ts --live --mutate --formal
+        run: |
+          if git cat-file -e "$BASE_SHA:ts/src/verification.ts"; then
+            node ../ts/dist/cli.js verify --base "$BASE_SHA" --full --receipt "$RUNNER_TEMP/ts-proof/reference.json"
+          else
+            node scripts/check.ts --live --mutate --formal
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ts-proof
+          path: ${{ runner.temp }}/ts-proof/
       - name: Upload live verification proof artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: refsvc-ts-live-proof
           path: reference-ts/artifacts/live/
+
+  change-evidence:
+    name: Reconcile change evidence with the reviewed base
+    needs: [python-guard, python-reference-trusted-static, ts-trusted-static, ts-project-execution]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every execution and static job
+        env:
+          RESULTS: ${{ join(needs.*.result, ',') }}
+        run: test "$RESULTS" = success,success,success,success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: trusted
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.15"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: "12.29.0"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: "*-proof"
+          path: receipts
+      - name: Independently recompute all plans and reconcile raw evidence
+        run: |
+          set -euo pipefail
+          uv python install 3.15
+          if test ! -f trusted/src/slop_guard/verification/verdict.py; then
+            uvx --python 3.15 --from "$GITHUB_WORKSPACE/trusted" slop-guard check candidate --base "$BASE_SHA" --protect-configs
+            echo "::notice::First rollout. The trusted base predates receipts. Existing static and execution jobs are required."
+            exit 0
+          fi
+          (cd trusted/ts && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
+          validate() {
+            local project="$1" receipt="$2"
+            shift 2
+            test -s "$GITHUB_WORKSPACE/receipts/$receipt.json"
+            "$@" evidence "$project" --base "$BASE_SHA" --full --receipt "$GITHUB_WORKSPACE/receipts/$receipt.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          validate candidate python-proof/engine uvx --python 3.15 --from "$GITHUB_WORKSPACE/trusted" slop-guard
+          validate candidate/reference python-proof/reference uvx --python 3.15 --from "$GITHUB_WORKSPACE/trusted" slop-guard
+          validate candidate/ts ts-proof/engine node trusted/ts/dist/cli.js
+          validate candidate/reference-ts ts-proof/reference node trusted/ts/dist/cli.js

@@ -64,3 +64,9 @@ node "$SLOP_GUARD_TS" check . --base origin/main --protect-configs \
 ## 6. Optional Model Conformance
 
 For a critical state machine, use a reviewed guard revision supporting `--conformance-report` and follow the [report contract](../../README.md#version-1-report-contract) and [TypeScript reference](../../SPEC_TYPESCRIPT.md#order-conformance). Protect `verification/` and the adapter in `extra_protected_paths` and include new TypeScript scripts in the scanned roots. Replay through the service, exercise independent command sequences and include negative fixtures for known failure modes. Document external assumptions such as recipient deduplication. Generate fresh evidence outside the checkout, pass `--conformance-report "$REPORTS/conformance.json"` to the base-anchored check and regenerate the graph in formal CI.
+
+## Change verification after static adoption
+
+Use a reviewed scanner revision that supports `plan`, `verify` and `evidence`. Older pins may only support static adoption. Compare the strict and `--profile integrity` dry runs before selecting conventions. Review the exact proposed contents, root coverage and warnings with the owner. Resolve invalid proposals and upstream drift before requesting approvals.
+
+Follow the [verification contract](../../VERIFICATION.md) for project-specific runners, named acceptance cases, coverage and CI isolation. Once the base contains the policy, run `plan . --base origin/main` before execution. Run `verify` in an isolated project job and `evidence` with the same base and settings in a clean independent job. Report missing evidence and any untested behavior. Keep owner approvals separate from verification.

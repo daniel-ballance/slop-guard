@@ -1,0 +1,235 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { isDeepStrictEqual, parseArgs } from "node:util";
+import { loadConfig } from "./config.ts";
+import { type Finding } from "./findings.ts";
+import { CONFORMANCE_MANIFEST } from "./gates-conformance.ts";
+import { evaluateJunitXml, runOptionalGates } from "./gates.ts";
+import { revParseCommit } from "./git.ts";
+import { checkResultToPayload, evaluateCheck, type CheckResult } from "./ratchet.ts";
+import { isRecord } from "./syntax.ts";
+import { changedCoverage } from "./verification-coverage.ts";
+import { buildPlan, type Plan } from "./verification-plan.ts";
+import { collect, receiptPath, replay } from "./verification-runner.ts";
+
+function regressions(plan: Plan, raw: string, errors: string[]) {
+  const data: unknown = JSON.parse(raw);
+  if (!isRecord(data) || data["base_sha"] !== plan.base_sha || !isRecord(data["failures"])) {
+    errors.push("Expected regression assertion failures from the merge base.");
+    return;
+  }
+  for (const [name, expected] of plan.regressions) {
+    const failure = data["failures"][name];
+    if (
+      !isRecord(failure) ||
+      failure["kind"] !== "assertion" ||
+      typeof failure["message"] !== "string" ||
+      !failure["message"].includes(expected)
+    )
+      errors.push(name + " must fail on the base with assertion " + expected);
+  }
+}
+
+interface Context {
+  root: string;
+  result: CheckResult;
+  plan: Plan;
+  errors: string[];
+}
+
+function evaluate(folder: string, { root, result, plan, errors }: Context) {
+  const observed: Record<string, unknown> = {};
+  for (const key of ["junit", "checks"]) {
+    const report = path.join(folder, key + ".xml");
+    if (!fs.existsSync(report)) continue;
+    const names: string[] = [];
+    const inventory =
+      key === "junit"
+        ? {
+            root,
+            tests: new Set(result.discovered.testFiles.map((file) => path.resolve(root, file))),
+          }
+        : undefined;
+    const gate = evaluateJunitXml(report, key === "junit" ? plan.min_tests : 1, inventory, names);
+    observed[key] = {
+      ...gate.summary,
+      tests: gate.summary.totalCases,
+      skipped: gate.summary.skippedCases,
+      executed: gate.summary.executedCases,
+      failures: gate.summary.failedCases,
+      errors: gate.summary.errorCases,
+      cases: names.toSorted(),
+    };
+    errors.push(...gate.findings.map((f) => f.message));
+    for (const name of key === "junit" ? plan.tests : plan.checks) {
+      if (names.filter((n) => n === name).length !== 1)
+        errors.push("Expected exactly one " + key + " case named " + name);
+    }
+  }
+  const coverage = path.join(folder, "coverage.info");
+  if (fs.existsSync(coverage))
+    observed["coverage"] = changedCoverage(root, fs.readFileSync(coverage, "utf8"), plan, errors);
+  const red = path.join(folder, "regressions.json");
+  if (fs.existsSync(red)) regressions(plan, fs.readFileSync(red, "utf8"), errors);
+  const single = (name: string) =>
+    fs.existsSync(path.join(folder, name)) ? [path.join(folder, name)] : undefined;
+  const strykerReport = single("stryker.json");
+  const gates = runOptionalGates(root, result.config, result.discovered, {
+    junit: undefined,
+    minTestsRaw: undefined,
+    strykerReport,
+    strykerMinScoreRaw: strykerReport ? [String(plan.mutation_score)] : undefined,
+    conformanceReport: single("conformance.json"),
+    conformanceBase: result.configChangesAllowed.includes(CONFORMANCE_MANIFEST)
+      ? null
+      : plan.policy_sha,
+  });
+  errors.push(...gates.findings.map((f) => f.message));
+  return { ...observed, ...gates.gatePayload };
+}
+
+function reports(context: Context, command: string, explicit: string | undefined) {
+  const { root, plan, errors } = context;
+  if (
+    command === "plan" ||
+    !plan.runner.length ||
+    !(plan.reports.length || Object.keys(plan.areas).length)
+  )
+    return {};
+  const receipt = receiptPath(root, explicit, plan);
+  if (command === "verify") {
+    collect(root, receipt, plan);
+    const current = buildPlan(
+      root,
+      loadConfig(root, plan.policy_sha),
+      plan.policy_sha,
+      plan.base_sha,
+      plan.full,
+    );
+    if (!isDeepStrictEqual(current, plan))
+      errors.push("Candidate changed during verification. Rerun verify.");
+  }
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "slop-guard-review-"));
+  try {
+    const digests = replay(receipt, plan, folder, errors);
+    try {
+      return { receipt, report_sha256: digests, observed: evaluate(folder, context) };
+    } catch (error: unknown) {
+      errors.push("Invalid verification report. " + String(error));
+      return { receipt, report_sha256: digests };
+    }
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+function render({ plan, errors, result }: Context, command: string, ok: boolean) {
+  const status = command === "plan" ? "PLANNED" : "PASS";
+  console.log(
+    (ok ? status : "INCOMPLETE") +
+      "  " +
+      String(plan.changed.length) +
+      " changed paths  ·  policy " +
+      plan.policy_sha.slice(0, 10) +
+      "  ·  base " +
+      plan.base_sha.slice(0, 10),
+  );
+  for (const [name, scope] of Object.entries(plan.areas))
+    console.log(name + " ← " + scope.join(", "));
+  for (const key of ["reports", "tests", "checks", "gates"] as const) {
+    if (plan[key].length) console.log(key + "  " + plan[key].join(", "));
+  }
+  if (plan.inactive_areas.length)
+    console.log("No matching change or dependency  " + plan.inactive_areas.join(", "));
+  if (!plan.reports.length) console.log("Static checks only. No report requirements matched.");
+  for (const [name, spans] of Object.entries(plan.lines))
+    console.log(
+      "coverage  " + name + "  " + spans.map(([a, b]) => String(a) + "-" + String(b)).join(", "),
+    );
+  for (const item of result.violations) console.log("FAIL  " + item.path + "  " + item.message);
+  for (const issue of errors) console.log("FAIL  " + issue);
+}
+
+function parse(command: string, argv: readonly string[]) {
+  const { values, positionals } = parseArgs({
+    args: [...argv],
+    allowPositionals: true,
+    options: {
+      base: { type: "string", multiple: true },
+      json: { type: "boolean" },
+      receipt: { type: "string" },
+      full: { type: "boolean", default: false },
+    },
+  });
+  const ref = values.base?.[0];
+  if (
+    !ref ||
+    values.base?.length !== 1 ||
+    positionals.length > 1 ||
+    (command === "plan" && values.receipt !== undefined)
+  )
+    throw new Error(command + " requires [path] --base <ref>.");
+  const root = fs.realpathSync(positionals[0] ?? ".");
+  return { root, ref, values };
+}
+
+export function verification(
+  command: string,
+  argv: readonly string[],
+  version: (v: string | null) => Finding | null,
+) {
+  const { root, ref, values } = parse(command, argv);
+  const tip = revParseCommit(root, ref);
+  const result = evaluateCheck(root, undefined, { baseRef: tip, protectConfigs: true });
+  const config = loadConfig(root, tip);
+  const plan = buildPlan(root, config, tip, result.baseSha ?? tip, values.full);
+  const errors: string[] = [];
+  const mismatch = version(result.config.requiredVersion);
+  if (mismatch) errors.push(mismatch.message);
+  if (config.verification.areas.length && plan.unmapped.length)
+    errors.push("Owner classification needed for " + plan.unmapped.join(", "));
+  if (plan.reports.length && !plan.runner.length)
+    errors.push("Configure verification.runner in the reviewed base policy.");
+  const context = { root, result, plan, errors };
+  const evidence = reports(context, command, values.receipt);
+  const ok = result.ok && errors.length === 0;
+  if (values.json)
+    console.log(
+      JSON.stringify(
+        {
+          ...checkResultToPayload(result),
+          schema_version: 1,
+          command,
+          plan,
+          ok,
+          missing: errors,
+          ...evidence,
+        },
+        null,
+        2,
+      ),
+    );
+  else {
+    render(context, command, ok);
+    displayObserved(evidence);
+  }
+  return ok ? 0 : 1;
+}
+
+function displayObserved(evidence: object) {
+  if ("observed" in evidence && isRecord(evidence.observed)) {
+    for (const key of ["junit", "checks"]) {
+      const summary = evidence.observed[key];
+      if (isRecord(summary))
+        console.log(
+          key +
+            "  " +
+            String(summary["executed"]) +
+            " executed · " +
+            String(summary["skipped"]) +
+            " skipped",
+        );
+    }
+  }
+}

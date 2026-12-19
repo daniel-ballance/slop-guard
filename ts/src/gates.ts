@@ -36,7 +36,7 @@ function score(raw: string): number {
 function reportFile(root: string, name: string, seen: Set<string>, latest: number) {
   const file = path.resolve(root, name);
   const stats = fs.statSync(file, { throwIfNoEntry: false, bigint: true });
-  if (!name.trim() || !stats?.isFile()) throw new Error("Expected a JUnit report file: " + name);
+  if (!name.trim() || !stats?.isFile()) throw new Error("Expected a JUnit report file: " + file);
   const id = String(stats.dev) + ":" + String(stats.ino);
   if (seen.has(id)) throw new Error("Duplicate --junit report: " + name);
   seen.add(id);
@@ -68,9 +68,17 @@ export function runOptionalGates(
   for (const [i, name] of junit.entries()) {
     const file = reportFile(root, name, seen, latest);
     const gate = evaluateJunitXml(file, minimum(minTestsRaw[i] ?? "1"), { root, tests });
-    reports.set(name, gate.summary);
+    const summary = {
+      ...gate.summary,
+      tests: gate.summary.totalCases,
+      executed: gate.summary.executedCases,
+      skipped: gate.summary.skippedCases,
+      failures: gate.summary.failedCases,
+      errors: gate.summary.errorCases,
+    };
+    reports.set(name, summary);
     findings.push(...gate.findings);
-    if (junit.length === 1) gatePayload["junit"] = gate.summary;
+    if (junit.length === 1) gatePayload["junit"] = summary;
   }
   if (junit.length > 1) gatePayload["junit_reports"] = Object.fromEntries(reports);
   if (strykerReport[0] !== undefined) {

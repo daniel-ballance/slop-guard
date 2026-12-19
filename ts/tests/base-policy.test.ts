@@ -11,7 +11,7 @@ const switches = Array.from({ length: 32 }, (_, i) => ({
   protect: Boolean(i & 2),
   allow: Boolean(i & 1),
 }));
-it.each(switches)("selects policy for %o", ({ basePolicy, headPolicy, base, protect, allow }) => {
+it.each(switches)("policy #%# %o", ({ basePolicy, headPolicy, base, protect, allow }) => {
   const dir = repo(basePolicy ? "[ts]\nmax_file_loc=50" : undefined);
   const policy = path.join(dir, "slop-guard.toml");
   if (headPolicy)

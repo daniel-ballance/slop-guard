@@ -1,4 +1,4 @@
-"""Command-line interface for slop-guard (`init`, `check`, `approve`, `explain`, `doctor`)."""
+"""Command-line interface for policy checks, adoption and change verification."""
 
 from __future__ import annotations
 
@@ -7,14 +7,17 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Never
 
 from slop_guard.approval import run_approve
-from slop_guard.doctor import run_doctor
-from slop_guard.findings import RULE_CATALOG, Finding
+from slop_guard.display import display_check, doctor, error_payload, explain
+from slop_guard.findings import Finding
 from slop_guard.gates import add_gate_arguments, run_optional_gates, validate_gate_args
 from slop_guard.git import GitTrustError, git_top_level
-from slop_guard.init import apply_init
+from slop_guard.init import adoption_notes, apply_init
 from slop_guard.ratchet import ENGINE_VERSION, evaluate_check
+from slop_guard.verification.review import render_review, review
+from slop_guard.verification.verdict import render, verify_change
 
 _REMOVED_FLAGS: tuple[tuple[str, str], ...] = (
     ("--policy-ref", "policy is now read from --base."),
@@ -88,14 +91,14 @@ def _root(path: str, *, allow_repo_symlink: bool = False) -> Path:
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
+    root = _root(args.path, allow_repo_symlink=True)
     gate_config = validate_gate_args(
-        args.junit,
+        [str(root / path) for path in args.junit],
         args.min_tests,
-        args.mutmut_results,
+        [str(root / path) for path in args.mutmut_results] if args.mutmut_results else None,
         args.mutmut_min_score,
         args.conformance_report,
     )
-    root = _root(args.path, allow_repo_symlink=True)
     result = evaluate_check(
         root,
         base_ref=args.base,
@@ -120,26 +123,19 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
     all_violations = (*extra_findings, *result.violations)
     payload = result.to_dict()
+    top = git_top_level(root) if args.base else None
+    payload.update(
+        schema_version=1,
+        engine="python",
+        project=root.relative_to(top).as_posix() if top is not None else ".",
+    )
     payload["ok"] = len(all_violations) == 0
     payload["violation_count"] = len(all_violations)
     payload["violations"] = [v.to_dict() for v in all_violations]
     if gate_payload:
         payload["gates"] = gate_payload
 
-    if args.as_json:
-        print(json.dumps(payload, indent=2))
-    elif all_violations:
-        for item in all_violations:
-            print(item.format())
-        print(f"\nslop-guard failed with {len(all_violations)} violation(s).")
-    else:
-        suffix = (
-            f" ({result.grandfathered_count} grandfathered, {result.resolved_count} resolved "
-            f"vs {result.base_sha[:8]})"
-            if result.base_sha is not None
-            else ""
-        )
-        print(f"slop-guard passed: 0 violations{suffix}.")
+    display_check(result, all_violations, payload, gate_payload, as_json=args.as_json)
     return 0 if not all_violations else 1
 
 
@@ -150,17 +146,22 @@ def _cmd_init(args: argparse.Namespace) -> int:
         include_github=args.github,
         dry_run=args.dry_run,
         python_version=args.python_version,
+        profile=args.profile,
     )
+    notes = adoption_notes(root, actions)
     if args.as_json:
         print(
             json.dumps(
                 {
+                    "schema_version": 1,
+                    "warnings": notes,
                     "dry_run": args.dry_run,
                     "actions": [
                         {
                             "path": a.rel_path,
                             "kind": a.kind,
                             **({"allowed_pytest_hooks": a.controls} if a.controls else {}),
+                            **({"content": a.content} if args.dry_run else {}),
                             **({"snippet": a.content} if a.kind == "suggest" else {}),
                         }
                         for a in actions
@@ -170,6 +171,8 @@ def _cmd_init(args: argparse.Namespace) -> int:
             )
         )
         return 0
+    for note in notes:
+        print(f"Note  {note}")
     if not actions:
         print("slop-guard init: repository is already configured (no changes needed).")
         return 0
@@ -181,76 +184,40 @@ def _cmd_init(args: argparse.Namespace) -> int:
                 f"{prefix}Owner review required for allowed_pytest_hooks = "
                 f"{json.dumps(action.controls)}"
             )
-        if action.kind == "suggest":
+        if args.dry_run or action.kind == "suggest":
             print(action.content, end="")
     return 0
 
 
-def _cmd_explain(args: argparse.Namespace) -> int:
-    if args.rule is None:
-        if args.as_json:
-            print(
-                json.dumps(
-                    {k: v.summary for k, v in sorted(RULE_CATALOG.items())},
-                    indent=2,
-                )
-            )
-        else:
-            for rule_id, doc in sorted(RULE_CATALOG.items()):
-                tag = "blocking" if not doc.grandfatherable else "ratcheted"
-                print(f"{rule_id:<34} [{tag}] {doc.summary}")
-        return 0
-
-    doc = RULE_CATALOG.get(args.rule)
-    if doc is None:
-        msg = f"Unknown rule: {args.rule!r}. Run `slop-guard explain` to list rules."
-        raise ValueError(msg)
-    if args.as_json:
-        print(
-            json.dumps(
-                {
-                    "rule": doc.rule,
-                    "summary": doc.summary,
-                    "why": doc.why,
-                    "fix": doc.fix,
-                    "grandfatherable": doc.grandfatherable,
-                },
-                indent=2,
-            )
-        )
-    else:
-        print(f"[{doc.rule}] {doc.summary}\n")
-        print(f"Why: {doc.why}")
-        print(f"Fix: {doc.fix}")
-        print(f"Grandfatherable in --base ratchet: {'yes' if doc.grandfatherable else 'no'}")
-    return 0
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        raise ValueError(message)
 
 
-def _cmd_doctor(args: argparse.Namespace) -> int:
-    report = run_doctor(_root(args.path))
-    if args.as_json:
-        print(json.dumps(report.to_dict(), indent=2))
-        return 0
-    print(f"slop-guard {ENGINE_VERSION} (Python {report.python_version})")
-    print(f"repo:         {report.repo_root} (git={report.is_git_repo})")
-    print(f"source_roots: {', '.join(report.source_roots) or '<none>'}")
-    print(f"test_roots:   {', '.join(report.test_roots) or '<none>'}")
-    print(f"projects:     {', '.join(report.nested_projects) or '<none>'}")
-    for warning in report.warnings:
-        print(f"warning: {warning}")
-    for role, paths in report.optional_roles.items():
-        print(f"{role:<13} {', '.join(paths) or '<disabled>'}")
-    print(f"waivers:      {report.waiver_count}")
-    present = [name for name, loc in sorted(report.available_tools.items()) if loc is not None]
-    print(f"tools found:  {', '.join(present)}")
-    return 0
+def _verification_parser(sub: argparse._SubParsersAction) -> None:
+    for command, help_text in (
+        ("plan", "Show required evidence from base policy and the current diff."),
+        ("verify", "Run the base policy runner in the project and validate fresh reports."),
+        ("evidence", "Recheck raw reports without running the project."),
+    ):
+        parser = sub.add_parser(command, help=help_text)
+        parser.add_argument("path", nargs="?", default=".")
+        parser.add_argument("--base", required=True, action="append")
+        parser.add_argument("--full", action="store_true", help="Require all configured areas.")
+        parser.add_argument("--json", action="store_true", dest="as_json")
+        if command != "plan":
+            parser.add_argument("--receipt", help="Receipt path relative to the project.")
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="slop-guard")
+def _build_parser(*, json_errors: bool = False) -> argparse.ArgumentParser:
+    parser = (_Parser if json_errors else argparse.ArgumentParser)(prog="slop-guard")
     parser.add_argument("--version", action="version", version=f"slop-guard {ENGINE_VERSION}")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    handoff = sub.add_parser("review", help="Group protected paths from Python and TS check JSON.")
+    handoff.add_argument("reports", nargs="+")
+    handoff.add_argument("--json", action="store_true", dest="as_json")
+    _verification_parser(sub)
     p_check = sub.add_parser(
         "check",
         help="Run structural, shim, and anti-gaming checks.",
@@ -283,6 +250,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("init", help="Idempotently configure a repository for slop-guard.")
     p_init.add_argument("path", nargs="?", default=".")
     p_init.add_argument("--dry-run", action="store_true")
+    p_init.add_argument("--profile", choices=("strict", "integrity"), default="strict")
     p_init.add_argument("--github", action="store_true")
     p_init.add_argument(
         "--python-version",
@@ -306,29 +274,49 @@ def _cmd_approve(args: argparse.Namespace) -> int:
 
 
 def _dispatch(args: argparse.Namespace) -> int:
+    if args.command in {"plan", "verify", "evidence"}:
+        if len(args.base) != 1:
+            msg = "Select exactly one --base for verification."
+            raise ValueError(msg)
+        payload = verify_change(
+            _root(args.path),
+            args.command,
+            args.base[0],
+            getattr(args, "receipt", None),
+            full=args.full,
+        )
+        print(json.dumps(payload, indent=2) if args.as_json else render(payload))
+        return 0 if payload["ok"] else 1
+    if args.command == "review":
+        payload = review(args.reports)
+        print(json.dumps(payload, indent=2) if args.as_json else render_review(payload))
+        return 0
+    if args.command == "doctor":
+        return doctor(args, _root(args.path))
     handlers = {
         "check": _cmd_check,
         "approve": _cmd_approve,
         "init": _cmd_init,
-        "explain": _cmd_explain,
-        "doctor": _cmd_doctor,
+        "explain": explain,
     }
     return handlers[args.command](args)
+
+
+def _parse(argv: list[str]) -> argparse.Namespace:
+    for flag, message in _REMOVED_FLAGS:
+        if any(arg.partition("=")[0] == flag for arg in argv):
+            raise ValueError(message)
+    return _build_parser(json_errors="--json" in argv).parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for `slop-guard`."""
     argv = sys.argv[1:] if argv is None else argv
-    for flag, message in _REMOVED_FLAGS:
-        if any(arg.partition("=")[0] == flag for arg in argv):
-            print(f"slop-guard error: {message}", file=sys.stderr)
-            return 2
-    args = _build_parser().parse_args(argv)
     try:
-        return _dispatch(args)
+        return _dispatch(_parse(argv))
     except (GitTrustError, ValueError, TypeError, OSError, RecursionError) as exc:
-        if getattr(args, "as_json", False):
-            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        if "--json" in argv:
+            print(json.dumps(error_payload(exc, git=isinstance(exc, GitTrustError)), indent=2))
         else:
             print(f"slop-guard error: {exc}", file=sys.stderr)
         return 2

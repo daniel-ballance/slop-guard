@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { verification } from "./verification.ts";
 import semver from "semver";
 import { approve } from "./approve.ts";
 import { renderCheckOutput, renderDoctorText } from "./cli-format.ts";
@@ -15,7 +16,7 @@ import { createFinding, RULE_CATALOG, type Finding } from "./findings.ts";
 import { CONFORMANCE_MANIFEST } from "./gates-conformance.ts";
 import { runOptionalGates } from "./gates.ts";
 import { GitTrustError } from "./git.ts";
-import { applyInit } from "./init.ts";
+import { adoptionNotes, initialize } from "./init.ts";
 import { evaluateCheck } from "./ratchet.ts";
 
 export const VERSION = "0.3.0";
@@ -93,7 +94,7 @@ function runCheckCommand(argv: readonly string[]): number {
     ...gates.findings,
     ...result.violations,
   ];
-  renderCheckOutput(result, allViolations, gates.gatePayload, values.json);
+  renderCheckOutput(result, allViolations, gates.gatePayload, values.json, targetRoot);
   return allViolations.length === 0 ? 0 : 1;
 }
 
@@ -114,24 +115,33 @@ function runInitCommand(argv: readonly string[]): number {
     allowPositionals: true,
     options: {
       "dry-run": { type: "boolean", default: false },
+      profile: { type: "string", default: "strict" },
       github: { type: "boolean", default: false },
       react: { type: "boolean" },
       "node-version": { type: "string", default: "26" },
       json: { type: "boolean", default: false },
     },
   });
-  const actions = applyInit(resolveTargetDir(singleArgument(positionals)), {
+  const actions = initialize(resolveTargetDir(singleArgument(positionals)), {
     dryRun: values["dry-run"],
+    profile: values.profile,
     includeGithub: values.github,
     nodeVersion: values["node-version"],
     ...(values.react !== undefined ? { enableReact: values.react } : {}),
   });
+  const warnings = adoptionNotes(positionals[0] ?? ".", actions);
   if (values.json) {
     console.log(
       JSON.stringify(
         {
+          schema_version: 1,
+          warnings,
           dry_run: values["dry-run"],
-          actions: actions.map((a) => ({ path: a.relPath, kind: a.kind })),
+          actions: actions.map((a) => ({
+            path: a.relPath,
+            kind: a.kind,
+            ...(values["dry-run"] ? { content: a.content } : {}),
+          })),
         },
         null,
         2,
@@ -139,12 +149,14 @@ function runInitCommand(argv: readonly string[]): number {
     );
     return 0;
   }
+  for (const warning of warnings) console.log("Review  " + warning);
   if (actions.length === 0) {
     console.log("slop-guard-ts init: repository is already configured (no changes needed).");
     return 0;
   }
   const prefix = values["dry-run"] ? "[dry-run] " : "";
   for (const action of actions) {
+    if (values["dry-run"]) console.log(action.content);
     console.log(`${prefix}${action.kind}: ${action.relPath}`);
   }
   return 0;
@@ -174,8 +186,7 @@ function runExplainCommand(argv: readonly string[]): number {
   }
   const doc = Object.hasOwn(RULE_CATALOG, rule) ? RULE_CATALOG[rule] : undefined;
   if (doc === undefined) {
-    console.error(`Unknown rule: '${rule}'. Run \`slop-guard-ts explain\` to list rules.`);
-    return 2;
+    throw new Error(`Unknown rule: '${rule}'. Run \`slop-guard-ts explain\` to list rules.`);
   }
   if (values.json) {
     console.log(JSON.stringify(doc, null, 2));
@@ -209,14 +220,22 @@ const APPROVAL_HELP =
 const USAGE: Readonly<Record<string, string>> = {
   check:
     "[path] [--base <ref> [--protect-configs]] [--junit <xml> [--min-tests <n>]]... [--conformance-report <json>] [--stryker-report <json> [--stryker-min-score <score>]]",
+  plan: "[path] --base <ref> [--full]",
+  verify:
+    "[path] --base <ref> [--full] [--receipt <file>] (executes the base policy runner in the project)",
+  evidence: "[path] --base <ref> [--full] [--receipt <file>]",
   approve: "[path] --base <ref>",
   doctor: "[path]",
-  init: "[path] [--dry-run] [--github] [--react] [--node-version <version>]",
+  init: "[path] [--dry-run] [--profile strict|integrity] [--github] [--react] [--node-version <version>]",
   explain: "[rule]",
 };
 
 const SUBCOMMANDS: Readonly<Record<string, (argv: readonly string[]) => number>> = {
   check: runCheckCommand,
+  plan: (args) => verification("plan", args, checkRequiredVersion),
+  verify: (args) => verification("verify", args, checkRequiredVersion),
+  evidence: (args) => verification("evidence", args, checkRequiredVersion),
+
   approve: runApproveCommand,
   init: runInitCommand,
   explain: runExplainCommand,
@@ -227,21 +246,32 @@ const SUBCOMMANDS: Readonly<Record<string, (argv: readonly string[]) => number>>
  * Main CLI entrypoint returning process exit code (0 pass, 1 violations, 2 CLI/config/git error).
  */
 export function main(argv: readonly string[] = process.argv.slice(2)): number {
+  try {
+    return route(argv);
+  } catch (error: unknown) {
+    const prefix = error instanceof GitTrustError ? "git trust error" : "error";
+    const msg = error instanceof Error ? error.message : String(error);
+    if (argv.includes("--json"))
+      console.log(JSON.stringify(errorPayload(msg, error instanceof GitTrustError)));
+    console.error(`slop-guard-ts ${prefix}: ${msg}`);
+    return 2;
+  }
+}
+
+function route(argv: readonly string[]) {
   if (argv.some((arg) => arg === "--policy-ref" || arg.startsWith("--policy-ref="))) {
-    console.error(
+    throw new Error(
       "slop-guard-ts error: --policy-ref was removed. The policy is now read from --base.",
     );
-    return 2;
   }
   if (
     argv.some(
       (arg) => arg === "--allow-config-changes" || arg.startsWith("--allow-config-changes="),
     )
   ) {
-    console.error(
+    throw new Error(
       "slop-guard-ts error: --allow-config-changes was removed in 0.3.0. An owner records approval with slop-guard-ts approve --base <ref> at a terminal and commits slop-guard.approval.",
     );
-    return 2;
   }
   const first = argv[0];
   if (first === "--version" || first === "-V") {
@@ -249,7 +279,9 @@ export function main(argv: readonly string[] = process.argv.slice(2)): number {
     return 0;
   }
   if (first === undefined || first === "--help" || first === "-h") {
-    console.log("Usage: slop-guard-ts <check|approve|init|explain|doctor> [options]");
+    console.log(
+      "Usage: slop-guard-ts <plan|verify|evidence|check|approve|init|explain|doctor> [options]",
+    );
     console.log(APPROVAL_HELP);
     return first === undefined ? 2 : 0;
   }
@@ -259,25 +291,17 @@ export function main(argv: readonly string[] = process.argv.slice(2)): number {
 function dispatch(first: string, argv: readonly string[]): number {
   const handler = Object.hasOwn(SUBCOMMANDS, first) ? SUBCOMMANDS[first] : undefined;
   if (handler === undefined) {
-    console.error(
-      `Unknown command: '${first}'. Expected check, approve, init, explain, or doctor.`,
+    throw new Error(
+      `Unknown command: '${first}'. Expected plan, verify, evidence, check, approve, init, explain, or doctor.`,
     );
-    return 2;
   }
-  try {
-    if (argv.includes("-h") || argv.includes("--help")) {
-      const json = first === "approve" ? "" : " [--json]";
-      console.log(`Usage: slop-guard-ts ${first} ${USAGE[first]}${json}`);
-      if (first === "approve" || first === "check") console.log(APPROVAL_HELP);
-      return 0;
-    }
-    return handler(argv.slice(1));
-  } catch (error: unknown) {
-    const prefix = error instanceof GitTrustError ? "git trust error" : "error";
-    const msg = error instanceof Error ? error.message : String(error);
-    console.error(`slop-guard-ts ${prefix}: ${msg}`);
-    return 2;
+  if (argv.includes("-h") || argv.includes("--help")) {
+    const json = first === "approve" ? "" : " [--json]";
+    console.log(`Usage: slop-guard-ts ${first} ${USAGE[first]}${json}`);
+    if (first === "approve" || first === "check") console.log(APPROVAL_HELP);
+    return 0;
   }
+  return handler(argv.slice(1));
 }
 
 function isDirectCliInvocation(): boolean {
@@ -294,4 +318,25 @@ function isDirectCliInvocation(): boolean {
 
 if (isDirectCliInvocation()) {
   process.exitCode = main();
+}
+
+function errorPayload(error: string, git: boolean) {
+  const result = { schema_version: 1, ok: false, error };
+  if (error.startsWith("Unable to resolve git commit ref"))
+    return {
+      ...result,
+      error_code: "unresolved_base",
+      hint: "Fetch the target ref and pass its name or SHA to --base.",
+    };
+  return git
+    ? {
+        ...result,
+        error_code: "git_error",
+        hint: "Check repository history, the index and the requested ref.",
+      }
+    : {
+        ...result,
+        error_code: "invalid_input",
+        hint: "Check command options, paths and policy with doctor.",
+      };
 }

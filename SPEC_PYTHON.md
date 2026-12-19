@@ -2,6 +2,8 @@
 
 Concrete implementation spec for [CONCEPT.md](./CONCEPT.md) targeting **Python 3.15 (standard GIL)**, **self-hosted**, built around the **Astral + Pydantic + FastAPI/Textual + Rust-tooling** ecosystem, with core Web API / HTML / CLI / formal / live-verification paths empirically verified in [reference/](./reference/).
 
+See the [change verification contract](./VERIFICATION.md) and [reference area policy](./reference/pyproject.toml) for the mapping from a Git diff to required tests, coverage, live checks and deeper verification.
+
 ## Capability Status Matrix (Honesty Boundary)
 
 | Capability | Status | Where Verified |

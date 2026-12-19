@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail_guard_launch() {
+  printf '%s\n' "$1" >&2
+  exit 2
+}
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+pin=${SLOP_GUARD_PIN:-}
+[[ "$pin" =~ ^[0-9a-f]{40}$ ]] || fail_guard_launch 'Set SLOP_GUARD_PIN to a reviewed 40-character commit SHA.'
+engine=${1:-}
+case "$engine" in
+  python) files=(src pyproject.toml README.md) ;;
+  ts) files=(ts/src ts/package.json ts/tsconfig.json ts/pnpm-lock.yaml) ;;
+  *) fail_guard_launch 'Usage: guard <python|ts> <command> [path] [options]' ;;
+esac
+shift
+if [[ ${1:-} == check ]]; then
+  base=false
+  for arg in "$@"; do
+    if [[ "$arg" == --base || "$arg" == --base=* ]]; then base=true; fi
+  done
+  "$base" || fail_guard_launch 'Pass --base with the target branch or commit for a protected check.'
+  set -- "$@" --protect-configs
+fi
+
+cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/slop-guard
+[[ "$cache" == /* ]] || fail_guard_launch 'Use an absolute cache directory.'
+tool="$cache/$pin/$engine"
+if [[ ! -d "$tool" ]]; then
+  mkdir -p "$cache/$pin"
+  staging=$(mktemp -d "$cache/$pin/.build.XXXXXXXX")
+  trap 'rm -rf -- "$staging"' EXIT
+  git -C "$root" archive "$pin" -- "${files[@]}" | tar -x -C "$staging"
+  if [[ "$engine" == ts ]]; then
+    (cd "$staging/ts" && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build) >&2
+  fi
+  if [[ -d "$tool" ]]; then
+    rm -rf -- "$staging"
+  else
+    mv "$staging" "$tool"
+  fi
+  trap - EXIT
+fi
+if [[ "$engine" == python ]]; then
+  exec uvx --python "${SLOP_GUARD_PYTHON:-3.15}" --from "$tool" slop-guard "$@"
+fi
+exec node "$tool/ts/dist/cli.js" "$@"

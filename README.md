@@ -6,7 +6,39 @@ Guardrail integrity for agent-authored Python and TypeScript repositories: prote
 
 An agent asked to turn a check green will take the cheapest path, and the cheapest path is often weakening the check instead of fixing the code: raising a threshold, skipping a test, adding a shadow lint config, or editing the CI script. Most guardrails live inside the repository the agent edits, so they are only as strong as the agent's restraint.
 
-`slop-guard` closes that gap. It runs **isolated from the target repository's dependency graph and from unapproved PR-head policy**, so a change cannot quietly weaken the rubric it is judged by. It is the enforcement half of the [High-Trust Agentic Engineering blueprint](./CONCEPT.md): *never let an agent grade its own homework*.
+`slop-guard` closes that gap. Its static scanner runs **isolated from the target repository's dependency graph and from unapproved PR-head policy**, so a change cannot quietly weaken the rubric it is judged by. It is the enforcement half of the [High-Trust Agentic Engineering blueprint](./CONCEPT.md): *never let an agent grade its own homework*.
+
+## Try it without writing files
+
+Use a separate reviewed Slop Guard checkout with the revision you want to run. The [Bash launcher](./bin/guard) exports the selected commit's engine into your user cache and builds TypeScript on first use. Keep the same pin as CI. From the target repository, with uv for Python or Node.js and pnpm for TypeScript, run the following.
+
+```bash
+GUARD_DIR=/path/to/reviewed/slop-guard
+export SLOP_GUARD_PIN="$(git -C "$GUARD_DIR" rev-parse HEAD)"
+export PATH="$GUARD_DIR/bin:$PATH"
+
+guard python doctor .
+guard python check . --base origin/main
+guard python init . --dry-run --github
+```
+
+Use `guard ts` for TypeScript. Set `SLOP_GUARD_PYTHON` to a compatible interpreter if the default 3.15 is unsuitable. The launcher requires an explicit base for `check` and enables protected checks. Fetch your actual target branch and use its ref in place of `origin/main`. An unresolved ref stops the check. Direct `slop-guard check .` without a base gives a full inventory under the working policy.
+
+The preview includes proposed file contents and setup warnings. Compare `init . --dry-run --github --profile integrity` to the strict default if you want to start with fewer style conventions. The choice lives in reviewed configuration. Mandatory integrity checks still apply.
+
+## What did the agent verify?
+
+Use [change verification](./VERIFICATION.md) to require evidence for the actual diff. With a runner and area rules in the reviewed base, both CLIs support the same workflow.
+
+```bash
+guard python plan . --base origin/main
+guard python verify . --base origin/main
+guard python evidence . --base origin/main --json
+```
+
+`plan` explains the required tests, changed lines and additional checks. `verify` runs project code, so isolate it. `evidence` independently checks the receipt against the current candidate and base. A green suite with an unexecuted changed line fails verification. Reviewers still decide whether the assertions prove the intended behavior.
+
+These commands require the current implementation. The older pinned quickstart below covers static adoption. Generated workflows need separate project execution and evidence jobs for this assurance.
 
 ## What slop-guard checks
 

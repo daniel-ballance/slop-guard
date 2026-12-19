@@ -12,13 +12,7 @@ from packaging.version import Version
 
 from slop_guard.checks import (
     TrustScan,
-    check_bare_strings,
-    check_comments,
     check_duplication,
-    check_escapes_and_monkey_patches,
-    check_imports_and_laziness,
-    check_shim_policy,
-    check_size_and_structure,
     check_test_file,
     inspect_trust,
     load_locked_versions,
@@ -27,9 +21,10 @@ from slop_guard.checks.bindings import Bindings
 from slop_guard.checks.collection import collection_controls
 from slop_guard.checks.imports import module_parts
 from slop_guard.checks.plugins import local_plugins, test_module_names
+from slop_guard.checks.source import SourceChecks
 from slop_guard.config import SlopGuardConfig, is_path_excluded, load_config
 from slop_guard.findings import Finding
-from slop_guard.syntax import build_aliases, path_matches_prefix
+from slop_guard.syntax import path_matches_prefix
 
 
 def _symlink_finding(rel: str, detail: str) -> Finding:
@@ -88,18 +83,20 @@ def _walk_python_files(rel_dir: str, state: _WalkState) -> None:
                 state.files.append(path)
 
 
+def _missing_sources() -> Finding:
+    return Finding(
+        rule="missing-src-tree",
+        path=".",
+        line=1,
+        fingerprint="no-source-roots",
+        blocking=True,
+        message="No source roots configured or detected (set source_roots).",
+    )
+
+
 def _collect_source_files(root: Path, config: SlopGuardConfig) -> tuple[list[Finding], list[Path]]:
     if not config.source_roots:
-        return [
-            Finding(
-                rule="missing-src-tree",
-                path=".",
-                line=1,
-                fingerprint="no-source-roots",
-                blocking=True,
-                message="No source roots configured or detected (set source_roots).",
-            )
-        ], []
+        return [_missing_sources()], []
 
     files: list[Path] = []
     root_findings: list[Finding] = []
@@ -121,6 +118,9 @@ def _collect_source_files(root: Path, config: SlopGuardConfig) -> tuple[list[Fin
             )
             continue
         target = root / rel_root
+        if target.is_file() and target.suffix in walk_state.suffixes:
+            files.append(target)
+            continue
         if not target.is_dir():
             root_findings.append(
                 Finding(
@@ -166,28 +166,6 @@ def _parse_python(path: Path, rel: str, findings: list[Finding]) -> tuple[str, a
             )
         )
         return None
-
-
-def _scan_one_source_file(
-    rel: str,
-    parsed: tuple[str, ast.Module],
-    config: SlopGuardConfig,
-    *,
-    has_lock: bool,
-    locked: dict[str, list[Version]],
-) -> list[Finding]:
-    text, tree = parsed
-    findings: list[Finding] = []
-    findings.extend(check_comments(rel, text, tree))
-    aliases = build_aliases(tree)
-    findings.extend(check_escapes_and_monkey_patches(rel, tree, aliases, config))
-    findings.extend(check_shim_policy(rel, tree, config, has_lock=has_lock, locked_versions=locked))
-    if not rel.endswith(".py"):
-        return findings
-    findings.extend(check_bare_strings(rel, tree))
-    findings.extend(check_size_and_structure(rel, text, tree, config))
-    findings.extend(check_imports_and_laziness(rel, tree, config))
-    return findings
 
 
 def _test_files(
@@ -291,7 +269,11 @@ def _module_index(root: Path, resolved: SlopGuardConfig, src_files: list[Path]) 
 
 
 def scan_repository(
-    root: Path, config: SlopGuardConfig | None = None, *, trust: TrustScan | None = None
+    root: Path,
+    config: SlopGuardConfig | None = None,
+    *,
+    trust: TrustScan | None = None,
+    checks: SourceChecks | None = None,
 ) -> list[Finding]:
     """Run all configured checks across source roots and test roots."""
     resolved = load_config(root) if config is None else config
@@ -304,6 +286,8 @@ def scan_repository(
     findings.extend(root_findings)
 
     resolved = _module_index(root, resolved, src_files)
+    checks = checks or SourceChecks()
+    checks.start(resolved)
     locks: dict[Path, tuple[bool, dict[str, list[Version]]]] = {}
     py_texts: dict[str, str] = {}
     shim_count = 0
@@ -319,9 +303,7 @@ def scan_repository(
             if lock not in locks:
                 locks[lock] = load_locked_versions(lock)
             has_lock, locked = locks[lock]
-        findings.extend(
-            _scan_one_source_file(rel, parsed, resolved, has_lock=has_lock, locked=locked)
-        )
+        findings.extend(checks.evaluate(rel, parsed, has_lock=has_lock, locked=locked))
         if path.suffix == ".py":
             py_texts[rel] = parsed[0]
         if in_shim and path.stem != "__init__":
@@ -334,6 +316,7 @@ def scan_repository(
                 path=resolved.shim_paths[0] if resolved.shim_paths else "src",
                 line=1,
                 metric_value=shim_count,
+                target=resolved.max_shim_files,
                 message=(
                     f"Found {shim_count} shim modules (budget {resolved.max_shim_files}). "
                     "Retire existing shims before adding new ones."

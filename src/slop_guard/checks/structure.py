@@ -43,6 +43,7 @@ def _check_function_shape(
                 line=node.lineno,
                 symbol=sym,
                 metric_value=fn_loc,
+                target=config.max_function_loc,
                 message=(
                     f"Function {sym!r} is {fn_loc} lines (cap {config.max_function_loc}). "
                     "Decompose into focused steps."
@@ -58,6 +59,7 @@ def _check_function_shape(
                 line=node.lineno,
                 symbol=sym,
                 metric_value=depth,
+                target=config.max_nesting_depth,
                 message=(
                     f"Function {sym!r} reaches nesting depth {depth} "
                     f"(cap {config.max_nesting_depth}). Use early returns or helpers."
@@ -85,6 +87,7 @@ def _check_class_shape(
             line=node.lineno,
             symbol=sym,
             metric_value=len(public_methods),
+            target=config.max_public_methods,
             message=(
                 f"Class {sym!r} has {len(public_methods)} public methods "
                 f"(cap {config.max_public_methods}). Extract collaborators."
@@ -123,6 +126,7 @@ def check_size_and_structure(
                 path=rel,
                 line=line_count,
                 metric_value=line_count,
+                target=config.max_file_loc,
                 message=(
                     f"File has {line_count} lines (cap {config.max_file_loc}). Extract "
                     "cohesive collaborator modules by responsibility."

@@ -21,6 +21,19 @@ class Finding:
     fingerprint: str = ""
     metric_value: int | None = None
     blocking: bool = False
+    previous: int | None = None
+    target: int | None = None
+    reason: str = ""
+    change: str = ""
+
+    @property
+    def actor(self) -> str:
+        if self.rule == "protected-config-modified" and self.reason not in {
+            "upstream_only",
+            "invalid_proposal",
+        }:
+            return "owner"
+        return "author"
 
     def format(self) -> str:
         """Render a concise diagnostic string."""
@@ -32,6 +45,17 @@ class Finding:
         """Serialize finding into JSON-friendly mapping."""
         return {
             "rule": self.rule,
+            "fails_check": True,
+            "grandfatherable": not self.blocking,
+            "actor": self.actor,
+            "reason": self.reason or ("mandatory" if self.blocking else "new"),
+            "change": self.change or None,
+            "previous": self.previous,
+            "target": self.target,
+            "ceiling": self.previous if self.previous is not None else self.target,
+            "delta": self.metric_value - self.previous
+            if self.metric_value is not None and self.previous is not None
+            else None,
             "path": self.path,
             "line": self.line,
             "symbol": self.symbol,

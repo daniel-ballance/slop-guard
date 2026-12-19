@@ -2,6 +2,7 @@
  * Human-readable text renderers for `slop-guard-ts check` and `slop-guard-ts doctor`.
  */
 
+import { getGitPrefix } from "./git.ts";
 import type { DoctorReport } from "./doctor.ts";
 import { displayWidth, findingToDict, formatFinding, type Finding } from "./findings.ts";
 import { checkResultToPayload, type CheckResult } from "./ratchet.ts";
@@ -14,6 +15,7 @@ export function renderCheckOutput(
   allViolations: readonly Finding[],
   gatePayload: Record<string, unknown>,
   asJson: boolean,
+  root: string,
 ): void {
   if (result.basePolicyMissing) console.error("The base has no slop-guard policy for TypeScript.");
   if (result.configChangesAllowed.length > 0) {
@@ -24,6 +26,9 @@ export function renderCheckOutput(
   if (asJson) {
     const payload = {
       ...checkResultToPayload(result),
+      schema_version: 1,
+      engine: "ts",
+      project: result.baseSha ? getGitPrefix(root) : ".",
       ok: allViolations.length === 0,
       violation_count: allViolations.length,
       violations: allViolations.map((item) => findingToDict(item)),
@@ -32,11 +37,20 @@ export function renderCheckOutput(
     console.log(JSON.stringify(payload, null, 2));
     return;
   }
+  if (Object.keys(gatePayload).length)
+    console.log("Gates evaluated  " + Object.keys(gatePayload).join(", "));
   if (allViolations.length > 0) {
-    const width = displayWidth(allViolations);
-    for (const item of allViolations) {
-      console.log(formatFinding(item, width));
-    }
+    if (result.baseSha)
+      console.log(
+        "Policy " +
+          result.policySource +
+          " · base " +
+          result.baseSha.slice(0, 10) +
+          " · " +
+          String(result.grandfatheredCount) +
+          " grandfathered",
+      );
+    printFindings(allViolations);
     console.log(`\nslop-guard-ts failed with ${String(allViolations.length)} violation(s).`);
     return;
   }
@@ -94,4 +108,20 @@ export function renderDoctorText(report: DoctorReport, version: string): void {
     .filter(([, loc]) => loc !== null)
     .map(([name]) => name);
   console.log(`tools found:     ${present.join(", ")}`);
+}
+
+function printFindings(items: readonly Finding[]) {
+  const width = displayWidth(items);
+  const suites = new Map<string, Set<string>>();
+  for (const item of items) {
+    if (item.rule !== "junit-gate-failed") {
+      console.log(formatFinding(item, width));
+      continue;
+    }
+    const messages = suites.get(item.path) ?? new Set<string>();
+    messages.add(item.message);
+    suites.set(item.path, messages);
+  }
+  for (const [file, messages] of suites)
+    console.log(file + "  [junit-gate-failed] " + [...messages].join(" · "));
 }

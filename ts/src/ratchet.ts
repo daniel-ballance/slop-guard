@@ -2,6 +2,7 @@
  * Git-base differential ratchet, rename tracking, 1-to-1 per-entity metric ceilings, and waiver expiry.
  */
 
+import { reuseParses } from "./syntax.ts";
 import fs from "node:fs";
 import { selectPolicy, type PolicySelection } from "./config-selection.ts";
 import { isUnderAny, type SlopGuardConfig, type Waiver } from "./config.ts";
@@ -46,6 +47,20 @@ export interface CheckPayload {
   readonly waived_count: number;
   readonly unsupported_files: readonly string[];
   gates?: Record<string, unknown>;
+}
+
+function withTarget(f: Finding, c: SlopGuardConfig): Finding {
+  const thresholds: Record<string, number> = {
+    "max-function-loc": c.maxFunctionLoc,
+    "max-file-loc": c.maxFileLoc,
+    "max-test-file-loc": c.maxTestFileLoc,
+    "max-nesting-depth": c.maxNestingDepth,
+    "max-class-methods": c.maxPublicMethods,
+    "shim-budget-exceeded": c.maxShimFiles,
+    "hooks-budget-exceeded": c.maxHooksFiles,
+  };
+  const target = thresholds[f.rule];
+  return target === undefined ? f : { ...f, target };
 }
 
 function applyWaivers(
@@ -128,9 +143,9 @@ function buildBaseIndex(findings: readonly Finding[]): {
 function matchMetricFinding(
   metricValue: number,
   slots: BaseMetricSlot[] | undefined,
-): "grandfathered" | "violation" {
+): "grandfathered" | number | null {
   if (slots === undefined) {
-    return "violation";
+    return null;
   }
   const fit = slots.find((slot) => !slot.consumed && metricValue <= slot.ceiling);
   if (fit !== undefined) {
@@ -140,8 +155,9 @@ function matchMetricFinding(
   const grown = slots.find((slot) => !slot.consumed && !slot.worsened);
   if (grown !== undefined) {
     grown.worsened = true;
+    if (slots.length === 1) return grown.ceiling;
   }
-  return "violation";
+  return null;
 }
 
 function countResolvedBaseItems(
@@ -162,7 +178,28 @@ function countResolvedBaseItems(
   return resolvedCount;
 }
 
-function diffFindingsAgainstBase(
+function metricFailure(finding: Finding, current: number, previous: number | null) {
+  if (previous === null)
+    return {
+      ...finding,
+      reason: "unmatched",
+      message: finding.message + " No unique unused allowance matched this entity.",
+    };
+  const message =
+    finding.message +
+    " " +
+    String(previous) +
+    " → " +
+    String(current) +
+    " (+" +
+    String(current - previous) +
+    "). Keep this change at or below " +
+    String(previous) +
+    ".";
+  return { ...finding, previous, reason: "growth", message };
+}
+
+export function diffFindingsAgainstBase(
   headFindings: readonly Finding[],
   baseFindings: readonly Finding[],
   renameMap: ReadonlyMap<string, string>,
@@ -187,7 +224,7 @@ function diffFindingsAgainstBase(
       if (outcome === "grandfathered") {
         grandfatheredCount += 1;
       } else {
-        violations.push(finding);
+        violations.push(metricFailure(finding, finding.metricValue, outcome));
       }
       continue;
     }
@@ -214,6 +251,14 @@ export function evaluateCheck(
   target: string,
   localConfig?: SlopGuardConfig,
   options: CheckOptions = {},
+): CheckResult {
+  return reuseParses(() => compareTrees(target, localConfig, options));
+}
+
+function compareTrees(
+  target: string,
+  localConfig: SlopGuardConfig | undefined,
+  options: CheckOptions,
 ): CheckResult {
   const root = fs.realpathSync(target);
   const todayIso = options.todayIso ?? new Date().toISOString().slice(0, 10);
@@ -248,7 +293,7 @@ export function evaluateCheck(
   );
   return {
     ok: diff.violations.length === 0,
-    violations: diff.violations,
+    violations: diff.violations.map((f) => withTarget(f, config)),
     grandfatheredCount: diff.grandfatheredCount,
     resolvedCount: diff.resolvedCount,
     waivedCount,

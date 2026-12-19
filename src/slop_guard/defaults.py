@@ -157,6 +157,7 @@ ALLOWED_CONFIG_KEYS: frozenset[str] = frozenset(
         "bootstrap_paths",
         "clone_window_lines",
         "disabled_rules",
+        "verification",
         "domain_allowed_imports",
         "domain_paths",
         "exclude_paths",

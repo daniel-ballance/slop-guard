@@ -264,6 +264,7 @@ export function evaluateJunitXml(
   xmlPath: string,
   minTests: number,
   inventory?: TestInventory,
+  names: string[] = [],
 ): { readonly summary: JunitSummary; readonly findings: readonly Finding[] } {
   if (!fs.existsSync(xmlPath)) {
     return {
@@ -300,16 +301,16 @@ export function evaluateJunitXml(
       findings: [junitError(xmlPath, "Malformed JUnit XML root element.")],
     };
   }
-  const findings: Finding[] = [];
-  return evaluateRoot(parsed, xmlPath, minTests, inventory, findings);
+  return evaluateRoot(parsed, xmlPath, minTests, inventory, names);
 }
 function evaluateRoot(
   parsed: Record<string, unknown>,
   xmlPath: string,
   minTests: number,
   inventory: TestInventory | undefined,
-  findings: Finding[],
+  names: string[],
 ) {
+  const findings: Finding[] = [];
   const roots = Object.keys(parsed).filter((k) => !k.startsWith("?") && k !== "#comment");
   const tag = roots[0] ?? "";
   const root = parsed[tag];
@@ -326,6 +327,7 @@ function evaluateRoot(
   const node = nodeSummary(toArray(root["#comment"]), xmlPath, findings);
   const ctx: ReportContext = {
     totalSuites: 0,
+    names,
     xmlPath,
     findings,
     inventory,

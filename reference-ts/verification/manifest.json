@@ -13,8 +13,8 @@
         "verification/OrderState.cfg": "b8a5857e7839b474d46a75fd36c4c1e3ff1229c0aaebba906794d3513aeb3cfd",
         "verification/OrderState.tla": "3b466b27554c6c91ad95126ae3f6ab4adb537eef1564144db61ed75853a107b1",
         "verification/OrderState.json": "94132bab7dd4bef69084f14e34fd92bc38dc13bb0fea9702f7f42a04e42bbb8f",
-        "scripts/check.ts": "e4bd30070c57de3e43a5729556f999a7d76d0561c51268f6d5614f295dfce272",
-        "scripts/conformance/main.ts": "35706470e18470c0742807c9d307a75496a15220d3ed93e6cc4d02b26c39ba18",
+        "scripts/check.ts": "1ed70e3cc3010636a5cabc552827d3f3d19bacf65a7afec9c52be8475c118320",
+        "scripts/conformance/main.ts": "42ea6be557ed14b2771462eb9504112af48c3e568dfb5dd981fcd67eba6e5648",
         "scripts/conformance/order-traces.ts": "2194ea975751ff5b8a053a72357615cba2b055daf6aaddeafdbc1da540a01c43",
         "scripts/conformance/order-model.ts": "e11dd79b3f9b820cf627b6fddff1f97dfe49b108824540d3a08d993c07ac3827"
       },
