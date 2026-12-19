@@ -41,3 +41,14 @@ def test_extensions_cast_alias_and_literal_metadata(tmp_path: Path):
     )
     findings = scan_repository(tmp_path, SlopGuardConfig(source_roots=("src",)))
     assert [(f.rule, f.line) for f in findings] == [("no-cast-outside-shims", 6)]
+
+
+def test_unparseable_forward_reference_is_skipped_without_hiding_later_any(tmp_path: Path):
+    target = tmp_path / "src/api.py"
+    target.parent.mkdir()
+    target.write_text(
+        'from typing_extensions import Any as A\nx: "list["\ny: "A"\n',
+        encoding="utf-8",
+    )
+    findings = scan_repository(tmp_path, SlopGuardConfig(source_roots=("src",)))
+    assert [(f.rule, f.line) for f in findings] == [("no-any-outside-shims", 3)]
