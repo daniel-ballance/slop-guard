@@ -9,10 +9,11 @@ import { git, sha256, type Plan } from "./verification-plan.ts";
 
 export function receiptPath(root: string, explicit: string | undefined, plan: Plan) {
   if (explicit !== undefined) return path.resolve(root, explicit);
+  const suffix = plan.profile === null ? "" : "-" + plan.profile;
   const location = git(root, [
     "rev-parse",
     "--git-path",
-    "slop-guard-ts-" + sha256(plan.project).slice(0, 16) + ".json",
+    "slop-guard-ts-" + sha256(plan.project).slice(0, 16) + suffix + ".json",
   ]);
   return path.resolve(root, location.trimEnd());
 }

@@ -11,7 +11,7 @@ from slop_guard.git import rev_parse_commit
 from slop_guard.junit_gate import evaluate_junit_xml
 from slop_guard.ratchet import evaluate_check
 from slop_guard.verification.coverage import check_coverage
-from slop_guard.verification.plan import Plan, build_plan
+from slop_guard.verification.plan import Plan, PlanOptions, build_plan
 from slop_guard.verification.runner import collect, receipt_path, replay
 
 
@@ -86,12 +86,17 @@ def _evaluate(
 
 
 def verify_change(
-    root: Path, command: str, base: str, receipt: str | None, *, full: bool = False
+    root: Path,
+    command: str,
+    base: str,
+    receipt: str | None,
+    options: PlanOptions | None = None,
 ) -> dict[str, object]:
+    opts = options or PlanOptions()
     tip = rev_parse_commit(root, base)
     result = evaluate_check(root, base_ref=tip, protect_configs=True)
     config = load_config(root, base_ref=tip)
-    plan = build_plan(root, config, tip, result.base_sha or tip, full=full)
+    plan = build_plan(root, config, tip, result.base_sha or tip, opts)
     payload = result.to_dict()
     payload.update(schema_version=1, command=command, plan=plan)
     errors: list[str] = []
@@ -99,12 +104,13 @@ def verify_change(
         errors.append("Owner classification needed for " + ", ".join(plan["unmapped"]))
     if plan["reports"] and not plan["runner"]:
         errors.append("Configure verification.runner in the reviewed base policy.")
-    if command != "plan" and plan["runner"] and (plan["reports"] or plan["areas"]):
+    needs_run = bool(plan["reports"]) or (opts.profile is None and bool(plan["areas"]))
+    if command != "plan" and plan["runner"] and needs_run:
         path = receipt_path(root, receipt, plan)
         payload["receipt"] = str(path)
         if command == "verify":
             collect(root, path, plan)
-            if build_plan(root, config, tip, result.base_sha or tip, full=full) != plan:
+            if build_plan(root, config, tip, result.base_sha or tip, opts) != plan:
                 errors.append("Candidate changed during verification. Rerun verify.")
         with tempfile.TemporaryDirectory() as raw:
             folder = Path(raw)
@@ -120,25 +126,40 @@ def verify_change(
     return payload
 
 
+def _render_plan_sections(plan: dict[str, object]) -> list[str]:
+    rows: list[str] = []
+    areas = plan["areas"]
+    if isinstance(areas, dict):
+        rows.extend(f"{name} ← {', '.join(scope)}" for name, scope in areas.items())
+    for key in ("reports", "tests", "checks", "gates"):
+        items = plan[key]
+        if isinstance(items, list) and items:
+            rows.append(f"{key}  " + ", ".join(items))
+    scenarios = plan.get("scenarios")
+    if isinstance(scenarios, list):
+        rows.extend(f"scenario  {item}" for item in scenarios)
+    profiles = plan.get("available_profiles")
+    if plan.get("profile") is None and isinstance(profiles, dict):
+        rows.extend(f"profile {name}  " + ", ".join(checks) for name, checks in profiles.items())
+    inactive = plan["inactive_areas"]
+    if isinstance(inactive, list) and inactive:
+        rows.append("No matching change or dependency  " + ", ".join(inactive))
+    return rows
+
+
 def render(payload: dict[str, object]) -> str:
     plan = payload["plan"]
     if not isinstance(plan, dict):
         raise TypeError
     status = "PLANNED" if payload["command"] == "plan" else "PASS"
+    profile = f"  ·  profile {plan['profile']}" if plan.get("profile") else ""
     rows = [
         (
             f"{status if payload['ok'] else 'INCOMPLETE'}  {len(plan['changed'])} changed paths"
-            f"  ·  policy {plan['policy_sha'][:10]}  ·  base {plan['base_sha'][:10]}"
-        )
+            f"  ·  policy {plan['policy_sha'][:10]}  ·  base {plan['base_sha'][:10]}{profile}"
+        ),
+        *_render_plan_sections(plan),
     ]
-    rows.extend(f"{name} ← {', '.join(scope)}" for name, scope in plan["areas"].items())
-    rows.extend(
-        f"{key}  " + ", ".join(plan[key])
-        for key in ("reports", "tests", "checks", "gates")
-        if plan[key]
-    )
-    if plan["inactive_areas"]:
-        rows.append("No matching change or dependency  " + ", ".join(plan["inactive_areas"]))
     observed = payload.get("observed")
     if isinstance(observed, dict):
         for name in ("junit", "checks"):

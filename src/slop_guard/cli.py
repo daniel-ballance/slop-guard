@@ -16,6 +16,7 @@ from slop_guard.gates import add_gate_arguments, run_optional_gates, validate_ga
 from slop_guard.git import GitTrustError, git_top_level
 from slop_guard.init import adoption_notes, apply_init
 from slop_guard.ratchet import ENGINE_VERSION, evaluate_check
+from slop_guard.verification.plan import PlanOptions
 from slop_guard.verification.review import render_review, review
 from slop_guard.verification.verdict import render, verify_change
 
@@ -204,6 +205,7 @@ def _verification_parser(sub: argparse._SubParsersAction) -> None:
         parser.add_argument("path", nargs="?", default=".")
         parser.add_argument("--base", required=True, action="append")
         parser.add_argument("--full", action="store_true", help="Require all configured areas.")
+        parser.add_argument("--profile", action="append", help="Optional verification profile.")
         parser.add_argument("--json", action="store_true", dest="as_json")
         if command != "plan":
             parser.add_argument("--receipt", help="Receipt path relative to the project.")
@@ -278,12 +280,15 @@ def _dispatch(args: argparse.Namespace) -> int:
         if len(args.base) != 1:
             msg = "Select exactly one --base for verification."
             raise ValueError(msg)
+        if args.profile and len(args.profile) > 1:
+            msg = "Select at most one --profile for verification."
+            raise ValueError(msg)
         payload = verify_change(
             _root(args.path),
             args.command,
             args.base[0],
             getattr(args, "receipt", None),
-            full=args.full,
+            PlanOptions(full=args.full, profile=args.profile[0] if args.profile else None),
         )
         print(json.dumps(payload, indent=2) if args.as_json else render(payload))
         return 0 if payload["ok"] else 1
