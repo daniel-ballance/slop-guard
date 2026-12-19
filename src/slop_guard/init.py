@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+from packaging.specifiers import SpecifierSet
 
 from slop_guard.config import SlopGuardConfig, load_config
 from slop_guard.scan import existing_controls
@@ -59,15 +62,32 @@ def _toml_list(items: list[str] | tuple[str, ...]) -> str:
 
 
 def _render_section(
-    root: Path, config: SlopGuardConfig, controls: tuple[str, ...], *, shared: bool
+    root: Path, config: SlopGuardConfig, controls: tuple[str, ...], *, shared: bool, profile: str
 ) -> str:
-    sources = config.source_roots or ("src",)
+    scripts = sorted(
+        p.name
+        for p in root.glob("*.py")
+        if p.name != "conftest.py" and not p.name.startswith("test_") and p.is_file()
+    )
+    sources = config.source_roots or tuple(scripts) or ("src",)
     domain_paths, shim_paths, bootstrap_paths = _detect_roles(root, sources)
     lines = [
         "",
         "[python]" if shared else "[tool.slop-guard]",
         f"source_roots = {_toml_list(sources)}",
     ]
+    if profile == "integrity":
+        conventions = [
+            "no-hash-comments",
+            "no-bare-string-comment",
+            "no-junk-drawer-module",
+            "max-file-loc",
+            "max-test-file-loc",
+            "max-function-loc",
+            "max-class-methods",
+            "max-nesting-depth",
+        ]
+        lines.append(f"disabled_rules = {_toml_list(conventions)}")
     if controls:
         lines.append(f"allowed_pytest_hooks = {_toml_list(controls)}")
     if config.test_roots:
@@ -103,14 +123,24 @@ def _render_section(
 
 def _workflow_python(root: Path, projects: tuple[str, ...]) -> str:
     minors = [MIN_MINOR]
+    constraints = []
     for project in (".", *projects):
+        manifest = root / project / "pyproject.toml"
+        if manifest.is_file() and not manifest.is_symlink():
+            spec = tomllib.loads(manifest.read_text()).get("project", {}).get("requires-python")
+            if spec:
+                constraints.append(SpecifierSet(spec))
         path = root / project / ".python-version"
         if path.is_symlink() or not path.is_file():
             continue
         hint = path.read_text(encoding="utf-8").strip()
         if match := re.fullmatch(r"3\.(\d{1,2})(?:\.\d+)?(?:\+gil)?", hint):
             minors.append(int(match[1]))
-    return f"3.{max(minors)}"
+    for minor in range(max(minors), 100):
+        if all(spec.contains(f"3.{minor}") for spec in constraints):
+            return f"3.{minor}"
+    msg = "No compatible workflow Python inferred. Supply --python-version."
+    raise ValueError(msg)
 
 
 def _render_github_workflow(python_version: str) -> str:
@@ -177,6 +207,7 @@ def plan_init(
     *,
     include_github: bool = False,
     python_version: str | None = None,
+    profile: str = "strict",
 ) -> list[PlannedAction]:
     """Compute idempotent init actions without modifying existing user configuration."""
     if python_version is not None and (
@@ -192,7 +223,7 @@ def plan_init(
         filename = "slop-guard.toml" if shared else "pyproject.toml"
         kind = "append" if (root / filename).is_file() else "create"
         controls = existing_controls(root, config)
-        section = _render_section(root, config, controls, shared=shared)
+        section = _render_section(root, config, controls, shared=shared, profile=profile)
         actions.append(PlannedAction(filename, kind, section, controls))
     if include_github:
         for path in (".github", ".github/workflows", WORKFLOW_FILENAME, ".github/CODEOWNERS"):
@@ -218,12 +249,14 @@ def apply_init(
     include_github: bool = False,
     dry_run: bool = False,
     python_version: str | None = None,
+    profile: str = "strict",
 ) -> list[PlannedAction]:
     """Plan and optionally write idempotent initialization changes."""
     actions = plan_init(
         root,
         include_github=include_github,
         python_version=python_version,
+        profile=profile,
     )
     if dry_run:
         return actions
@@ -237,3 +270,19 @@ def apply_init(
         with target.open(mode, encoding="utf-8") as stream:
             stream.write(action.content)
     return actions
+
+
+def adoption_notes(root: Path, actions: list[PlannedAction]) -> list[str]:
+    notes = []
+    if actions:
+        notes.append("Review proposed inputs with an owner. Base policy applies until approval.")
+    if any("@maintainers" in a.content for a in actions):
+        notes.append("Replace @maintainers with real owners before merging.")
+    if any(a.rel_path == WORKFLOW_FILENAME for a in actions):
+        notes.append("Generated CI runs static checks only. Configure evidence separately.")
+        notes.append("Review the workflow Python version and main branch filter before merging.")
+    elif (root / WORKFLOW_FILENAME).is_file():
+        notes.append("Existing workflow kept. Edit its Python version and branch filters manually.")
+    if any('source_roots = ["src"]' in a.content for a in actions) and not (root / "src").is_dir():
+        notes.append("No sources found. Create src/ or specify source_roots before checking.")
+    return notes

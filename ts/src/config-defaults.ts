@@ -2,6 +2,7 @@
  * Policy interfaces and default constants for slop-guard-ts.
  */
 
+import type { Verification } from "./verification-policy.ts";
 import type { GeneratedCopy } from "./checks/generated-copies.ts";
 
 export interface Waiver {
@@ -44,6 +45,7 @@ export interface SlopGuardConfig {
   readonly protectedPaths: readonly string[];
   readonly protectRepoApproval?: boolean;
   readonly disabledRules: readonly string[];
+  readonly verification: Verification;
   readonly authoritativeLockfile: AuthoritativeLockfile | null;
   readonly react: boolean;
   readonly reactCompiler: boolean;
@@ -86,6 +88,7 @@ export const KNOWN_TS_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "protected_paths",
   "extra_protected_paths",
   "disabled_rules",
+  "verification",
   "authoritative_lockfile",
   "react",
   "react_compiler",

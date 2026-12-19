@@ -210,7 +210,7 @@ def _unapproved_findings(
         return n_findings
     if record.status == "malformed":
         return [*n_findings, _record_finding(record.error or "malformed record", malformed=True)]
-    if compared:
+    if compared and any(f.actor == "owner" for f in n_findings):
         return [*n_findings, _record_finding("", malformed=False)]
     return n_findings
 

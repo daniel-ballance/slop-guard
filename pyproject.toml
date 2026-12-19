@@ -82,7 +82,9 @@ ignore = [
   "SLF001",
 ]
 "src/slop_guard/cli.py" = ["T201"]
+"src/slop_guard/display.py" = ["T201"]
 "src/slop_guard/git.py" = ["S603", "S607"]
+"src/slop_guard/verification/runner.py" = ["S603"]
 "src/slop_guard/git_objects.py" = ["PTH115"]
 "src/slop_guard/junit_gate.py" = ["S314"]
 
@@ -158,3 +160,16 @@ max_file_loc = 350
 max_function_loc = 60
 max_nesting_depth = 4
 max_public_methods = 12
+
+[tool.slop-guard-verification]
+runner = [
+  "uv", "run", "--locked", "pytest", "-q",
+  "--cov=slop_guard", "--cov-report=term", "--cov-report=lcov:{evidence}/coverage.info",
+  "--junitxml={evidence}/junit.xml",
+]
+min_tests = 709
+
+[[tool.slop-guard-verification.areas]]
+id = "engine"
+paths = ["src", "tests", "action.yml"]
+tests = ["test_verify_and_replay_exact_candidate", "test_failed_run_cannot_reuse_reports"]

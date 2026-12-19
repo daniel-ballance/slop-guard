@@ -202,7 +202,7 @@ function verifyDependencyCruiserWithCanary(): void {
   );
 }
 
-function checkConformance(cli: string, formal: boolean) {
+function checkConformance(cli: string, formal: boolean, gates: string[]) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "refsvc-conformance-"));
   try {
     const file = path.join(tmp, "orders.json");
@@ -212,10 +212,12 @@ function checkConformance(cli: string, formal: boolean) {
       { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
     );
     console.log(output.trim().split("\n").at(-1));
-    runStep("Isolated model conformance gate", process.execPath, [
+    publish(file, "conformance.json");
+    runStep("Isolated JUnit, mutation and model evidence gates", process.execPath, [
       cli,
       "check",
       ".",
+      ...gates,
       "--conformance-report",
       file,
     ]);
@@ -225,11 +227,29 @@ function checkConformance(cli: string, formal: boolean) {
 }
 
 const args = new Set(process.argv.slice(2));
+const folder = process.env["SLOP_GUARD_EVIDENCE"];
+function publish(source: string, name: string) {
+  if (folder) fs.copyFileSync(source, path.join(folder, name));
+}
+
+if (args.has("--planned")) {
+  const plan = z
+    .object({
+      gates: z.array(z.string()),
+      checks: z.array(z.string()),
+      areas: z.record(z.string(), z.unknown()),
+    })
+    .parse(JSON.parse(process.env["SLOP_GUARD_PLAN"] ?? ""));
+  if (plan.checks.length) args.add("--live");
+  if (plan.gates.includes("mutation")) args.add("--mutate");
+  if (Object.hasOwn(plan.areas, "formal")) args.add("--formal");
+}
 const slopGuardCli = resolveSlopGuardCli();
 const junitPath = path.join(ROOT, "reports", "junit.xml");
 fs.mkdirSync(path.dirname(junitPath), { recursive: true });
 
 runStep("Isolated slop-guard-ts static check", process.execPath, [slopGuardCli, "check", "."]);
+runStep("Check model inputs", process.execPath, ["scripts/conformance/main.ts", "--check-inputs"]);
 runStep("Build server + strict React Compiler UI", "pnpm", ["run", "build"]);
 runStep("TypeScript 7 strict typecheck", "pnpm", ["run", "typecheck"]);
 verifyTscFullCoverage();
@@ -241,40 +261,47 @@ runStep("Vitest unit/property/integration/UI + coverage + JUnit", "pnpm", [
   "exec",
   "vitest",
   "run",
-  "--coverage",
+  "--coverage.enabled",
+  "--coverage.reporter=text",
+  "--coverage.reporter=lcov",
   "--reporter=default",
   "--reporter=junit",
   `--outputFile.junit=${junitPath}`,
 ]);
-runStep("Isolated slop-guard-ts JUnit gate", process.execPath, [
-  slopGuardCli,
-  "check",
-  ".",
-  "--junit",
-  junitPath,
-  "--min-tests",
-  "10",
-]);
+publish(junitPath, "junit.xml");
+publish(path.join(ROOT, "coverage/lcov.info"), "coverage.info");
+const gates = ["--junit", junitPath, "--min-tests", "10"];
 
-if (args.has("--live")) {
+function verifyLive() {
+  const dir = path.join(ROOT, "artifacts", "live");
+  const previous = new Set(fs.existsSync(dir) ? fs.readdirSync(dir) : []);
   runStep("Live verification harness", process.execPath, [
     path.join(ROOT, "scripts", "verify-live.ts"),
   ]);
+  if (!folder) return;
+  const [id] = z
+    .tuple([z.string()])
+    .parse(fs.readdirSync(dir).filter((name) => !previous.has(name)));
+  const flow = z.object({ id: z.string().regex(/^[a-z0-9-]+$/), ok: z.literal(true) });
+  const report = z
+    .object({ runId: z.literal(id), ok: z.literal(true), flows: z.array(flow) })
+    .parse(JSON.parse(fs.readFileSync(path.join(dir, id, "report.json"), "utf8")));
+  const cases = report.flows.map((f) => '<testcase name="' + f.id + '"/>');
+  fs.writeFileSync(
+    path.join(folder, "checks.xml"),
+    '<testsuite name="live">' + cases.join("") + "</testsuite>",
+  );
 }
+
+if (args.has("--live")) verifyLive();
 
 if (args.has("--mutate")) {
   runStep("Stryker 10 domain mutation testing", "pnpm", ["run", "mutate"]);
-  runStep("Isolated slop-guard-ts Stryker gate", process.execPath, [
-    slopGuardCli,
-    "check",
-    ".",
-    "--stryker-report",
-    path.join(ROOT, "reports", "mutation", "mutation.json"),
-    "--stryker-min-score",
-    "0.85",
-  ]);
+  const report = path.join(ROOT, "reports", "mutation", "mutation.json");
+  publish(report, "stryker.json");
+  gates.push("--stryker-report", report, "--stryker-min-score", "0.85");
 }
 
-checkConformance(slopGuardCli, args.has("--formal"));
+checkConformance(slopGuardCli, args.has("--formal"), gates);
 
 console.log("\nALL CHECKS PASSED.");

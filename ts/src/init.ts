@@ -14,14 +14,23 @@ import {
 } from "./config.ts";
 import { initialInventory } from "./init-inventory.ts";
 import { DEFAULT_EXCLUDE_PATHS } from "./config-defaults.ts";
-import { isRecord } from "./syntax.ts";
 
 export interface InitAction {
   readonly relPath: string;
+
   readonly kind: "create" | "update";
 }
 
+interface Preview extends InitAction {
+  readonly content: string;
+}
+
+export function applyInit(root: string, options: InitOptions = {}): readonly InitAction[] {
+  return initialize(root, options).map(({ relPath, kind }) => ({ relPath, kind }));
+}
+
 export interface InitOptions {
+  readonly profile?: string;
   readonly dryRun?: boolean;
   readonly includeGithub?: boolean;
   readonly enableReact?: boolean;
@@ -51,14 +60,22 @@ function formatTomlList(items: readonly string[]): string {
   return `[${items.map((item) => JSON.stringify(item)).join(", ")}]`;
 }
 
+function fallbackRoots(root: string) {
+  const scripts = fs
+    .readdirSync(root)
+    .filter((p) => /\.(?:[cm]?[jt]sx?|svelte)$/.test(p) && !/\.(?:config|test|spec|d)\./.test(p));
+  return scripts.length ? scripts.toSorted() : ["src"];
+}
+
 function renderSlopGuardToml(
   root: string,
   members: readonly string[],
   enableReact: boolean,
+  profile: string,
 ): string {
   const { sources, configs, declarations } = initialInventory(root);
   const sourceRoots = [...detectSourceRoots(root, members), ...sources];
-  const effectiveSourceRoots = sourceRoots.length > 0 ? sourceRoots : ["src"];
+  const effectiveSourceRoots = sourceRoots.length > 0 ? sourceRoots : fallbackRoots(root);
   const effectiveTests = detectTestRoots(root, members);
   const hasDualLockfiles =
     fs.existsSync(path.join(root, "pnpm-lock.yaml")) &&
@@ -84,6 +101,7 @@ function renderSlopGuardToml(
     "max_nesting_depth = 4",
     "max_public_methods = 12",
   ];
+  addConventions(lines, profile);
   addInventory(lines, configs, declarations);
   if (hasDualLockfiles) {
     lines.push('authoritative_lockfile = "pnpm-lock.yaml"');
@@ -157,38 +175,29 @@ function planConfigAction(
   root: string,
   members: readonly string[],
   reactEnabled: boolean,
-  dryRun: boolean,
-): InitAction | null {
+  options: InitOptions,
+): Preview | null {
   const configPath = path.join(root, "slop-guard.toml");
   const existing = readOptional(configPath);
-  if (existing === null) {
-    if (!dryRun) {
-      fs.writeFileSync(configPath, renderSlopGuardToml(root, members, reactEnabled), {
-        flag: "wx",
-      });
-    }
-    return { relPath: "slop-guard.toml", kind: "create" };
+  if (existing !== null && "ts" in parseToml(existing)) return null;
+  const section = renderSlopGuardToml(root, members, reactEnabled, options.profile ?? "strict");
+  const separator =
+    existing === null || existing.endsWith("\n\n") ? "" : existing.endsWith("\n") ? "\n" : "\n\n";
+  const content = separator + section;
+  if (!options.dryRun) {
+    if (existing === null) fs.writeFileSync(configPath, content, { flag: "wx" });
+    else replaceFile(configPath, existing + content);
   }
-  const parsed = parseToml(existing);
-  if (isRecord(parsed) && "ts" in parsed) {
-    return null;
-  }
-  if (!dryRun) {
-    const separator = existing.endsWith("\n\n") ? "" : existing.endsWith("\n") ? "\n" : "\n\n";
-    replaceFile(
-      configPath,
-      `${existing}${separator}${renderSlopGuardToml(root, members, reactEnabled)}`,
-    );
-  }
-  return { relPath: "slop-guard.toml", kind: "update" };
+  return { relPath: "slop-guard.toml", kind: existing === null ? "create" : "update", content };
 }
 
 /**
  * Plan and optionally apply idempotent `slop-guard-ts init` file creations or polyglot `[ts]` appends.
  */
-export function applyInit(root: string, options: InitOptions = {}): readonly InitAction[] {
+export function initialize(root: string, options: InitOptions = {}): readonly Preview[] {
   if (fs.realpathSync(root) !== path.resolve(root))
     throw new Error(`Refusing to initialize through a symlink in '${root}'.`);
+  validateOptions(options);
   const dryRun = options.dryRun ?? false;
   const includeGithub = options.includeGithub ?? false;
   const wfRel = ".github/workflows/slop-guard-ts.yml";
@@ -199,9 +208,9 @@ export function applyInit(root: string, options: InitOptions = {}): readonly Ini
   const pkgJson = readOptional(path.join(root, "package.json"));
   const members = detectWorkspaceMembers(root, wsYaml, pkgJson);
   const reactEnabled = options.enableReact ?? detectReactInWorkspace(root, members);
-  const actions: InitAction[] = [];
+  const actions: Preview[] = [];
 
-  const configAction = planConfigAction(root, members, reactEnabled, dryRun);
+  const configAction = planConfigAction(root, members, reactEnabled, options);
   if (configAction !== null) {
     actions.push(configAction);
   }
@@ -209,11 +218,12 @@ export function applyInit(root: string, options: InitOptions = {}): readonly Ini
   if (includeGithub) {
     const wfPath = path.join(root, wfRel);
     if (!fs.existsSync(wfPath)) {
-      actions.push({ relPath: wfRel, kind: "create" });
+      const content = renderGithubWorkflow(nodeVersion);
+      actions.push({ relPath: wfRel, kind: "create", content });
       if (!dryRun) {
         fs.mkdirSync(path.dirname(wfPath), { recursive: true });
         checkDestination(root, wfRel);
-        fs.writeFileSync(wfPath, renderGithubWorkflow(nodeVersion), { flag: "wx" });
+        fs.writeFileSync(wfPath, content, { flag: "wx" });
       }
     }
   }
@@ -227,4 +237,44 @@ function addInventory(lines: string[], configs: string[], declarations: string[]
     lines.push(`exclude_paths = ${formatTomlList([...DEFAULT_EXCLUDE_PATHS, ...declarations])}`);
     lines.push(`extra_protected_paths = ${formatTomlList(declarations)}`);
   }
+}
+
+function addConventions(lines: string[], profile: string) {
+  if (profile === "integrity")
+    lines.push(
+      "disabled_rules = " +
+        formatTomlList([
+          "no-comments",
+          "no-jsx-inline-comment",
+          "no-junk-drawer-module",
+          "max-file-loc",
+          "max-test-file-loc",
+          "max-function-loc",
+          "max-class-methods",
+          "max-nesting-depth",
+        ]),
+    );
+}
+
+function validateOptions(options: InitOptions) {
+  if (options.profile && !["strict", "integrity"].includes(options.profile))
+    throw new Error("Choose --profile strict or integrity.");
+}
+
+export function adoptionNotes(root: string, actions: readonly Preview[]) {
+  const warnings = actions.length
+    ? [
+        "Have an owner review all proposed inputs. The protected check uses base policy until approval.",
+      ]
+    : [];
+  if (actions.some((a) => a.relPath.endsWith(".yml")))
+    warnings.push(
+      "Generated CI runs static checks only. Configure project execution and evidence separately.",
+    );
+  if (
+    actions.some((a) => a.content.includes('source_roots = ["src"]')) &&
+    !fs.existsSync(path.join(root, "src"))
+  )
+    warnings.push("No sources found. Create src/ or specify source_roots before checking.");
+  return warnings;
 }

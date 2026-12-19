@@ -29,7 +29,7 @@ def module_parts(rel: str, config: SlopGuardConfig) -> tuple[str, ...]:
         key=lambda p: len(p.parts),
         default=Path(),
     )
-    base = root.parent if root.as_posix() in config.package_roots else root
+    base = root.parent if root == path or root.as_posix() in config.package_roots else root
     return path.relative_to(base).with_suffix("").parts
 
 

@@ -39,3 +39,44 @@ forbid = ["src/services", "src/interfaces", "src/bootstrap"]
 name = "clients-no-db-or-services"
 from = ["src/clients"]
 forbid = ["src/db", "src/services", "src/interfaces", "src/bootstrap"]
+
+[ts-verification]
+runner = ["node", "scripts/check.ts", "--planned"]
+min_tests = 10
+mutation_score = 0.85
+
+[[ts-verification.areas]]
+id = "service"
+paths = ["src", "scripts", "tests"]
+tests = ["HTTP API, SQLite migrations, two-phase CAS ownership, and restart persistence > creates, lists within query budget, enforces both SQL CAS predicates (status & version), and persists across restart"]
+
+[[ts-verification.areas]]
+id = "api"
+paths = ["src/interfaces/api"]
+tests = ["HTTP API, SQLite migrations, two-phase CAS ownership, and restart persistence > handles migration rollback, missing UI bundle, unexpected 500s, CAS conflict races, and API client error payloads"]
+checks = ["http-crud-and-validation"]
+
+[[ts-verification.areas]]
+id = "ui"
+paths = ["src/interfaces/ui"]
+tests = ["React 19 Order Desk UI > renders empty state, surfaces server errors in an accessible alert, creates an order, and confirms it"]
+checks = ["browser-desktop-and-mobile-axe", "bundle-budget"]
+
+[[ts-verification.areas]]
+id = "persistence"
+paths = ["src/db", "src/services", "migrations"]
+tests = ["HTTP API, SQLite migrations, two-phase CAS ownership, and restart persistence > reserves durable CAS ownership before fulfillment dispatch so concurrent confirm+confirm and confirm+cancel dispatch at most once, and rolls back on failure"]
+checks = ["concurrent-cas-and-restart"]
+needs = ["formal"]
+
+[[ts-verification.areas]]
+id = "domain"
+paths = ["src/domain"]
+tests = ["property and stateful invariants for orders > preserves non-negative bounded pricing invariants across arbitrary quantities and prices", "domain order pricing and two-phase CAS state machine > calculates exact pricing with and without the 10-unit volume discount and rejects invalid inputs"]
+gates = ["mutation"]
+needs = ["formal"]
+
+[[ts-verification.areas]]
+id = "formal"
+paths = ["verification", "scripts/conformance"]
+gates = ["conformance"]

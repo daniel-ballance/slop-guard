@@ -2,6 +2,8 @@
 
 Concrete implementation spec for [CONCEPT.md](./CONCEPT.md) targeting **TypeScript 7 (native Go `tsc`) + Node.js 26 + pnpm 12 + VoidZero/Oxc Rust tooling** with **optional React 19 + React Compiler** support, 100% self-hosted.
 
+See the [change verification contract](./VERIFICATION.md) and [reference area policy](./reference-ts/slop-guard.toml) for the mapping from a Git diff to required tests, coverage, live checks and deeper verification.
+
 > **Status:** Empirically validated against Node.js 26.15.0, pnpm 12.29.0, TypeScript 7.0.2, Oxc (`oxc-parser`, `oxlint`, `oxlint-tsgolint`, `oxfmt`), Knip 6, Vitest 5, Stryker 10, Hono 5, Zod 4, Vite 8, React 19, and OpenTelemetry SDK Node 0.302. Every toolchain caveat below reflects live probe results rather than documentation assumptions.
 
 ---

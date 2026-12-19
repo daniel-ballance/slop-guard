@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from slop_guard.findings import Finding
 
-SKIPPED_STATUSES = frozenset({"skipped", "notrun", "disabled", "ignored"})
+SKIPPED_STATUSES = frozenset({"skipped", "notrun", "disabled", "ignored", "todo", "pending"})
 FAILED_STATUSES = frozenset({"failed", "failure"})
-ERROR_STATUSES = frozenset({"error", "errored"})
+ERROR_STATUSES = frozenset({"error", "errored", "cancelled", "canceled"})
 FAILURE_TAGS = frozenset({"failure", "flakyfailure", "rerunfailure"})
 ERROR_TAGS = frozenset({"error", "flakyerror", "rerunerror"})
 
@@ -29,6 +29,7 @@ class JUnitSummary:
         return {
             "tests": self.tests,
             "skipped": self.skipped,
+            "executed": max(0, self.tests - self.skipped),
             "failures": self.failures,
             "errors": self.errors,
         }
@@ -73,14 +74,17 @@ def _classify_testcase(elem: ET.Element) -> tuple[bool, int, bool]:
     errored = False
     for child in elem:
         local = _local_tag(child.tag)
-        if local == "skipped":
+        if local in SKIPPED_STATUSES:
             skipped = True
         elif local in FAILURE_TAGS:
             failed += 1
         elif local in ERROR_TAGS:
             errored = True
-    statuses = {elem.attrib.get(key, "").strip().lower() for key in ("status", "result")}
-    skipped |= bool(statuses & SKIPPED_STATUSES)
+    statuses = {elem.attrib.get(key, "").strip().lower() for key in ("status", "result", "outcome")}
+    skipped |= bool(statuses & SKIPPED_STATUSES) or any(
+        elem.get(attr, "0").strip().lower() not in {"0", "false"}
+        for attr in ("skipped", "disabled", "todo", "pending")
+    )
     failed = max(failed, int(bool(statuses & FAILED_STATUSES)))
     errored |= bool(statuses & ERROR_STATUSES)
     return skipped, failed, errored
@@ -196,14 +200,14 @@ def _evaluate_suite(
 ) -> _SubtreeCounts:
     totals = _tally_direct_testcases(elem, xml_name, findings, seen_ids)
     disabled = _parse_header_attr(elem, "disabled", xml_name, findings)
-    statuses = {elem.attrib.get(key, "").strip().lower() for key in ("status", "result")}
+    statuses = {elem.attrib.get(key, "").strip().lower() for key in ("status", "result", "outcome")}
     totals.skipped += int(bool(statuses & SKIPPED_STATUSES))
     totals.failures += int(bool(statuses & FAILED_STATUSES))
     totals.errors += int(bool(statuses & ERROR_STATUSES))
     totals.skipped += disabled or 0
     for child in elem:
         local = _local_tag(child.tag)
-        if local == "skipped":
+        if local in SKIPPED_STATUSES:
             totals.skipped += 1
         elif local in ERROR_TAGS:
             totals.errors += 1
@@ -283,6 +287,7 @@ def evaluate_junit_xml(
     junit_path: Path,
     *,
     min_tests: int = 1,
+    names: list[str] | None = None,
 ) -> tuple[JUnitSummary, list[Finding]]:
     """Structurally verify JUnit XML: no DOCTYPE, matching counts, zero skips/failures, floor."""
     root, load_errors = _load_junit_root(junit_path)
@@ -290,7 +295,10 @@ def evaluate_junit_xml(
         return JUnitSummary(tests=0, skipped=0, failures=0, errors=0), load_errors
 
     findings: list[Finding] = []
-    totals = _evaluate_suite(root, junit_path.name, findings, set())
+    identities: set[tuple[str, str]] = set()
+    totals = _evaluate_suite(root, junit_path.name, findings, identities)
+    if names is not None:
+        names.extend(name for _, name in identities)
     summary = JUnitSummary(
         tests=totals.tests,
         skipped=totals.skipped,
@@ -298,4 +306,15 @@ def evaluate_junit_xml(
         errors=totals.errors,
     )
     _validate_junit_floors(summary, junit_path.name, min_tests, findings)
+    if summary.skipped or summary.failures or summary.errors:
+        failed = [
+            tc.get("name", "?")
+            for tc in root.iter()
+            if _local_tag(tc.tag) == "testcase" and any(_classify_testcase(tc))
+        ]
+        if failed:
+            findings = [
+                replace(item, message=f"{item.message} Cases: {', '.join(failed[:5])}")
+                for item in findings
+            ]
     return summary, findings

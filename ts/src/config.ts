@@ -2,6 +2,7 @@
  * Configuration and waiver loading for slop-guard-ts (including immutable base reads).
  */
 
+import { parseVerification } from "./verification-policy.ts";
 import { parseCopies } from "./checks/generated-copies.ts";
 import { APPROVAL_FILE } from "./approval-record.ts";
 import fs from "node:fs";
@@ -83,6 +84,8 @@ function extractTsSection(configText: string | null): Record<string, unknown> | 
   }
   const parsed = parseToml(configText);
   if (!isRecord(parsed) || !("ts" in parsed)) {
+    if (isRecord(parsed) && "ts-verification" in parsed)
+      throw new Error("Verification requires a static policy in the same file.");
     return null;
   }
   const tsVal = parsed["ts"];
@@ -94,6 +97,10 @@ function extractTsSection(configText: string | null): Record<string, unknown> | 
       throw new Error(`Unknown configuration key '[ts].${key}' in slop-guard.toml.`);
     }
   }
+  if ("ts-verification" in parsed) {
+    if ("verification" in tsVal) throw new Error("Duplicate verification policy.");
+    return { ...tsVal, verification: parsed["ts-verification"] };
+  }
   return tsVal;
 }
 
@@ -104,6 +111,7 @@ function resolveRequiredVersion(ts: Record<string, unknown>): string | null {
 
 function buildNumericAndFlagConfig(ts: Record<string, unknown>) {
   return {
+    verification: parseVerification(ts["verification"]),
     authoritativeLockfile: parseAuthoritativeLockfile(ts["authoritative_lockfile"]),
     react: asBool(ts["react"], false, "react"),
     reactCompiler: asBool(ts["react_compiler"], false, "react_compiler"),

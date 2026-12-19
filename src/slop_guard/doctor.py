@@ -64,7 +64,7 @@ def run_doctor(root: Path, config: SlopGuardConfig | None = None) -> DoctorRepor
     warnings = [
         f"Missing configured root: {p}"
         for p in (*resolved.source_roots, *resolved.test_roots)
-        if not (root / p).is_dir()
+        if not (root / p).is_dir() and not (p in resolved.source_roots and (root / p).is_file())
     ]
     warnings.extend(
         f"Review {p}/pyproject.toml before adding it to allowed_tool_configs."

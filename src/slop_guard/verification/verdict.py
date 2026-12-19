@@ -1,0 +1,163 @@
+"""Reconcile evidence against a freshly computed verification plan."""
+
+import json
+import tempfile
+from pathlib import Path
+
+from slop_guard.config import load_config
+from slop_guard.findings import Finding
+from slop_guard.gates import GateConfig, run_optional_gates
+from slop_guard.git import rev_parse_commit
+from slop_guard.junit_gate import evaluate_junit_xml
+from slop_guard.ratchet import evaluate_check
+from slop_guard.verification.coverage import check_coverage
+from slop_guard.verification.plan import Plan, build_plan
+from slop_guard.verification.runner import collect, receipt_path, replay
+
+
+def _regressions(plan: Plan, raw: str) -> list[str]:
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get("base_sha") != plan["base_sha"]:
+        return ["Expected regression evidence from the merge base."]
+    failures = data.get("failures")
+    if not isinstance(failures, dict):
+        return ["Missing base assertion failures."]
+    errors = []
+    for name, expected in plan["regressions"]:
+        failure = failures.get(name)
+        if (
+            not isinstance(failure, dict)
+            or failure.get("kind") != "assertion"
+            or (not isinstance(failure.get("message"), str) or expected not in failure["message"])
+        ):
+            errors.append(f"{name} must fail on the base with assertion {expected!r}.")
+    return errors
+
+
+def _evaluate(
+    root: Path,
+    folder: Path,
+    plan: Plan,
+    approved: tuple[str, ...],
+) -> tuple[list[str], dict[str, object]]:
+    errors: list[str] = []
+    observed: dict[str, object] = {}
+    for key, names, minimum in (
+        ("junit", plan["tests"], plan["min_tests"]),
+        ("checks", plan["checks"], 1),
+    ):
+        report = folder / f"{key}.xml"
+        if report.is_file():
+            actual: list[str] = []
+            summary, findings = evaluate_junit_xml(report, min_tests=minimum, names=actual)
+            observed[key] = {**summary.to_dict(), "cases": sorted(actual)}
+            errors.extend(f.format() for f in findings)
+            errors.extend(
+                f"Expected exactly one {key} case named {n!r}."
+                for n in names
+                if actual.count(n) != 1
+            )
+    coverage = folder / "coverage.info"
+    if coverage.is_file():
+        issues, observed["coverage"] = check_coverage(
+            root,
+            coverage.read_text(),
+            plan["lines"],
+            branches="branches" in plan["gates"],
+        )
+        errors.extend(issues)
+    red = folder / "regressions.json"
+    if red.is_file():
+        errors.extend(_regressions(plan, red.read_text()))
+    findings: list[Finding] = []
+    mutation = folder / "mutation.txt"
+    conformance = folder / "conformance.json"
+    gates = GateConfig(
+        (),
+        str(mutation) if mutation.exists() else None,
+        plan["mutation_score"],
+        str(conformance) if conformance.exists() else None,
+    )
+    observed.update(
+        run_optional_gates(gates, findings, root=root, base=plan["policy_sha"], approved=approved)
+    )
+    errors.extend(f.format() for f in findings)
+    return errors, observed
+
+
+def verify_change(
+    root: Path, command: str, base: str, receipt: str | None, *, full: bool = False
+) -> dict[str, object]:
+    tip = rev_parse_commit(root, base)
+    result = evaluate_check(root, base_ref=tip, protect_configs=True)
+    config = load_config(root, base_ref=tip)
+    plan = build_plan(root, config, tip, result.base_sha or tip, full=full)
+    payload = result.to_dict()
+    payload.update(schema_version=1, command=command, plan=plan)
+    errors: list[str] = []
+    if config.verification.areas and plan["unmapped"]:
+        errors.append("Owner classification needed for " + ", ".join(plan["unmapped"]))
+    if plan["reports"] and not plan["runner"]:
+        errors.append("Configure verification.runner in the reviewed base policy.")
+    if command != "plan" and plan["runner"] and (plan["reports"] or plan["areas"]):
+        path = receipt_path(root, receipt, plan)
+        payload["receipt"] = str(path)
+        if command == "verify":
+            collect(root, path, plan)
+            if build_plan(root, config, tip, result.base_sha or tip, full=full) != plan:
+                errors.append("Candidate changed during verification. Rerun verify.")
+        with tempfile.TemporaryDirectory() as raw:
+            folder = Path(raw)
+            problems, digests = replay(path, plan, folder)
+            errors.extend(problems)
+            try:
+                issues, observed = _evaluate(root, folder, plan, result.config_changes_allowed)
+            except (ValueError, SyntaxError) as exc:
+                issues, observed = [f"Invalid verification report or source. {exc}"], {}
+            errors.extend(issues)
+            payload.update(observed=observed, report_sha256=digests)
+    payload.update(ok=result.ok and not errors, missing=errors)
+    return payload
+
+
+def render(payload: dict[str, object]) -> str:
+    plan = payload["plan"]
+    if not isinstance(plan, dict):
+        raise TypeError
+    status = "PLANNED" if payload["command"] == "plan" else "PASS"
+    rows = [
+        (
+            f"{status if payload['ok'] else 'INCOMPLETE'}  {len(plan['changed'])} changed paths"
+            f"  ·  policy {plan['policy_sha'][:10]}  ·  base {plan['base_sha'][:10]}"
+        )
+    ]
+    rows.extend(f"{name} ← {', '.join(scope)}" for name, scope in plan["areas"].items())
+    rows.extend(
+        f"{key}  " + ", ".join(plan[key])
+        for key in ("reports", "tests", "checks", "gates")
+        if plan[key]
+    )
+    if plan["inactive_areas"]:
+        rows.append("No matching change or dependency  " + ", ".join(plan["inactive_areas"]))
+    observed = payload.get("observed")
+    if isinstance(observed, dict):
+        for name in ("junit", "checks"):
+            summary = observed.get(name)
+            if isinstance(summary, dict):
+                rows.append(
+                    f"{name}  {summary['executed']} executed · {summary['skipped']} skipped"
+                )
+    if not plan["reports"]:
+        rows.append("Static checks only. No report requirements matched.")
+    for name, spans in plan["lines"].items():
+        rows.append(f"coverage  {name}  " + ", ".join(f"{a}-{b}" for a, b in spans))
+    for key in ("violations", "missing"):
+        issues = payload[key]
+        if isinstance(issues, list):
+            rows.extend(
+                f"FAIL  {item['path']}  {item['message']}"
+                if isinstance(item, dict)
+                else f"FAIL  {item}"
+                for item in issues
+            )
+    return "\n".join(rows)

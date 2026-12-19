@@ -213,23 +213,75 @@ function checkApproval(root: string, context: Base, changes: readonly Finding[])
     const { config, changes: rows } = verificationDiff(root, context);
     const expected = approvalFor(rows);
     const required = changes.map((change) => change.path);
-    if (!matchesApproval(record, expected, required)) return denied(mismatch);
+    if (!matchesApproval(record, expected, required))
+      return denied(changes.every((f) => f.reason === "upstream_only") ? undefined : mismatch);
     return { approved: { config, paths: expected.paths }, blocking: [] };
   } catch {
     return denied();
   }
 }
 
+function describeChanges(
+  root: string,
+  context: Base,
+  findings: readonly Finding[],
+  rows: readonly { path: string; base: string; head: string }[],
+) {
+  const ancestor =
+    context.baseSha !== context.commit && rows.length
+      ? approvalObjects(root, context.baseSha).rows(rows.map((row) => row.path))
+      : [];
+  return rows.flatMap((row, i) => {
+    const f = findings[i];
+    if (!f) return [];
+    const change = row.base === "-" ? "added" : row.head === "-" ? "removed" : "modified";
+    if (ancestor[i]?.base === row.head)
+      return [
+        {
+          ...f,
+          change,
+          reason: "upstream_only",
+          message:
+            "This path changed only on the target branch. Your copy matches the common ancestor. Sync your branch and rerun the check.",
+        },
+      ];
+    return [{ ...f, change, reason: "protected_change" }];
+  });
+}
+
+const policyInput = (f: Finding) =>
+  f.reason === "protected_change" && ["slop-guard.toml", "waivers.toml"].includes(f.path);
+
+function proposedPolicy(root: string, findings: readonly Finding[]) {
+  if (!findings.some(policyInput)) return findings;
+  try {
+    loadConfig(root);
+    return findings;
+  } catch (error: unknown) {
+    return findings.map((f) =>
+      policyInput(f)
+        ? {
+            ...f,
+            reason: "invalid_proposal",
+            message:
+              "Proposed policy is invalid. " + String(error) + ". Fix it before owner review.",
+          }
+        : f,
+    );
+  }
+}
+
 function selectBase(root: string, ref: string, options: CheckOptions) {
   const context = loadBase(root, ref);
   const { base, commit, baseSha } = context;
-  const { findings } = checkProtectedConfigChanges(root, commit, base, {
+  const { findings, rows } = checkProtectedConfigChanges(root, commit, base, {
     protectConfigs: Boolean(options.protectConfigs),
     visibility: context.visibility,
     objects: context.objects,
     head: null,
   });
-  const { approved, blocking } = checkApproval(root, context, findings);
+  const changes = describeChanges(root, context, findings, rows);
+  const { approved, blocking } = checkApproval(root, context, changes);
   const config = approved?.config ?? base;
   const visibility = approved ? diskVisibility(root, commit, true) : context.visibility;
   const policy: PolicySelection = {
@@ -246,7 +298,7 @@ function selectBase(root: string, ref: string, options: CheckOptions) {
     config,
     diskExclusions(root, config, visibility),
   );
-  return { policy, blocking: [...blocking, ...uncovered], visibility };
+  return { policy, blocking: [...proposedPolicy(root, blocking), ...uncovered], visibility };
 }
 
 function uncoveredChanges(

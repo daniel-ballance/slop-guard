@@ -2,6 +2,7 @@
  * Shared oxc-parser wrapper, line lookup index, and typed ESTree/TS AST traversal helpers.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { parseSync } from "oxc-parser";
 import { extractSvelteTypeScript } from "./svelte.ts";
 
@@ -112,6 +113,21 @@ export function offsetToLine(lineStarts: readonly number[], offset: number): num
  * Parse a TypeScript/TSX/JS/Svelte-TS source file with oxc-parser including semantic syntax checks.
  */
 export function parseSource(relPath: string, text: string): ParsedSource {
+  const cache = comparison.getStore();
+  const prior = cache?.get(relPath);
+  if (prior?.input === text) return prior.parsed;
+  const parsed = parseText(relPath, text);
+  cache?.set(relPath, { input: text, parsed });
+  return parsed;
+}
+
+const comparison = new AsyncLocalStorage<Map<string, { input: string; parsed: ParsedSource }>>();
+
+export function reuseParses<T>(check: () => T): T {
+  return comparison.run(new Map(), check);
+}
+
+function parseText(relPath: string, text: string): ParsedSource {
   const isSvelte = relPath.toLowerCase().endsWith(".svelte");
   const effectiveText = isSvelte ? (extractSvelteTypeScript(text) ?? "") : text;
   const parsePath = isSvelte ? `${relPath}.ts` : relPath;

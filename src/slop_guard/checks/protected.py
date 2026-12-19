@@ -15,6 +15,7 @@ from slop_guard.git import (
     git_diff_changed_paths,
     git_show_optional_at_commit,
     git_top_level,
+    resolve_merge_base,
     untracked_protected_paths,
 )
 from slop_guard.git_objects import (
@@ -89,6 +90,7 @@ class ProtectedPath:
     base: str
     head: str
     is_policy: bool = False
+    upstream_only: bool = False
 
 
 def _extended_protected_paths(
@@ -183,6 +185,7 @@ def collect_protected_paths(
     lookup_dir = top if top is not None else root
     file_mode = git_core_file_mode(lookup_dir) if candidates else None
     entries: list[ProtectedPath] = []
+    ancestor = resolve_merge_base(root, base_sha) if candidates else base_sha
     ordered = sorted(candidates.items(), key=lambda pair: pair[0].encode("utf-8"))
     for display_path, repo_path in ordered:
         base_entry = git_entry_at_commit(lookup_dir, base_sha, repo_path)
@@ -196,6 +199,8 @@ def collect_protected_paths(
                 base=base_entry,
                 head=head_entry,
                 is_policy=display_path in policy,
+                upstream_only=ancestor != base_sha
+                and git_entry_at_commit(lookup_dir, ancestor, repo_path) == head_entry,
             )
         )
     return tuple(entries)
@@ -219,9 +224,14 @@ def build_protected_findings(
             path=entry.path,
             line=1,
             fingerprint=entry.path,
+            change="added" if entry.base == "-" else "removed" if entry.head == "-" else "modified",
+            reason="upstream_only" if entry.upstream_only else "protected_change",
             blocking=True,
             message=(
-                adoption
+                "This path changed only on the target branch. Your copy matches the common "
+                "ancestor. Sync your branch and rerun the check."
+                if entry.upstream_only
+                else adoption
                 if entry.is_policy and config.policy_path is None and _new_policy(root / entry.path)
                 else f"Protected path {entry.path!r} changed. Revert, or have an owner review it, "
                 "run `slop-guard approve --base <ref>` at a terminal, "

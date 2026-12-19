@@ -233,3 +233,36 @@ max_function_loc = 60
 max_nesting_depth = 4
 max_public_methods = 12
 max_shim_files = 3
+
+[tool.slop-guard-verification]
+runner = ["uv", "run", "--locked", "python", "scripts/check.py", "--planned"]
+min_tests = 18
+
+[[tool.slop-guard-verification.areas]]
+id = "service"
+paths = ["src", "scripts", "tests"]
+tests = ["test_api_lifespan_order_flow_versioning_and_query_budget"]
+
+[[tool.slop-guard-verification.areas]]
+id = "domain"
+paths = ["src/refsvc/domain"]
+needs = ["formal"]
+tests = ["test_discount_is_bounded_and_monotonic"]
+gates = ["mutation"]
+
+[[tool.slop-guard-verification.areas]]
+id = "persistence"
+paths = ["migrations", "src/refsvc/db", "src/refsvc/services"]
+needs = ["formal"]
+tests = ["test_concurrent_transitions_allow_exactly_one_winner", "test_alembic_single_head_upgrade_downgrade_and_no_drift"]
+checks = ["order_race_and_restart"]
+
+[[tool.slop-guard-verification.areas]]
+id = "delivery"
+paths = ["src/refsvc/interfaces", "src/refsvc/bootstrap"]
+checks = ["order_create_and_fetch", "web_ui_playwright_cdp", "cli_tmux_pty"]
+
+[[tool.slop-guard-verification.areas]]
+id = "formal"
+paths = ["verification"]
+gates = ["conformance"]

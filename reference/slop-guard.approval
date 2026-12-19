@@ -1,21 +1,12 @@
 # Written by `slop-guard approve`. An owner records approval here; do not edit by hand.
 
 [python]
-digest = "sha256:ec3f798b878fbc8b22cab5cfc8c7aa4a25c7b21c4f82ab72f149965e9e40314f"
+digest = "sha256:c37e0688878a166d9e229725ef5bf2c58d49d0b8ab62ef26300d23bf8233d404"
 paths = [
-    "../.github/CODEOWNERS",
     "../.github/workflows/ci.yml",
+    "../pyproject.toml",
     "../tach.toml",
     "pyproject.toml",
     "scripts/check.py",
-    "tests/test_guardrails.py",
-    "verification/conformance/__main__.py",
-    "verification/conformance/adapter.py",
-    "verification/conformance/explore.py",
-    "verification/conformance/graph.py",
-    "verification/conformance/negative.py",
-    "verification/conformance/orders.json",
-    "verification/conformance/replay.py",
     "verification/manifest.json",
-    "verification/run_tla.py",
 ]

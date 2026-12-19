@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tempfile
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -13,6 +13,7 @@ from packaging.version import Version
 
 from slop_guard.approval import resolve_protected_changes
 from slop_guard.checks import inspect_trust
+from slop_guard.checks.source import SourceChecks
 from slop_guard.config import Waiver, load_config
 from slop_guard.findings import Finding
 from slop_guard.git import (
@@ -159,18 +160,33 @@ def _index_base_findings(
     return base_metrics, base_counts
 
 
-def _match_metric_finding(metric_value: int, slots: list[_BaseMetricSlot] | None) -> bool:
-    if slots is None or not slots:
-        return False
+def _match_metric_finding(
+    item: Finding, metric_value: int, slots: list[_BaseMetricSlot]
+) -> Finding | None:
     for slot in slots:
         if not slot.consumed and metric_value <= slot.ceiling:
             slot.consumed = True
-            return True
+            return None
     for slot in slots:
         if not slot.consumed and not slot.worsened:
             slot.worsened = True
+            if len(slots) == 1:
+                previous = slot.ceiling
+                return replace(
+                    item,
+                    previous=previous,
+                    reason="growth",
+                    message=(
+                        f"{item.message} {previous} → {metric_value} (+{metric_value - previous}). "
+                        f"Keep this change at or below {previous}."
+                    ),
+                )
             break
-    return False
+    return replace(
+        item,
+        reason="unmatched",
+        message=(f"{item.message} No unique unused allowance matched this entity."),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,10 +224,11 @@ def diff_findings(
             continue
         key = item.ratchet_key()
         if item.metric_value is not None:
-            if _match_metric_finding(item.metric_value, base_metrics.get(key)):
+            violation = _match_metric_finding(item, item.metric_value, base_metrics.get(key, []))
+            if violation is None:
                 grandfathered += 1
             else:
-                violations.append(item)
+                violations.append(violation)
         elif remaining_counts[key] > 0:
             remaining_counts[key] -= 1
             grandfathered += 1
@@ -237,6 +254,26 @@ def diff_findings(
     )
 
 
+def _proposed_policy(root: Path, findings: list[Finding]) -> list[Finding]:
+    inputs = {"slop-guard.toml", "pyproject.toml", "waivers.toml"}
+    if not any(f.path in inputs and f.reason == "protected_change" for f in findings):
+        return findings
+    try:
+        load_config(root)
+    except (ValueError, TypeError, OSError, RecursionError) as exc:
+        return [
+            replace(
+                f,
+                message=f"Proposed policy is invalid. {exc}. Fix it before owner review.",
+                reason="invalid_proposal",
+            )
+            if f.path in inputs and f.reason == "protected_change"
+            else f
+            for f in findings
+        ]
+    return findings
+
+
 def evaluate_check(
     root: Path,
     *,
@@ -260,9 +297,11 @@ def evaluate_check(
             root, base_tip, config, trust, protect_configs=protect_configs
         )
 
+    findings = _proposed_policy(root, findings)
     if mismatch := _check_required_version(config.required_version, config.policy_path):
         findings.append(mismatch)
-    findings.extend(scan_repository(root, config, trust=trust))
+    checks = SourceChecks()
+    findings.extend(scan_repository(root, config, trust=trust, checks=checks))
     if base_tip is None:
         filtered, waived_count = apply_waivers(findings, config.waivers, today=today)
         return RatchetResult(tuple(filtered), 0, 0, waived_count)
@@ -272,7 +311,7 @@ def evaluate_check(
     with tempfile.TemporaryDirectory(prefix="slop-guard-base-") as raw_tmp:
         base_dir = Path(raw_tmp)
         export_git_tree(root, base_sha, base_dir)
-        base_findings = scan_repository(base_dir, config)
+        base_findings = scan_repository(base_dir, config, checks=checks)
 
     return diff_findings(
         base_findings,

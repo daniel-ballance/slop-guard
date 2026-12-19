@@ -75,7 +75,7 @@ async function explore(graph: Edge[]) {
   );
 }
 
-async function generate(file: string, formal: boolean) {
+function verifiedInputs() {
   const raw = fs.readFileSync(manifestPath);
   const {
     areas: [area],
@@ -85,6 +85,11 @@ async function generate(file: string, formal: boolean) {
     files[name] = digest(fs.readFileSync(path.join(root, name)));
     if (files[name] !== hash) throw new Error("Manifest SHA-256 drift on " + name);
   }
+  return { raw, area, files };
+}
+
+async function generate(file: string, formal: boolean) {
+  const { raw, area, files } = verifiedInputs();
   const graph = await loadGraph(formal, false);
   const expected = graph.map((edge) => edge.join(",")).toSorted();
   if (digest(expected.join("\n") + "\n") !== area.conformance.transitions_sha256)
@@ -130,6 +135,7 @@ async function generate(file: string, formal: boolean) {
 }
 
 if (process.argv[2] === "--export-graph") await loadGraph(true, true);
+else if (process.argv[2] === "--check-inputs") verifiedInputs();
 else if (process.argv[2] === "--update") updateHashes();
 else if (process.argv[2] === "--report" && process.argv[3])
   await generate(process.argv[3], process.argv.includes("--formal"));

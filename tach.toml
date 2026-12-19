@@ -41,6 +41,7 @@ depends_on = []
 [[modules]]
 path = "slop_guard.config"
 depends_on = [
+  "slop_guard.requirements",
   "slop_guard.controls",
   "slop_guard.defaults",
   "slop_guard.discovery",
@@ -119,6 +120,8 @@ depends_on = ["slop_guard.config", "slop_guard.git"]
 [[modules]]
 path = "slop_guard.cli"
 depends_on = [
+  "slop_guard.display",
+  "slop_guard.verification",
   "slop_guard.approval",
   "slop_guard.config",
   "slop_guard.doctor",
@@ -129,3 +132,23 @@ depends_on = [
   "slop_guard.ratchet",
   "slop_guard.scan",
 ]
+
+[[modules]]
+path = "slop_guard.requirements"
+depends_on = []
+
+[[modules]]
+path = "slop_guard.verification"
+depends_on = [
+  "slop_guard.config",
+  "slop_guard.requirements",
+  "slop_guard.git",
+  "slop_guard.ratchet",
+  "slop_guard.findings",
+  "slop_guard.gates",
+  "slop_guard.junit_gate",
+]
+
+[[modules]]
+path = "slop_guard.display"
+depends_on = ["slop_guard.doctor", "slop_guard.findings", "slop_guard.ratchet"]
