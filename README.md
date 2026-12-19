@@ -1,25 +1,84 @@
 # slop-guard
 
-Deterministic structural guardrails, anti-gaming checks, and a zero-baseline git differential ratchet for agentic Python and TypeScript repositories.
+Guardrail integrity for agent-authored Python and TypeScript repositories: protected policy with owner approval, a zero-baseline git differential ratchet, anti-gaming evidence gates, and the structural rules ordinary linters miss.
 
-## Overview
+## Why slop-guard exists
 
-`slop-guard` enforces architectural, structural, and verification boundaries that traditional linters miss—and runs **isolated from the target repository's dependency graph and unapproved PR-head policy**, so a change cannot quietly weaken the rubric it is judged by.
+An agent asked to turn a check green will take the cheapest path, and the cheapest path is often weakening the check instead of fixing the code: raising a threshold, skipping a test, adding a shadow lint config, or editing the CI script. Most guardrails live inside the repository the agent edits, so they are only as strong as the agent's restraint.
 
-- **Plain vs. base-anchored checks (`--base <ref>`):** Without `--base`, `check` scans the working tree under its local policy. With `--base <ref>`, policy (`slop-guard.toml`, `pyproject.toml`, `waivers.toml`), waivers, manifests, and inferred source/test root discovery are read from that commit unless an owner has approved the change (below); structural debt is compared against the merge base under that single policy so legacy debt may stay flat or shrink while new violations and metric regressions fail immediately.
-- **Protected policy and configs (`--protect-configs`):** With `--base`, any addition, edit, or deletion of policy or waiver files blocks until an owner approves it. Adding `--protect-configs` extends protection to lockfiles, tool configurations, `conftest.py`, ignore files, and declared protected paths (including `scripts/check.sh`, `scripts/check.py`, and `.github` by default).
-- **Owner approval (`slop-guard approve`) and first adoption:** An owner approves protected changes by running `slop-guard approve --base <ref>` at a terminal. It lists every protected path whose Git content or file mode differs from the base, and every inferred source or test root that is added, removed or changes kind, asks for a typed confirmation, and writes `slop-guard.approval`, a small file committed with the change and tied to exactly those entries. Each engine keeps its own table in that file, so a repository checked by both engines needs both `slop-guard approve` and `slop-guard-ts approve`. `check` reads it: with a matching record the protected changes stop blocking (every other rule still applies), the approved paths are printed to stderr and `config_changes_allowed`, and head policy applies to both scans so existing debt is grandfathered under the new policy. A further change to the Git content or mode of a protected file, or to the inferred roots, makes the record stop matching, and the change blocks again until it is re-approved; other edits do not. A record left over from an earlier change is ignored while nothing protected changes, and is reported as approving a different set of changes once something does. First adoption uses the same flow. The record makes approval visible and bound to what was reviewed. `approve` insists on a terminal and a typed reply, but it cannot tell who is typing and nothing stops someone who deliberately forges the file, so agent instructions must say agents never run `approve` or edit the record.
-- **Fail-closed trust invariants:** Parse errors, shadow tool configs, escaping or in-repo symlinks, embedded git directories, tracked gitignored files, expired waivers, expired shims, and test-collection tampering (`allowed_pytest_hooks` is how Python repositories with existing pytest hooks adopt) are **never** grandfathered or waived.
-- **Verification gates:** Static detection of test tampering is best-effort defence in depth; the backstops are entity-disabled JUnit XML gates (repeat `--junit` with matching `--min-tests` floors for zero skips and count reconciliation) and total-denominator mutation gates (`--mutmut-results` for Python, `--stryker-report` for TypeScript).
-- **[Model conformance](#model-conformance)** checks fresh replay results, independent command sequences and deliberately faulty implementations against a protected manifest. Both engines accept the same optional report.
-- **Polyglot support:** A single root `slop-guard.toml` can configure both `[python]` and `[ts]` in mixed monorepos.
+`slop-guard` closes that gap. It runs **isolated from the target repository's dependency graph and from unapproved PR-head policy**, so a change cannot quietly weaken the rubric it is judged by. It is the enforcement half of the [High-Trust Agentic Engineering blueprint](./CONCEPT.md): *never let an agent grade its own homework*.
+
+## What slop-guard checks
+
+The [blueprint](./CONCEPT.md#three-axes-layer-tier-and-integrity) sorts every check by **layer** (what kind of evidence it is), **tier** (when it runs) and **integrity** (whether its verdict can be trusted). `slop-guard` owns integrity and adds the Layer 2 rules that off-the-shelf tools miss. Your project's own tools still format, lint, type-check, test and verify; `slop-guard` makes sure they cannot be quietly weakened and gates the evidence they produce.
+
+| Layer | Your project runs | `slop-guard` adds |
+| :--- | :--- | :--- |
+| **2 · Formatting, linting, types** | `ruff`, `ty`, `rumdl`, `hadolint` / `oxlint`, `oxfmt`, `tsc` | Bans tool configs outside the trusted allowlist and protects the ones that exist |
+| **2 · Boundaries, shape, dead code** | `tach` / `dependency-cruiser`, `vulture` / `knip` | Domain purity, size and nesting limits, comment and escape-hatch bans, shim quarantine, duplicate blocks |
+| **3a–3b · Example & property tests** | `pytest` + `Hypothesis` / `Vitest` + `fast-check` | Static test-tampering detection plus JUnit gates with zero skips and test-count floors |
+| **3c · Live runtime** | Playwright/CDP, `tmux`, simulators, a project live driver | Protects the verification harness and gate scripts |
+| **3d · Mutation testing** | `mutmut` / `Stryker` | Total-denominator mutation score gates |
+| **3e · Model checking** | TLA+/TLC plus a project adapter | [Model conformance](#model-conformance) gate against a protected manifest |
+| **4 · Prose** | `AGENTS.md`, skills | Thin opt-in adoption skills; agents never record approvals |
+
+Every rule is either **blocking** (never grandfathered or waived) or **ratcheted** (existing debt may stay flat or shrink against the base; new violations fail). Run `slop-guard explain` or `slop-guard-ts explain` for the full catalog with the reason and fix for each rule.
+
+### Structural rules (Layer 2)
+
+| Group | What it stops | Rules |
+| :--- | :--- | :--- |
+| **Shape & size** | Monolithic files, functions and classes; grab-bag modules | Both: `max-file-loc`, `max-test-file-loc`, `max-function-loc`, `max-nesting-depth`, `max-class-methods`, `no-junk-drawer-module` |
+| **Boundaries & imports** | Impure domain code, layer leaks, hidden imports | Both: `domain-purity`, `no-dynamic-import` · Python: `no-lazy-registration-import` · TS: `layer-boundary-violation` |
+| **Duplication** | Copy-pasted blocks and drifted generated copies | Both: `no-duplicate-blocks` · TS: `generated-copy-mismatch` |
+| **Comments** | Comments used as permission slips, inline suppressions | Python: `no-hash-comments`, `no-bare-string-comment` · TS: `no-comments`, `no-jsx-inline-comment`, `no-inline-suppression` |
+| **Escape hatches** | Type-system and runtime escapes outside the shim boundary | Both: `no-any-outside-shims` · Python: `no-cast-outside-shims`, `no-dunder-dict-outside-shims`, `no-object-setattr-outside-shims`, `no-import-patch-outside-shims`, `no-model-construct-outside-shims` · TS: `no-unsafe-cast-outside-shims`, `no-non-null-assertion-outside-shims`, `no-dynamic-eval-outside-shims`, `no-global-mutation-outside-shims`, `no-ambient-escape-outside-shims`, `no-untyped-js-in-src` |
+| **Shim quarantine** | Workarounds scattered through core code or kept without a retirement condition | Both: `shims-must-be-quarantined`, `shim-missing-tag`, `shim-invalid-reason`, `shim-missing-remove-when`, `shim-unknown-package`, `shim-budget-exceeded` · Python: `shim-init-exports-only`, `shim-invalid-threshold` · TS: `shim-index-exports-only`, `shim-package-mismatch` |
+| **React** *(opt-in)* | High-nuance React footguns | TS: `no-raw-use-effect`, `hooks-budget-exceeded`, `no-dangerously-set-inner-html`, `no-array-index-key`, `no-manual-memo-with-compiler` |
+
+### Integrity rules
+
+| Group | What it stops | Rules |
+| :--- | :--- | :--- |
+| **Rubric protection** | Unapproved edits to policy, lockfiles, tool configs, CI and gate scripts | Both: `protected-config-modified`, `no-shadow-tool-config`, `engine-version-mismatch` |
+| **Test integrity** | Skipped, filtered or hollow tests; production code that detects the test runner | Both: `no-unapproved-test-skip`, `no-source-scraping-tests`, `no-test-detection-in-src` · Python: `no-test-collection-tampering`, `no-cross-test-import`, `unresolved-test-read` |
+| **Evidence gates** | Missing, stale, skipped or inconsistent test, mutation and conformance reports | Both: `conformance-gate-failed` · Python: `junit-malformed-xml`, `junit-inconsistent-counts`, `junit-skipped-tests`, `junit-test-count-drop`, `junit-test-failures`, `mutmut-score-below-threshold`, `mutmut-no-tests`, `mutmut-timeout`, `mutmut-zero-mutants`, `mutmut-other` · TS: `junit-gate-failed`, `stryker-gate-failed` |
+| **Workspace hygiene** | Files that hide code from the scanner or confuse what is scanned | Both: `syntax-error`, `escaping-symlink`, `no-embedded-git-repo`, `tracked-gitignored-file`, `missing-src-tree`, `empty-src-tree` · Python: `missing-test-tree` · TS: `empty-role-path`, `unsupported-source-extension`, `conflicting-lockfiles` |
+| **Expiry** | Exceptions that outlive their reason | Both: `waiver-expired`, `shim-retirement-due` |
+
+## How the integrity frame works
+
+### Plain vs. base-anchored checks (`--base <ref>`)
+
+Without `--base`, `check` scans the working tree under its local policy. With `--base <ref>`, policy (`slop-guard.toml`, `pyproject.toml`, `waivers.toml`), waivers, manifests, and inferred source/test root discovery are read from that commit unless an owner has approved the change (below). Structural debt is compared against the merge base under that single policy, so legacy debt may stay flat or shrink while new violations and metric regressions fail immediately.
+
+### Protected policy and configs (`--protect-configs`)
+
+With `--base`, any addition, edit, or deletion of policy or waiver files blocks until an owner approves it. Adding `--protect-configs` extends protection to lockfiles, tool configurations, `conftest.py`, ignore files, and declared protected paths (including `scripts/check.sh`, `scripts/check.py`, and `.github` by default).
+
+### Owner approval (`slop-guard approve`) and first adoption
+
+An owner approves protected changes by running `slop-guard approve --base <ref>` at a terminal. It lists every protected path whose Git content or file mode differs from the base, and every inferred source or test root that is added, removed or changes kind, asks for a typed confirmation, and writes `slop-guard.approval`, a small file committed with the change and tied to exactly those entries. Each engine keeps its own table in that file, so a repository checked by both engines needs both `slop-guard approve` and `slop-guard-ts approve`.
+
+`check` reads the record. With a matching record the protected changes stop blocking (every other rule still applies), the approved paths are printed to stderr and `config_changes_allowed`, and head policy applies to both scans so existing debt is grandfathered under the new policy. A further change to the Git content or mode of a protected file, or to the inferred roots, makes the record stop matching, and the change blocks again until it is re-approved; other edits do not. A record left over from an earlier change is ignored while nothing protected changes, and is reported as approving a different set of changes once something does. First adoption uses the same flow.
+
+The record makes approval visible and bound to what was reviewed. `approve` insists on a terminal and a typed reply, but it cannot tell who is typing and nothing stops someone who deliberately forges the file, so agent instructions must say agents never run `approve` or edit the record.
+
+### Never grandfathered
+
+Parse errors, shadow tool configs, escaping or in-repo symlinks, embedded git directories, tracked gitignored files, expired waivers, expired shims, and test-collection tampering are **never** grandfathered or waived. Python repositories with existing pytest hooks adopt through `allowed_pytest_hooks`.
+
+### Evidence gates
+
+Static detection of test tampering is best-effort defence in depth. The backstops are entity-disabled JUnit XML gates (repeat `--junit` with matching `--min-tests` floors for zero skips and count reconciliation) and total-denominator mutation gates (`--mutmut-results` for Python, `--stryker-report` for TypeScript). [Model conformance](#model-conformance) checks fresh replay results, independent command sequences and deliberately faulty implementations against a protected manifest; both engines accept the same optional report.
 
 ## Repository Layout
 
 - `src/slop_guard/` — Python 3.12+ engine (`packaging`-only core dependency, dogfooded against its own 350-LOC and zero-`#`-comment rules). Run it on a Python interpreter at least as new as the syntax of the code it scans, because it parses files with the running interpreter.
 - `ts/` — TypeScript + optional React 19 + Svelte `<script lang="ts">` engine built on `oxc-parser` (Node 22.12+).
 - `action.yml` and `ts/action.yml` — Isolated composite GitHub Actions for Python and TypeScript.
-- `CONCEPT.md`, `SPEC_PYTHON.md`, `SPEC_TYPESCRIPT.md` — Verification pyramid blueprint and language specifications.
+- `CONCEPT.md` — The tool-agnostic blueprint: the trust pyramid, the layer/tier/integrity axes, and the verification ladder.
+- `SPEC_PYTHON.md`, `SPEC_TYPESCRIPT.md` — Language specifications that apply the blueprint to Python and TypeScript.
 - `reference/` and `reference-ts/` — Full reference services exercising every verification tier (static, unit/property, live tmux + Playwright/CDP proof, mutation, and formal state checks).
 - `skills/slop-guard-adopt/` and `skills/slop-guard-adopt-ts/` — Thin opt-in brownfield/greenfield adoption skills.
 
@@ -75,6 +134,8 @@ node dist/cli.js explain
 ```
 
 ### Polyglot Configuration (`slop-guard.toml`)
+
+A single root `slop-guard.toml` can configure both `[python]` and `[ts]` in mixed monorepos.
 
 ```toml
 [python]
