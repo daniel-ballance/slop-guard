@@ -1022,7 +1022,11 @@ def _poll_tmux_marker(session: str, marker: str) -> str:
             ["tmux", "capture-pane", "-t", session, "-p"],
             capture_output=True,
             text=True,
-            check=True,
+            check=False,
+        )
+        _require(
+            cap.returncode == 0,
+            f"tmux lost the pane before {marker!r}: {cap.stderr.strip()}\n{plain_output}",
         )
         plain_output = cap.stdout
         if marker in plain_output.splitlines():
@@ -1033,6 +1037,7 @@ def _poll_tmux_marker(session: str, marker: str) -> str:
 
 
 def _flow_cli_tmux_pty(venv_refsvc: Path, artifact_dir: Path) -> dict[str, object]:
+    """Catch Ctrl-C in the reporting shell while leaving the CLI's SIGINT handler intact."""
     _require(shutil.which("tmux") is not None, "tmux is required for cli_tmux_pty verification")
     session = f"refsvc-live-{os.getpid()}-{int(time.time())}"
     cli_port = _find_free_port()
@@ -1040,6 +1045,7 @@ def _flow_cli_tmux_pty(venv_refsvc: Path, artifact_dir: Path) -> dict[str, objec
     shell_script = (
         f"{quoted} --version; printf 'LIVE_EXIT=%s\\n' $?; "
         f"{quoted} --bad-flag 2>&1; printf 'BAD_EXIT=%s\\n' $?; "
+        "trap ':' INT; "
         f"{quoted} --host 127.0.0.1 --port {cli_port}; "
         "printf 'SERVER_EXIT=%s\\nLIVE_TMUX_%s\\n' $? DONE; "
         "sleep 30"
