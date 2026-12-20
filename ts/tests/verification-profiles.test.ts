@@ -202,7 +202,7 @@ it("requires area mapping for UI assets without demanding LCOV counters", () => 
     code: 1,
     json: {
       plan: { unmapped: ["src/unmapped/theme.css"] },
-      missing: [expect.stringContaining("Owner classification needed")],
+      missing: expect.arrayContaining([expect.stringContaining("Owner classification needed")]),
     },
   });
 });

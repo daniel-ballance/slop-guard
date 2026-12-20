@@ -93,6 +93,10 @@ export function renderDoctorText(report: DoctorReport, version: string): void {
   if (report.unsupportedFiles.length > 0) {
     console.log(`uncovered:       ${report.unsupportedFiles.slice(0, 10).join(", ")}`);
   }
+  for (const root of report.uncoveredRoots)
+    console.log(
+      `verification:    No verification area covers all of source root ${root}. New files there block verification until the base policy classifies them. Add a baseline area for the root.`,
+    );
   if (report.unscannedCodeFiles.length > 0) {
     const extra =
       report.unscannedCodeFiles.length > 10

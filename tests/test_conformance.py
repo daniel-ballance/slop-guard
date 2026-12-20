@@ -127,3 +127,36 @@ def test_report_inventory_is_bound_to_disk(tmp_path):
     data["areas"][0].update(expected=["commit"], exercised=["commit"])
     report.write_text(json.dumps(data))
     assert evaluate_conformance(tmp_path, report)[1]
+
+
+def test_approved_manifest_keeps_the_reviewed_floor_and_fixtures(tmp_path):
+    base = evidence(tmp_path)
+    report = tmp_path / "report.json"
+    for cmd in [
+        ["init", "-q"],
+        ["add", "."],
+        ["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base"],
+    ]:
+        subprocess.run(["git", *cmd], check=True, cwd=tmp_path)
+
+    def check(raw: dict, *, approved: bool = True) -> str:
+        report.write_text(json.dumps(raw))
+        _, findings = evaluate_conformance(tmp_path, report, "HEAD", approved=approved)
+        return findings[0].message if findings else ""
+
+    lowered = evidence(tmp_path, floor=1)
+    assert check(lowered, approved=False) == "Unapproved conformance manifest change vs --base"
+    assert check(lowered) == ""
+    lowered["areas"][0]["sequences"] = ["reserve,commit"]
+    assert check(lowered) == "Sequence floor of the reviewed base (2) still applies to this change"
+
+    manifest = json.loads((tmp_path / MANIFEST).read_text())
+    manifest["areas"][0]["conformance"]["negative_fixtures"] = ["fresh"]
+    (tmp_path / MANIFEST).write_text(json.dumps(manifest))
+    swapped = json.loads(json.dumps({**base, "manifest_sha256": digest(json.dumps(manifest))}))
+    swapped["areas"][0]["detected"] = ["fresh"]
+    assert "Negative fixtures of the reviewed base still apply" in check(swapped)
+    swapped["areas"][0]["detected"] = ["fresh", "stale-version"]
+    assert check(swapped) == ""
+    swapped["areas"][0]["detected"] = ["fresh", "stale-version", "invented"]
+    assert check(swapped) == "Negative fixture mismatch"

@@ -82,9 +82,8 @@ function runCheckCommand(argv: readonly string[]): number {
     junit: values.junit,
     minTestsRaw: values["min-tests"],
     conformanceReport: values["conformance-report"],
-    conformanceBase: result.configChangesAllowed.includes(CONFORMANCE_MANIFEST)
-      ? null
-      : (result.policySha ?? values.base?.[0] ?? null),
+    conformanceBase: result.policySha ?? values.base?.[0] ?? null,
+    conformanceApproved: result.configChangesAllowed.includes(CONFORMANCE_MANIFEST),
     strykerReport: values["stryker-report"],
     strykerMinScoreRaw: values["stryker-min-score"],
   });
@@ -222,7 +221,7 @@ const USAGE: Readonly<Record<string, string>> = {
     "[path] [--base <ref> [--protect-configs]] [--junit <xml> [--min-tests <n>]]... [--conformance-report <json>] [--stryker-report <json> [--stryker-min-score <score>]]",
   plan: "[path] --base <ref> [--full] [--profile <name>]",
   verify:
-    "[path] --base <ref> [--full] [--profile <name>] [--receipt <file>] (executes the base policy runner in the project)",
+    "[path] --base <ref> [--full] [--profile <name>] [--receipt <file>] [--collect-incomplete] (executes the base policy runner in the project)",
   evidence: "[path] --base <ref> [--full] [--profile <name>] [--receipt <file>]",
   approve: "[path] --base <ref>",
   doctor: "[path]",

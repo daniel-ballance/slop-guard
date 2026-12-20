@@ -205,13 +205,14 @@ def _unapproved_findings(
     record: ApprovalReadResult,
     *,
     compared: bool,
+    moved: tuple[str, ...] = (),
 ) -> list[Finding]:
     if not n_findings or record.status == "missing":
         return n_findings
     if record.status == "malformed":
         return [*n_findings, _record_finding(record.error or "malformed record", malformed=True)]
     if compared and any(f.actor == "owner" for f in n_findings):
-        return [*n_findings, _record_finding("", malformed=False)]
+        return [*n_findings, _record_finding(", ".join(moved), malformed=False)]
     return n_findings
 
 
@@ -226,7 +227,8 @@ def _record_finding(reason: str, *, malformed: bool) -> Finding:
         message = (
             f"`{APPROVAL_FILENAME}` records approval of a different set of changes. "
             "It may be left over from an earlier change or predate a later edit. "
-            "An owner must review the listed paths, run `slop-guard approve --base <ref>` "
+            + (f"The base changed {reason} since this branch diverged. " if reason else "")
+            + "An owner must review the listed paths, run `slop-guard approve --base <ref>` "
             f"at a terminal to replace it, and commit `{APPROVAL_FILENAME}`."
         )
     return Finding(
@@ -273,7 +275,9 @@ def resolve_protected_changes(
                 allowed = tuple(row.path for row in candidate.rows)
                 scan_head, head_trust = _approved_scan_policy(root, config, candidate)
                 return scan_head, head_trust, [], allowed, candidate.added
-    return config, trust, _unapproved_findings(n_findings, record, compared=compared), (), ()
+    moved = tuple(entry.path for entry in n_entries if entry.base_moved)
+    stale = _unapproved_findings(n_findings, record, compared=compared, moved=moved)
+    return config, trust, stale, (), ()
 
 
 def _default_is_tty() -> bool:

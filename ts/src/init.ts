@@ -91,6 +91,10 @@ function renderSlopGuardToml(
     : [];
 
   const lines = [
+    "[[ts-verification.areas]]",
+    'id = "baseline"',
+    `paths = ${formatTomlList([...effectiveSourceRoots, ...effectiveTests])}`,
+    "",
     "[ts]",
     `source_roots = ${formatTomlList(effectiveSourceRoots)}`,
     `test_roots = ${formatTomlList(effectiveTests)}`,
@@ -270,6 +274,10 @@ export function adoptionNotes(root: string, actions: readonly Preview[]) {
   if (actions.some((a) => a.relPath.endsWith(".yml")))
     warnings.push(
       "Generated CI runs static checks only. Configure project execution and evidence separately.",
+    );
+  if (actions.some((a) => a.content.includes('id = "baseline"')))
+    warnings.push(
+      "A baseline verification area keeps new directories classified. Add a verification runner before using plan or verify.",
     );
   if (
     actions.some((a) => a.content.includes('source_roots = ["src"]')) &&

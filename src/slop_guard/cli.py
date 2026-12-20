@@ -18,7 +18,7 @@ from slop_guard.init import adoption_notes, apply_init
 from slop_guard.ratchet import ENGINE_VERSION, evaluate_check
 from slop_guard.verification.plan import PlanOptions
 from slop_guard.verification.review import render_review, review
-from slop_guard.verification.verdict import render, verify_change
+from slop_guard.verification.verdict import approval_notes, render, verify_change
 
 _REMOVED_FLAGS: tuple[tuple[str, str], ...] = (
     ("--policy-ref", "policy is now read from --base."),
@@ -209,6 +209,12 @@ def _verification_parser(sub: argparse._SubParsersAction) -> None:
         parser.add_argument("--json", action="store_true", dest="as_json")
         if command != "plan":
             parser.add_argument("--receipt", help="Receipt path relative to the project.")
+        if command == "verify":
+            parser.add_argument(
+                "--collect-incomplete",
+                action="store_true",
+                help="Run the runner even when unclassified files already block the plan.",
+            )
 
 
 def _build_parser(*, json_errors: bool = False) -> argparse.ArgumentParser:
@@ -272,7 +278,10 @@ def _build_parser(*, json_errors: bool = False) -> argparse.ArgumentParser:
 
 
 def _cmd_approve(args: argparse.Namespace) -> int:
-    return run_approve(_root(args.path, allow_repo_symlink=True), args.base)
+    root = _root(args.path, allow_repo_symlink=True)
+    for note in approval_notes(root, args.base):
+        print(note)
+    return run_approve(root, args.base)
 
 
 def _dispatch(args: argparse.Namespace) -> int:
@@ -288,7 +297,11 @@ def _dispatch(args: argparse.Namespace) -> int:
             args.command,
             args.base[0],
             getattr(args, "receipt", None),
-            PlanOptions(full=args.full, profile=args.profile[0] if args.profile else None),
+            PlanOptions(
+                full=args.full,
+                profile=args.profile[0] if args.profile else None,
+                collect_incomplete=getattr(args, "collect_incomplete", False),
+            ),
         )
         print(json.dumps(payload, indent=2) if args.as_json else render(payload))
         return 0 if payload["ok"] else 1

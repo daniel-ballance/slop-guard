@@ -28,6 +28,23 @@ def _entries(report: Path) -> list[tuple[str, str, str, str]]:
             item.get("reason"), "review"
         )
         rows.append((path, label, item.get("change") or "record", f"{engine} ({prefix})"))
+    return [*rows, *_unclassified(data.get("classification"), prefix, engine)]
+
+
+def _unclassified(advice: object, prefix: str, engine: str) -> list[tuple[str, str, str, str]]:
+    groups = advice.get("groups", []) if isinstance(advice, dict) else []
+    if not isinstance(groups, list):
+        msg = "Expected classification groups"
+        raise TypeError(msg)
+    rows = []
+    for group in groups:
+        scope = group.get("scope") if isinstance(group, dict) else None
+        status = group.get("status") if isinstance(group, dict) else None
+        if not isinstance(scope, str) or not isinstance(status, str):
+            msg = "Missing classification scope or status"
+            raise TypeError(msg)
+        path = posixpath.normpath(posixpath.join(prefix, scope))
+        rows.append((path, "classify", status, f"{engine} ({prefix})"))
     return rows
 
 
@@ -53,6 +70,8 @@ def render_review(data: dict[str, object]) -> str:
     ]
     if any(row["action"] == "sync" for row in rows):
         output.append("Sync target-only changes first, then rerun both protected checks.")
+    if any(row["action"] == "classify" for row in rows):
+        output.append("Map unclassified paths in the base policy before requesting approval.")
     if any(row["action"] == "review" for row in rows):
         output.append("Owner review required. Keep a separate approval for each engine and root.")
     return "\n".join(output) or "No protected changes reported."

@@ -119,3 +119,39 @@ it("rejects malformed and stale evidence, duplicate keys, aliases and symlinked 
   fs.writeFileSync(path.join(root, "src/a.ts"), "export const a = 2;");
   expect(evaluateConformance(root, file).findings).toHaveLength(1);
 });
+
+it("keeps the reviewed sequence floor and negative fixtures under an approved manifest", () => {
+  const root = repo();
+  const { file, report } = fixture(root);
+  commit(root);
+  const message = (raw: unknown, approved = true) => {
+    fs.writeFileSync(file, JSON.stringify(raw));
+    return evaluateConformance(root, file, "HEAD", approved).findings[0]?.message ?? "";
+  };
+  const lowered = fixture(root, 1).report;
+  expect(message(lowered, false)).toBe("Unapproved conformance manifest change vs --base");
+  expect(message(lowered)).toBe("");
+  const area = lowered.areas[0];
+  if (!area) throw new Error("fixture area");
+  expect(message({ ...lowered, areas: [{ ...area, sequences: ["reserve,commit"] }] })).toBe(
+    "Sequence floor of the reviewed base (2) still applies to this change",
+  );
+
+  const manifest = path.join(root, "verification/manifest.json");
+  const raw = fs.readFileSync(manifest, "utf8").replace("stale-version", "fresh");
+  fs.writeFileSync(manifest, raw);
+  const first = report.areas[0];
+  if (!first) throw new Error("fixture area");
+  const swapped = (detected: string[]) => ({
+    ...report,
+    manifest_sha256: digest(raw),
+    areas: [{ ...first, detected }],
+  });
+  expect(message(swapped(["fresh"]))).toContain(
+    "Negative fixtures of the reviewed base still apply",
+  );
+  expect(message(swapped(["fresh", "stale-version"]))).toBe("");
+  expect(message(swapped(["fresh", "stale-version", "invented"]))).toBe(
+    "Negative fixture mismatch",
+  );
+});
