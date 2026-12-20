@@ -19,7 +19,9 @@ function matches(file: string, prefixes: string[]) {
 }
 
 function impact(areas: Areas, changed: readonly string[]) {
-  const reasons = new Map(areas.map((a) => [a.id, changed.filter((p) => matches(p, a.paths))]));
+  const reasons = new Map(
+    areas.map((a) => [a.id, changed.filter((p) => matches(p, [...a.paths, ...a.selects]))]),
+  );
   const pending = areas.filter((a) => reasons.get(a.id)?.length);
   for (const a of pending) {
     for (const other of a.needs) {
@@ -129,7 +131,11 @@ function obligations(areas: Areas, code: boolean, lines: boolean, profile: strin
       reports: checks.length ? ["checks.xml"] : [],
     };
   }
-  const regressions = areas.flatMap((a) => a.regressions);
+  const regressions = [
+    ...new Map(areas.flatMap((a) => a.regressions).map((pair) => [pair.join("\0"), pair])),
+  ]
+    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([, pair]) => pair);
   const tests = unique([...areas.flatMap((a) => a.tests), ...regressions.map(([n]) => n)]);
   const checks = unique(areas.flatMap((a) => a.checks));
   const gates = unique(areas.flatMap((a) => a.gates));

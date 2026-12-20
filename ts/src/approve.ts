@@ -4,6 +4,7 @@ import { isatty } from "node:tty";
 import { APPROVAL_FILE, approvalFor, writeApproval } from "./approval-record.ts";
 import { DIFF_PATH_FLAGS } from "./git.ts";
 import { changesToApprove } from "./config-selection.ts";
+import { approvalNotes } from "./verification-proposal.ts";
 
 function ask(prompt: string) {
   process.stdout.write(prompt);
@@ -56,6 +57,7 @@ export function approve(
   prompt = ask,
 ) {
   const root = fs.realpathSync(target);
+  for (const note of approvalNotes(root, ref)) console.log(note);
   const rows = changesToApprove(root, ref);
   if (!rows.length) {
     console.log("No protected changes to approve.");

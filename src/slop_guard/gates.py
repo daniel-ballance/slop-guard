@@ -141,7 +141,7 @@ def run_optional_gates(
         extra_findings.extend(mutmut_findings)
     if gate_config.conformance_report is not None:
         summary_by_area, failures = evaluate_conformance(
-            root, root / gate_config.conformance_report, None if MANIFEST in approved else base
+            root, root / gate_config.conformance_report, base, approved=MANIFEST in approved
         )
         gate_payload["conformance"] = summary_by_area
         extra_findings.extend(failures)

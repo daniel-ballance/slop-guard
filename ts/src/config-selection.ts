@@ -207,10 +207,15 @@ function checkApproval(root: string, context: Base, changes: readonly Finding[])
     );
   }
   if (!record) return denied();
-  const mismatch =
-    "slop-guard.approval records approval of a different set of changes. It may be left over from an earlier change or predate a later edit. An owner must review the listed paths, run slop-guard-ts approve --base <ref> at a terminal to replace it, and commit slop-guard.approval.";
   try {
     const { config, changes: rows } = verificationDiff(root, context);
+    const moved = movedOnBase(root, context, rows);
+    const mismatch =
+      "slop-guard.approval records approval of a different set of changes. It may be left over from an earlier change or predate a later edit. " +
+      (moved.length
+        ? "The base changed " + moved.join(", ") + " since this branch diverged. "
+        : "") +
+      "An owner must review the listed paths, run slop-guard-ts approve --base <ref> at a terminal to replace it, and commit slop-guard.approval.";
     const expected = approvalFor(rows);
     const required = changes.map((change) => change.path);
     if (!matchesApproval(record, expected, required))
@@ -219,6 +224,12 @@ function checkApproval(root: string, context: Base, changes: readonly Finding[])
   } catch {
     return denied();
   }
+}
+
+function movedOnBase(root: string, context: Base, rows: readonly { path: string; base: string }[]) {
+  if (context.baseSha === context.commit || !rows.length) return [];
+  const forked = approvalObjects(root, context.baseSha).rows(rows.map((row) => row.path));
+  return rows.filter((row, i) => forked[i] && forked[i].base !== row.base).map((row) => row.path);
 }
 
 function describeChanges(

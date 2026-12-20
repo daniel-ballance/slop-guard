@@ -104,7 +104,44 @@ function areas(text: string, manifestHash?: string) {
   return result;
 }
 
-function validateArea(root: string, area: Fields, evidence: Fields) {
+function baseFloor(pinned: Fields | undefined) {
+  const policy = pinned?.["conformance"];
+  if (!isRecord(policy)) return { floor: 0, fixtures: [] as string[] };
+  const floor = policy["min_sequences"];
+  const fixtures = policy["negative_fixtures"];
+  return {
+    floor: typeof floor === "number" && Number.isSafeInteger(floor) ? floor : 0,
+    fixtures: Array.isArray(fixtures)
+      ? fixtures.filter((item): item is string => typeof item === "string")
+      : [],
+  };
+}
+
+function baseRequirements(
+  reviewed: ReturnType<typeof baseFloor>,
+  sequences: readonly string[],
+  fixtures: readonly string[],
+  detected: readonly string[],
+) {
+  ensure(
+    reviewed.floor <= sequences.length,
+    "Sequence floor of the reviewed base (" +
+      String(reviewed.floor) +
+      ") still applies to this change",
+  );
+  const missing = reviewed.fixtures.filter((item) => !detected.includes(item));
+  ensure(
+    missing.length === 0,
+    "Negative fixtures of the reviewed base still apply to this change: " + missing.join(", "),
+  );
+  ensure(
+    fixtures.every((item) => detected.includes(item)) &&
+      detected.every((item) => fixtures.includes(item) || reviewed.fixtures.includes(item)),
+    "Negative fixture mismatch",
+  );
+}
+
+function validateArea(root: string, area: Fields, evidence: Fields, pinned?: Fields) {
   keys(evidence, [
     "name",
     "covered_sha256",
@@ -146,20 +183,20 @@ function validateArea(root: string, area: Fields, evidence: Fields) {
     "Invalid or unmet sequence floor",
   );
   const fixtures = ids(policy["negative_fixtures"], "negative_fixtures");
-  ensure(
-    fixtures.join("\n") === ids(evidence["detected"], "detected").join("\n"),
-    "Negative fixture mismatch",
-  );
+  const detected = ids(evidence["detected"], "detected");
+  baseRequirements(baseFloor(pinned), sequences, fixtures, detected);
   return { transitions: expected.length, sequences: sequences.length, detected: fixtures.length };
 }
 
-function verify(root: string, file: string, base: string | null) {
+function verify(root: string, file: string, base: string | null, approved: boolean) {
   const raw = input(root, CONFORMANCE_MANIFEST);
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const text = decoder.decode(raw);
+  let reviewed = new Map<string, Fields>();
   if (base !== null) {
     const pinned = gitShowOptionalAtCommit(root, revParseCommit(root, base), CONFORMANCE_MANIFEST);
-    ensure(text === pinned, "Unapproved conformance manifest change vs --base");
+    ensure(approved || text === pinned, "Unapproved conformance manifest change vs --base");
+    if (pinned !== null && text !== pinned) reviewed = areas(pinned);
   }
   const manifest = areas(text);
   const report = areas(decoder.decode(regular(file)), digest(raw));
@@ -168,14 +205,23 @@ function verify(root: string, file: string, base: string | null) {
     [...manifest].map(([name, area]) => {
       const evidence = report.get(name);
       ensure(evidence !== undefined, "Missing report area: " + name);
-      return [name, validateArea(root, area, evidence)];
+      return [name, validateArea(root, area, evidence, reviewed.get(name))];
     }),
   );
 }
 
-export function evaluateConformance(root: string, file: string, base: string | null = null) {
+/**
+ * Validate conformance evidence. An approved manifest edit may add requirements; for areas it
+ * keeps, the reviewed base's sequence floor and negative fixtures apply until it is the base.
+ */
+export function evaluateConformance(
+  root: string,
+  file: string,
+  base: string | null = null,
+  approved = false,
+) {
   try {
-    return { summary: verify(root, file, base), findings: [] };
+    return { summary: verify(root, file, base, approved), findings: [] };
   } catch (err: unknown) {
     return {
       summary: {},

@@ -104,8 +104,25 @@ def _document(raw: bytes, manifest_digest: str | None = None) -> dict[str, dict[
     return result
 
 
+def _base_floor(pinned: dict[str, object] | None) -> tuple[int, set[str]]:
+    """Read what the reviewed base area required so an approved edit cannot lower it this run."""
+    policy = pinned.get("conformance") if pinned is not None else None
+    if not isinstance(policy, dict):
+        return 0, set()
+    floor, fixtures = policy.get("min_sequences"), policy.get("negative_fixtures")
+    return (
+        floor if type(floor) is int else 0,
+        {item for item in fixtures if isinstance(item, str)}
+        if isinstance(fixtures, list)
+        else set(),
+    )
+
+
 def _validate_area(
-    root: Path, area: dict[str, object], evidence: dict[str, object]
+    root: Path,
+    area: dict[str, object],
+    evidence: dict[str, object],
+    pinned: dict[str, object] | None = None,
 ) -> dict[str, int]:
     _require(evidence.keys() == _FIELDS, "Unexpected or missing evidence fields")
     _require(evidence["counterexamples"] == [], "Conformance counterexamples reported")
@@ -127,27 +144,52 @@ def _validate_area(
     floor = policy["min_sequences"]
     _require(type(floor) is int and 0 < floor <= len(sequences), "Invalid or unmet sequence floor")
     fixtures = _ids(policy["negative_fixtures"], "negative_fixtures")
-    _require(fixtures == _ids(evidence["detected"], "detected"), "Negative fixture mismatch")
+    detected = _ids(evidence["detected"], "detected")
+    base_floor, base_fixtures = _base_floor(pinned)
+    _require(
+        base_floor <= len(sequences),
+        f"Sequence floor of the reviewed base ({base_floor}) still applies to this change",
+    )
+    _require(
+        base_fixtures <= detected,
+        "Negative fixtures of the reviewed base still apply to this change: "
+        + ", ".join(sorted(base_fixtures - detected)),
+    )
+    _require(fixtures <= detected <= fixtures | base_fixtures, "Negative fixture mismatch")
     return {"transitions": len(expected), "sequences": len(sequences), "detected": len(fixtures)}
 
 
-def _verify(root: Path, report: Path, base: str | None) -> dict[str, dict[str, int]]:
+def _verify(
+    root: Path, report: Path, base: str | None, *, approved: bool
+) -> dict[str, dict[str, int]]:
     raw = _input(root, MANIFEST)
+    reviewed: dict[str, dict[str, object]] = {}
     if base is not None:
         pinned = git_show_optional_at_commit(root, rev_parse_commit(root, base), MANIFEST)
-        _require(raw.decode() == pinned, "Unapproved conformance manifest change vs --base")
+        _require(
+            approved or raw.decode() == pinned, "Unapproved conformance manifest change vs --base"
+        )
+        if pinned is not None and raw.decode() != pinned:
+            reviewed = _document(pinned.encode())
     manifest = _document(raw)
     areas = _document(_read(report), hashlib.sha256(raw).hexdigest())
     _require(manifest.keys() == areas.keys(), "Report areas disagree with manifest")
-    return {name: _validate_area(root, area, areas[name]) for name, area in manifest.items()}
+    return {
+        name: _validate_area(root, area, areas[name], reviewed.get(name))
+        for name, area in manifest.items()
+    }
 
 
 def evaluate_conformance(
-    root: Path, report: Path, base: str | None = None
+    root: Path, report: Path, base: str | None = None, *, approved: bool = False
 ) -> tuple[dict[str, dict[str, int]], list[Finding]]:
-    """Return a blocking finding for any incomplete or inconsistent evidence."""
+    """Return a blocking finding for any incomplete or inconsistent evidence.
+
+    An approved manifest edit may add requirements. For areas it keeps, the reviewed base's
+    sequence floor and negative fixtures keep applying until the edit is itself the base.
+    """
     try:
-        return _verify(root, report, base), []
+        return _verify(root, report, base, approved=approved), []
     except (GitTrustError, OSError, ValueError, RecursionError) as exc:
         return {}, [
             Finding(

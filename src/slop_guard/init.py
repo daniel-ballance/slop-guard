@@ -61,6 +61,15 @@ def _toml_list(items: list[str] | tuple[str, ...]) -> str:
     return json.dumps(items, ensure_ascii=False)
 
 
+def _baseline_area(paths: list[str], *, shared: bool) -> list[str]:
+    return [
+        "",
+        "[[python-verification.areas]]" if shared else "[[tool.slop-guard-verification.areas]]",
+        'id = "baseline"',
+        f"paths = {_toml_list(paths)}",
+    ]
+
+
 def _render_section(
     root: Path, config: SlopGuardConfig, controls: tuple[str, ...], *, shared: bool, profile: str
 ) -> str:
@@ -118,7 +127,7 @@ def _render_section(
             "",
         ]
     )
-    return "\n".join(lines)
+    return "\n".join([*_baseline_area([*sources, *config.test_roots], shared=shared), *lines])
 
 
 def _workflow_python(root: Path, projects: tuple[str, ...]) -> str:
@@ -283,6 +292,11 @@ def adoption_notes(root: Path, actions: list[PlannedAction]) -> list[str]:
         notes.append("Review the workflow Python version and main branch filter before merging.")
     elif (root / WORKFLOW_FILENAME).is_file():
         notes.append("Existing workflow kept. Edit its Python version and branch filters manually.")
+    if any('id = "baseline"' in a.content for a in actions):
+        notes.append(
+            "A baseline verification area keeps new directories classified. "
+            "Add a verification runner before using plan or verify."
+        )
     if any('source_roots = ["src"]' in a.content for a in actions) and not (root / "src").is_dir():
         notes.append("No sources found. Create src/ or specify source_roots before checking.")
     return notes

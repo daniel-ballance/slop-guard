@@ -40,6 +40,7 @@ export interface DoctorReport {
     readonly unscannedCodeFiles: number;
   };
   readonly unsupportedFiles: readonly string[];
+  readonly uncoveredRoots: readonly string[];
   readonly unscannedCodeFiles: readonly string[];
   readonly waiverCount: number;
   readonly availableTools: Readonly<Record<string, string | null>>;
@@ -78,6 +79,14 @@ function readOptional(filePath: string): string | null {
   return fs.existsSync(filePath) && fs.statSync(filePath).isFile()
     ? fs.readFileSync(filePath, "utf8")
     : null;
+}
+
+export function uncoveredRoots(config: SlopGuardConfig): string[] {
+  const prefixes = config.verification.areas.flatMap((area) => area.paths);
+  if (!config.verification.areas.length) return [];
+  return config.sourceRoots.filter(
+    (root) => !prefixes.some((p) => p === "." || p === root || root.startsWith(p + "/")),
+  );
 }
 
 /**
@@ -130,6 +139,7 @@ export function runDoctor(root: string): DoctorReport {
       unscannedCodeFiles: unscannedCodeFiles.length,
     },
     unsupportedFiles: discovered.unsupportedFiles,
+    uncoveredRoots: uncoveredRoots(config),
     unscannedCodeFiles,
     waiverCount: config.waivers.length,
     availableTools: tools,

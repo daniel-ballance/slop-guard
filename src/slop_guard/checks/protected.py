@@ -27,10 +27,12 @@ from slop_guard.git_objects import (
 from slop_guard.syntax import path_matches_prefix
 
 
-def _policy_table(text: str | None) -> str:
+def _policy_tables(text: str | None) -> list[str]:
     tool = tomllib.loads(text or "").get("tool")
-    table = tool.get("slop-guard") if isinstance(tool, dict) else None
-    return json.dumps(table, sort_keys=True)
+    return [
+        json.dumps(tool.get(key) if isinstance(tool, dict) else None, sort_keys=True)
+        for key in ("slop-guard", "slop-guard-verification")
+    ]
 
 
 def _policy_changes(root: Path, base_sha: str) -> set[str]:
@@ -44,7 +46,7 @@ def _policy_changes(root: Path, base_sha: str) -> set[str]:
         try:
             head = path.read_bytes().decode() if path.is_file() else None
             if name == "pyproject.toml":
-                if _policy_table(base) != _policy_table(head):
+                if _policy_tables(base) != _policy_tables(head):
                     changed.add(name)
             elif base != head:
                 changed.add(name)
@@ -59,7 +61,7 @@ def _new_policy(path: Path) -> bool:
     try:
         text = path.read_text(encoding="utf-8")
         if path.name == "pyproject.toml":
-            return _policy_table(text) != "null"
+            return _policy_tables(text)[0] != "null"
         return isinstance(tomllib.loads(text).get("python"), dict)
     except (ValueError, TypeError, RecursionError):
         return False
@@ -91,6 +93,7 @@ class ProtectedPath:
     head: str
     is_policy: bool = False
     upstream_only: bool = False
+    base_moved: bool = False
 
 
 def _extended_protected_paths(
@@ -193,14 +196,19 @@ def collect_protected_paths(
         if base_entry == head_entry:
             continue
         validate_protected_path(display_path)
+        forked = (
+            git_entry_at_commit(lookup_dir, ancestor, repo_path)
+            if ancestor != base_sha
+            else base_entry
+        )
         entries.append(
             ProtectedPath(
                 path=display_path,
                 base=base_entry,
                 head=head_entry,
                 is_policy=display_path in policy,
-                upstream_only=ancestor != base_sha
-                and git_entry_at_commit(lookup_dir, ancestor, repo_path) == head_entry,
+                upstream_only=ancestor != base_sha and forked == head_entry,
+                base_moved=forked != base_entry,
             )
         )
     return tuple(entries)

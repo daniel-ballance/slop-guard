@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { loadConfig } from "./config.ts";
+import { type SlopGuardConfig } from "./config.ts";
 import { type Finding } from "./findings.ts";
 import { CONFORMANCE_MANIFEST } from "./gates-conformance.ts";
 import { evaluateJunitXml, runOptionalGates } from "./gates.ts";
@@ -10,7 +10,14 @@ import { revParseCommit } from "./git.ts";
 import { checkResultToPayload, evaluateCheck, type CheckResult } from "./ratchet.ts";
 import { isRecord } from "./syntax.ts";
 import { changedCoverage } from "./verification-coverage.ts";
-import { buildPlan, type Plan } from "./verification-plan.ts";
+import { buildPlan, type Plan, type PlanOptions } from "./verification-plan.ts";
+import {
+  baseGateInputs,
+  classificationErrors,
+  classify,
+  effectivePolicy,
+  type Additions,
+} from "./verification-proposal.ts";
 import { collect, receiptPath, replay } from "./verification-runner.ts";
 
 function regressions(plan: Plan, raw: string, errors: string[]) {
@@ -34,11 +41,15 @@ function regressions(plan: Plan, raw: string, errors: string[]) {
 interface Context {
   root: string;
   result: CheckResult;
+  config: SlopGuardConfig;
   plan: Plan;
   errors: string[];
 }
 
-function evaluate(folder: string, { root, result, plan, errors }: Context) {
+const SKIPPED =
+  "Skipped the runner because this plan cannot pass. Pass --collect-incomplete to collect reports anyway.";
+
+function evaluate(folder: string, { root, result, config, plan, errors }: Context) {
   const observed: Record<string, unknown> = {};
   for (const key of ["junit", "checks"]) {
     const report = path.join(folder, key + ".xml");
@@ -75,39 +86,45 @@ function evaluate(folder: string, { root, result, plan, errors }: Context) {
   const single = (name: string) =>
     fs.existsSync(path.join(folder, name)) ? [path.join(folder, name)] : undefined;
   const strykerReport = single("stryker.json");
-  const gates = runOptionalGates(root, result.config, result.discovered, {
+  const reviewed = baseGateInputs(root, config, result);
+  const gates = runOptionalGates(root, reviewed.config, reviewed.inventory, {
     junit: undefined,
     minTestsRaw: undefined,
     strykerReport,
     strykerMinScoreRaw: strykerReport ? [String(plan.mutation_score)] : undefined,
     conformanceReport: single("conformance.json"),
-    conformanceBase: result.configChangesAllowed.includes(CONFORMANCE_MANIFEST)
-      ? null
-      : plan.policy_sha,
+    conformanceBase: plan.policy_sha,
+    conformanceApproved: result.configChangesAllowed.includes(CONFORMANCE_MANIFEST),
   });
   errors.push(...gates.findings.map((f) => f.message));
   return { ...observed, ...gates.gatePayload };
 }
 
+const runnable = (plan: Plan) =>
+  plan.runner.length > 0 &&
+  (plan.reports.length > 0 || (plan.profile === undefined && Object.keys(plan.areas).length > 0));
+
+function resolve(root: string, tip: string, options: PlanOptions) {
+  const result = evaluateCheck(root, undefined, { baseRef: tip, protectConfigs: true });
+  const { config, head, additions } = effectivePolicy(root, tip, result);
+  const plan = buildPlan(root, config, tip, result.baseSha ?? tip, options);
+  return { result, config, head, additions, plan };
+}
+
 function reports(context: Context, command: string, explicit: string | undefined) {
-  const { root, plan, errors } = context;
-  const needsRun =
-    plan.reports.length > 0 || (plan.profile === undefined && Object.keys(plan.areas).length > 0);
-  if (command === "plan" || !plan.runner.length || !needsRun) return {};
+  const { root, plan, errors, result } = context;
+  if (command === "plan" || !runnable(plan)) return {};
   const receipt = receiptPath(root, explicit, plan);
   if (command === "verify") {
     collect(root, receipt, plan);
-    const current = buildPlan(
-      root,
-      loadConfig(root, plan.policy_sha),
-      plan.policy_sha,
-      plan.base_sha,
-      {
-        full: plan.full,
-        profile: plan.profile ?? null,
-      },
-    );
-    if (!isDeepStrictEqual(current, plan))
+    const current = resolve(root, plan.policy_sha, {
+      full: plan.full,
+      profile: plan.profile ?? null,
+    });
+    if (
+      !isDeepStrictEqual(current.plan, plan) ||
+      !isDeepStrictEqual(checkResultToPayload(current.result), checkResultToPayload(result))
+    )
       errors.push("Candidate changed during verification. Rerun verify.");
   }
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "slop-guard-review-"));
@@ -139,7 +156,12 @@ function renderPlanSections(plan: Plan) {
     console.log("No matching change or dependency  " + plan.inactive_areas.join(", "));
 }
 
-function render({ plan, errors, result }: Context, command: string, ok: boolean) {
+function render(
+  { plan, errors, result }: Context,
+  command: string,
+  ok: boolean,
+  additions: Additions,
+) {
   const status = command === "plan" ? "PLANNED" : "PASS";
   const profileLabel = plan.profile === undefined ? "" : "  ·  profile " + plan.profile;
   console.log(
@@ -158,6 +180,7 @@ function render({ plan, errors, result }: Context, command: string, ok: boolean)
     console.log(
       "coverage  " + name + "  " + spans.map(([a, b]) => String(a) + "-" + String(b)).join(", "),
     );
+  renderAdditions(additions);
   for (const item of result.violations) console.log("FAIL  " + item.path + "  " + item.message);
   for (const issue of errors) console.log("FAIL  " + issue);
 }
@@ -177,6 +200,7 @@ function parse(command: string, argv: readonly string[]) {
       profile: { type: "string", multiple: true },
       json: { type: "boolean" },
       receipt: { type: "string" },
+      "collect-incomplete": { type: "boolean", default: false },
       full: { type: "boolean", default: false },
     },
   });
@@ -185,7 +209,8 @@ function parse(command: string, argv: readonly string[]) {
     !ref ||
     values.base?.length !== 1 ||
     positionals.length > 1 ||
-    (command === "plan" && values.receipt !== undefined)
+    (command === "plan" && values.receipt !== undefined) ||
+    (command !== "verify" && values["collect-incomplete"])
   )
     throw new Error(command + " requires [path] --base <ref>.");
   const root = fs.realpathSync(positionals[0] ?? ".");
@@ -199,18 +224,20 @@ export function verification(
 ) {
   const { root, ref, values, profile } = parse(command, argv);
   const tip = revParseCommit(root, ref);
-  const result = evaluateCheck(root, undefined, { baseRef: tip, protectConfigs: true });
-  const config = loadConfig(root, tip);
-  const plan = buildPlan(root, config, tip, result.baseSha ?? tip, { full: values.full, profile });
+  const { result, config, head, additions, plan } = resolve(root, tip, {
+    full: values.full,
+    profile,
+  });
   const errors: string[] = [];
   const mismatch = version(result.config.requiredVersion);
   if (mismatch) errors.push(mismatch.message);
-  if (config.verification.areas.length && plan.unmapped.length)
-    errors.push("Owner classification needed for " + plan.unmapped.join(", "));
-  if (plan.reports.length && !plan.runner.length)
-    errors.push("Configure verification.runner in the reviewed base policy.");
-  const context = { root, result, plan, errors };
-  const evidence = reports(context, command, values.receipt);
+  const report = classify(plan, config, head);
+  errors.push(...planErrors(plan, report));
+  const context = { root, result, config, plan, errors };
+  const skip =
+    command === "verify" && runnable(plan) && report !== null && !values["collect-incomplete"];
+  if (skip) errors.push(SKIPPED);
+  const evidence = skip ? {} : reports(context, command, values.receipt);
   const ok = result.ok && errors.length === 0;
   if (values.json)
     console.log(
@@ -220,6 +247,7 @@ export function verification(
           schema_version: 1,
           command,
           plan,
+          ...policyFields(additions, report),
           ok,
           missing: errors,
           ...evidence,
@@ -229,10 +257,40 @@ export function verification(
       ),
     );
   else {
-    render(context, command, ok);
+    render(context, command, ok, additions);
     displayObserved(evidence);
   }
   return ok ? 0 : 1;
+}
+
+function planErrors(plan: Plan, report: ReturnType<typeof classify>) {
+  const errors = report ? classificationErrors(report) : [];
+  if (plan.reports.length && !plan.runner.length)
+    errors.push("Configure verification.runner in the reviewed base policy.");
+  return errors;
+}
+
+function policyFields(additions: Additions, report: ReturnType<typeof classify>) {
+  const added = Object.keys(additions).length > 0;
+  return {
+    verification_policy_source: added ? "base+approved_additions" : "base",
+    ...(added ? { approved_additions: additions } : {}),
+    ...(report ? { classification: report } : {}),
+  };
+}
+
+function renderAdditions(additions: Additions) {
+  for (const [area, added] of Object.entries(additions)) {
+    for (const [key, items] of Object.entries(added))
+      console.log(
+        "approved addition  " +
+          area +
+          "  " +
+          key +
+          "  " +
+          items.map((item) => (Array.isArray(item) ? item.join(": ") : item)).join(", "),
+      );
+  }
 }
 
 function displayObserved(evidence: object) {

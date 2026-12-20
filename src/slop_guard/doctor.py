@@ -57,6 +57,18 @@ class DoctorReport:
         }
 
 
+def uncovered_roots(config: SlopGuardConfig) -> list[str]:
+    """List source roots that verification areas only partly classify."""
+    prefixes = {path for area in config.verification.areas for path in area.paths}
+    if not config.verification.areas:
+        return []
+    return [
+        root
+        for root in config.source_roots
+        if not any(p in {".", root} or root.startswith(p + "/") for p in prefixes)
+    ]
+
+
 def run_doctor(root: Path, config: SlopGuardConfig | None = None) -> DoctorReport:
     """Inspect active interpreter, git status, resolved config roles, and local tools."""
     resolved = load_config(root) if config is None else config
@@ -73,6 +85,11 @@ def run_doctor(root: Path, config: SlopGuardConfig | None = None) -> DoctorRepor
     )
     if not resolved.source_roots:
         warnings.append("No source roots detected. Set source_roots explicitly.")
+    warnings.extend(
+        f"No verification area covers all of source root {p}. New files there block "
+        "verification until the base policy classifies them. Add a baseline area for the root."
+        for p in uncovered_roots(resolved)
+    )
     return DoctorReport(
         nested_projects=resolved.nested_projects,
         warnings=tuple(warnings),

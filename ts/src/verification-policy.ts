@@ -87,6 +87,7 @@ function area(raw: unknown) {
     regressions,
     scenarios: strings(data["scenarios"]),
     profileChecks: profileChecks(data["profile_checks"]),
+    selects: [] as string[],
   };
 }
 
