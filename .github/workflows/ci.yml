@@ -97,7 +97,7 @@ jobs:
           base-ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || '' }}
 
   ts-trusted-static:
-    name: Trusted static guardrails (base-pinned scanner + differential ratchet)
+    name: Trusted static guardrails (base-pinned scanner + immutable policy)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout target revision with full history
