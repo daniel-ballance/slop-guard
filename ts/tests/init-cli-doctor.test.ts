@@ -164,7 +164,7 @@ describe("CLI parity, workspaces, init idempotency, explain, and doctor uncovere
     });
 
     expect(main(["check", repo, "--policy-ref", "bad-ref"])).toBe(2);
-    expect(errOut.join("\n")).toContain("policy is now read from --base");
+    expect(errOut.join("\n")).toContain("--policy-ref was removed");
 
     const badConfigRepo = makeTempRepo({
       "slop-guard.toml": "[ts]\nmax_file_loc = 0\n",
@@ -237,9 +237,7 @@ it("uses the released action pin in generated and reference workflows", () => {
     expect(workflow).toContain(
       "base-ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || '' }}",
     );
-    expect(workflow).toContain(
-      "protect-configs: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}",
-    );
+    expect(workflow).not.toContain("protect-configs:");
     expect(workflow).not.toContain("allow-config-changes:");
   }
 });

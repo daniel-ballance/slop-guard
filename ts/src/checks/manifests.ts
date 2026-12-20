@@ -1,4 +1,3 @@
-import { APPROVAL_FILE } from "../approval-record.ts";
 import path from "node:path";
 import type { SlopGuardConfig } from "../config.ts";
 import { createFinding, type Finding } from "../findings.ts";
@@ -60,7 +59,7 @@ export function manifests(config: SlopGuardConfig, read: Reader): Manifest[] {
   const seen = new Set<string>();
   for (const { file, scope } of queue) {
     const id = scope + "\0" + file;
-    if (file === APPROVAL_FILE || seen.has(id)) continue;
+    if (seen.has(id)) continue;
     seen.add(id);
     const text = read(file);
     if (!text) continue;

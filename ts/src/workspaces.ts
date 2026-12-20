@@ -37,19 +37,14 @@ function matchesSegment(segment: string, part: string | undefined): boolean {
   return part === "*" ? !segment.startsWith(".") && segment !== "node_modules" : segment === part;
 }
 
-function expandPatternOnDisk(
-  root: string,
-  parts: readonly string[],
-  submodules?: ReadonlySet<string>,
-): string[] {
+function expandPatternOnDisk(root: string, parts: readonly string[]): string[] {
   let dirs = [""];
   for (const part of parts) {
     const next: string[] = [];
     for (const dir of dirs) {
       for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
         if (!entry.isDirectory() || !matchesSegment(entry.name, part)) continue;
-        const candidate = path.posix.join(dir, entry.name);
-        if (!submodules?.has(candidate)) next.push(candidate);
+        next.push(path.posix.join(dir, entry.name));
       }
     }
     dirs = next;
@@ -71,10 +66,9 @@ function expandPatternInTree(files: readonly string[], parts: readonly string[])
 function extractWorkspacePatterns(
   workspaceYamlText: string | null,
   packageJsonText: string | null,
-  logLevel: "error" | "warn",
 ): readonly string[] {
   if (workspaceYamlText !== null) {
-    const parsed = parseYaml(workspaceYamlText, { logLevel });
+    const parsed = parseYaml(workspaceYamlText);
     const pkgs = isRecord(parsed) ? parsed["packages"] : null;
     if (Array.isArray(pkgs)) {
       return pkgs.filter((item): item is string => typeof item === "string");
@@ -99,23 +93,13 @@ export function detectWorkspaceMembers(
   workspaceYamlText: string | null,
   packageJsonText: string | null,
   treePaths: readonly string[] | null = null,
-  options: {
-    readonly submodules?: ReadonlySet<string>;
-    readonly workspaceLogLevel?: "error" | "warn";
-  } = {},
 ): readonly string[] {
-  const patterns = extractWorkspacePatterns(
-    workspaceYamlText,
-    packageJsonText,
-    options.workspaceLogLevel ?? "warn",
-  );
+  const patterns = extractWorkspacePatterns(workspaceYamlText, packageJsonText);
   const resolved = new Set<string>();
   for (const pat of patterns) {
     const clean = workspaceSegments(pat);
     const matched =
-      treePaths !== null
-        ? expandPatternInTree(treePaths, clean)
-        : expandPatternOnDisk(root, clean, options.submodules);
+      treePaths !== null ? expandPatternInTree(treePaths, clean) : expandPatternOnDisk(root, clean);
     for (const member of matched) {
       resolved.add(member);
     }
@@ -125,16 +109,10 @@ export function detectWorkspaceMembers(
 
 const TEST_DIR_CANDIDATES: readonly string[] = ["tests", "test", "__tests__"];
 
-export function dirExists(
-  root: string,
-  rel: string,
-  treePaths: readonly string[] | null,
-  submodules?: ReadonlySet<string>,
-): boolean {
+function dirExists(root: string, rel: string, treePaths: readonly string[] | null): boolean {
   if (treePaths !== null) {
     return treePaths.some((p) => p.startsWith(`${rel}/`));
   }
-  if (submodules?.has(rel)) return false;
   const abs = path.join(root, rel);
   return fs.existsSync(abs) && fs.statSync(abs).isDirectory();
 }
@@ -146,18 +124,17 @@ export function detectSourceRoots(
   root: string,
   workspaceMembers: readonly string[],
   treePaths: readonly string[] | null = null,
-  submodules?: ReadonlySet<string>,
 ): readonly string[] {
   if (workspaceMembers.length > 0) {
     const roots = workspaceMembers.map((member) =>
-      dirExists(root, `${member}/src`, treePaths, submodules) ? `${member}/src` : member,
+      dirExists(root, `${member}/src`, treePaths) ? `${member}/src` : member,
     );
-    if (dirExists(root, "src", treePaths, submodules)) {
+    if (dirExists(root, "src", treePaths)) {
       roots.push("src");
     }
     return [...new Set(roots)].toSorted();
   }
-  return dirExists(root, "src", treePaths, submodules) ? ["src"] : [];
+  return dirExists(root, "src", treePaths) ? ["src"] : [];
 }
 
 /**
@@ -167,18 +144,17 @@ export function detectTestRoots(
   root: string,
   workspaceMembers: readonly string[],
   treePaths: readonly string[] | null = null,
-  submodules?: ReadonlySet<string>,
 ): readonly string[] {
   const roots = new Set<string>();
   for (const name of TEST_DIR_CANDIDATES) {
-    if (dirExists(root, name, treePaths, submodules)) {
+    if (dirExists(root, name, treePaths)) {
       roots.add(name);
     }
   }
   for (const member of workspaceMembers) {
     for (const name of TEST_DIR_CANDIDATES) {
       const candidate = normalizeRelPath(`${member}/${name}`);
-      if (dirExists(root, candidate, treePaths, submodules)) {
+      if (dirExists(root, candidate, treePaths)) {
         roots.add(candidate);
       }
     }

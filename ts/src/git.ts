@@ -218,7 +218,7 @@ export function listTrackedGitignoredFiles(root: string): readonly string[] {
   return res.stdout.split("\0").filter((item) => item.length > 0);
 }
 
-export const DIFF_PATH_FLAGS = ["--no-relative", "--ignore-submodules=none"] as const;
+const DIFF_PATH_FLAGS = ["--no-relative", "--ignore-submodules=none"] as const;
 const DIFF_PATHS = ["diff", ...DIFF_PATH_FLAGS, "-O" + devNull, "-z"];
 
 export function gitDiffNames(root: string, baseSha: string) {
@@ -305,23 +305,4 @@ export function gitDiffChangedPaths(
     }
   }
   return { scoped: [...scoped].toSorted(), repoWide: [...repoWide].toSorted() };
-}
-
-/**
- * Independent member scans also protect ignored inputs at the repository root.
- */
-export function ignoredRootConfigs(root: string, paths: readonly string[]) {
-  if (!getGitPrefix(root) || paths.length === 0) return [];
-  const result = runGit(root, [
-    "ls-files",
-    "--others",
-    "--ignored",
-    "--exclude-per-directory=.gitignore",
-    "--full-name",
-    "-z",
-    "--",
-    ...paths.map((p) => ":(top,literal)" + p),
-  ]);
-  if (!result.ok) throw new GitTrustError("Could not enumerate ignored configs: " + result.stderr);
-  return result.stdout.split("\0").filter(Boolean);
 }

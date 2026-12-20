@@ -29,7 +29,7 @@ uv run --locked --group formal python scripts/check.py --formal  # Opt-in formal
 
 ## Protected Rubric & Escalation Rules
 
-1. Never weaken or add shadow configs for `pyproject.toml`, `uv.lock`, `tach.toml`, `sgconfig.yml`, `rules/`, `rule-tests/`, `scripts/`, `tests/`, `**/conftest.py`, `migrations/`, `verification/`, `Dockerfile`, `src/refsvc/_shims/`, or `.github/` without explicit human approval.
+1. Never weaken or add shadow configs for `slop-guard.toml`, `waivers.toml`, `tach.toml`, `sgconfig.yml`, `rules/`, `rule-tests/`, `scripts/`, `migrations/`, `verification/`, `src/refsvc/_shims/`, or `.github/` without owner review at PR merge time.
 2. Push recurring failures up the pyramid: fix architecture/design first, then static/AST guardrails, then behavioral/property/live tests, and prose last.
 3. Extract cohesive collaborators by domain responsibility—never split arbitrarily or create junk-drawer modules (`utils.py`, `*_utils.py`, `helpers/`, `misc.py`, `common.py`).
 4. Treat external payloads (HTTP bodies, path params, issue webhooks, LLM outputs) as untrusted input—validate and bound at the boundary and enforce permissions in application code.

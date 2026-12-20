@@ -19,10 +19,7 @@ export function receiptPath(root: string, explicit: string | undefined, plan: Pl
 }
 
 function save(file: string, data: unknown) {
-  if (
-    path.basename(file) === "slop-guard.approval" ||
-    fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()
-  )
+  if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink())
     throw new Error("Invalid receipt destination.");
   const temp = file + "." + randomUUID();
   fs.writeFileSync(temp, JSON.stringify(data), { flag: "wx", mode: 0o600 });
@@ -32,8 +29,7 @@ function save(file: string, data: unknown) {
 function invalidate(file: string, plan: Plan) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return;
-  if (!stat.isFile() || path.basename(file) === "slop-guard.approval")
-    throw new Error("Invalid receipt destination.");
+  if (!stat.isFile()) throw new Error("Invalid receipt destination.");
   const data: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
   if (!isRecord(data) || !("plan" in data) || !("reports" in data))
     throw new Error("Refusing to overwrite a file that is not a verification receipt.");

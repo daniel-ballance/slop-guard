@@ -1,17 +1,14 @@
 """Regression suite for audit-hardened Python trust boundaries, ratchet, and JUnit XML."""
 
-import io
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from slop_guard.approval import ApproveStreams, run_approve
 from slop_guard.cli import main
 from slop_guard.config import load_config, parse_config_text
 from slop_guard.findings import Finding
 from slop_guard.gates import evaluate_junit_xml
-from slop_guard.git import GitTrustError
 from slop_guard.ratchet import diff_findings, evaluate_check
 from slop_guard.scan import scan_repository
 
@@ -91,39 +88,24 @@ def test_polyglot_slop_guard_toml_and_unknown_key_validation(tmp_path: Path):
         parse_config_text(None, slop_guard_toml_text="[python]\nmax_file_lines = 100\n")
 
 
-def test_protected_config_diff_and_git_trust_errors(tmp_path: Path, capsys):
+def test_policy_weakening_notice_and_cli_trust_errors(tmp_path: Path, capsys):
     repo = _init_clean_git_repo(tmp_path)
     (repo / "slop-guard.toml").write_text(
         '[python]\nsource_roots = ["src"]\ndisabled_rules = ["no-hash-comments"]\n',
         encoding="utf-8",
     )
 
-    blocked = evaluate_check(repo, base_ref="main", protect_configs=True)
-    assert not blocked.ok
-    assert any(
-        v.rule == "protected-config-modified" and v.path == "slop-guard.toml"
-        for v in blocked.violations
-    )
+    res = evaluate_check(repo, base_ref="main")
+    assert res.ok
+    assert any("disabled_rules expanded: no-hash-comments" in w for w in res.policy_weakenings)
 
-    assert (
-        run_approve(
-            repo,
-            "main",
-            io=ApproveStreams(
-                is_tty=lambda: True,
-                prompt=lambda _: "approve",
-                stdout=io.StringIO(),
-                stderr=io.StringIO(),
-            ),
-        )
-        == 0
-    )
-    rc_allowed = main(["check", str(repo), "--base", "main", "--protect-configs"])
-    assert rc_allowed == 0
-    capsys.readouterr()
+    rc_check = main(["check", str(repo), "--base", "main"])
+    assert rc_check == 0
+    assert "Notice  Policy weakened" in capsys.readouterr().out
 
-    with pytest.raises(GitTrustError, match="requires --base"):
-        evaluate_check(repo, protect_configs=True)
+    rc_removed = main(["check", str(repo), "--base", "main", "--protect-configs"])
+    assert rc_removed == 2
+    assert "--protect-configs was removed" in capsys.readouterr().err
 
     rc_bad_ref = main(["check", str(repo), "--base=--invalid-ref"])
     assert rc_bad_ref == 2

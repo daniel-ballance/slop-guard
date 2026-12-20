@@ -56,7 +56,7 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         rule="no-shadow-tool-config",
         summary="Tool configuration is absent from the trusted allowlist.",
         why="Subdirectory ruff.toml, pytest.ini, or ty.toml files silently disable root rules.",
-        fix="Remove it or seek owner approval for its exact path in allowed_tool_configs.",
+        fix="Remove it or add its exact path to allowed_tool_configs.",
         grandfatherable=False,
     ),
     "no-embedded-git-repo": RuleDoc(
@@ -71,16 +71,6 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         summary="Git-tracked file is matched by .gitignore.",
         why="Linters that honor .gitignore can silently skip tracked source or config files.",
         fix="Unignore the tracked file in .gitignore or untrack generated artifacts.",
-        grandfatherable=False,
-    ),
-    "protected-config-modified": RuleDoc(
-        rule="protected-config-modified",
-        summary="Protected rubric, lockfile, or workflow path was modified.",
-        why="Prevent agents from weakening guardrails, workflows, or tool configs in PRs.",
-        fix=(
-            "Revert edits, or have an owner review the listed paths, run "
-            "`slop-guard approve --base <ref>` at a terminal, and commit `slop-guard.approval`."
-        ),
         grandfatherable=False,
     ),
     "engine-version-mismatch": RuleDoc(

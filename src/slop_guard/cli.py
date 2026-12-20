@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 from typing import Never
 
-from slop_guard.approval import run_approve
 from slop_guard.display import display_check, doctor, error_payload, explain
 from slop_guard.findings import Finding
 from slop_guard.gates import add_gate_arguments, run_optional_gates, validate_gate_args
@@ -17,31 +16,26 @@ from slop_guard.git import GitTrustError, git_top_level
 from slop_guard.init import adoption_notes, apply_init
 from slop_guard.ratchet import ENGINE_VERSION, evaluate_check
 from slop_guard.verification.plan import PlanOptions
-from slop_guard.verification.review import render_review, review
-from slop_guard.verification.verdict import approval_notes, render, verify_change
+from slop_guard.verification.verdict import render, verify_change
 
 _REMOVED_FLAGS: tuple[tuple[str, str], ...] = (
-    ("--policy-ref", "policy is now read from --base."),
+    ("--policy-ref", "--policy-ref was removed. Policy is read from the working tree."),
     (
         "--allow-config-changes",
+        "--allow-config-changes was removed. Policy changes no longer block checks.",
+    ),
+    (
+        "--protect-configs",
         (
-            "--allow-config-changes was removed in 0.3.0. "
-            "An owner records approval with `slop-guard approve --base <ref>`."
+            "--protect-configs was removed. Guardrail weakenings are reported as non-blocking "
+            "notices and reviewed via CODEOWNERS at PR merge."
         ),
     ),
 )
 
-
 _CHECK_DESCRIPTION = (
-    "Run structural, shim, and anti-gaming checks. With --base, protected changes require a "
-    "matching slop-guard.approval record (a content-bound TOML file tying approval to the exact "
-    "protected diff); an owner must run `slop-guard approve --base <ref>` at an interactive "
-    "terminal and commit slop-guard.approval."
-)
-_APPROVE_DESCRIPTION = (
-    "Write slop-guard.approval, a content-bound TOML record tying owner approval to the exact "
-    "protected diff against --base. Must be run by a person at an interactive terminal, then "
-    "committed with the changes."
+    "Run structural, shim, and anti-gaming checks. With --base, ratchets debt against the "
+    "merge base and surfaces any semantic guardrail weakenings as non-blocking notices."
 )
 
 
@@ -100,27 +94,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
         args.mutmut_min_score,
         args.conformance_report,
     )
-    result = evaluate_check(
-        root,
-        base_ref=args.base,
-        protect_configs=args.protect_configs,
-    )
-    if result.config_changes_allowed:
-        roots = result.inferred_roots_added
-        disclosure = f"Inferred source roots added: {', '.join(roots)}. " if roots else ""
-        print(
-            f"Approved by slop-guard.approval: {', '.join(result.config_changes_allowed)}. "
-            f"{disclosure}The head policy is in effect for both scans.",
-            file=sys.stderr,
-        )
+    result = evaluate_check(root, base_ref=args.base)
     extra_findings: list[Finding] = []
-    gate_payload = run_optional_gates(
-        gate_config,
-        extra_findings,
-        root=root,
-        base=result.policy_sha or args.base,
-        approved=result.config_changes_allowed,
-    )
+    gate_payload = run_optional_gates(gate_config, extra_findings, root=root)
 
     all_violations = (*extra_findings, *result.violations)
     payload = result.to_dict()
@@ -197,8 +173,8 @@ class _Parser(argparse.ArgumentParser):
 
 def _verification_parser(sub: argparse._SubParsersAction) -> None:
     for command, help_text in (
-        ("plan", "Show required evidence from base policy and the current diff."),
-        ("verify", "Run the base policy runner in the project and validate fresh reports."),
+        ("plan", "Show required evidence from project policy and the current diff."),
+        ("verify", "Run the configured runner in the project and validate fresh reports."),
         ("evidence", "Recheck raw reports without running the project."),
     ):
         parser = sub.add_parser(command, help=help_text)
@@ -222,9 +198,6 @@ def _build_parser(*, json_errors: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"slop-guard {ENGINE_VERSION}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    handoff = sub.add_parser("review", help="Group protected paths from Python and TS check JSON.")
-    handoff.add_argument("reports", nargs="+")
-    handoff.add_argument("--json", action="store_true", dest="as_json")
     _verification_parser(sub)
     p_check = sub.add_parser(
         "check",
@@ -233,27 +206,10 @@ def _build_parser(*, json_errors: bool = False) -> argparse.ArgumentParser:
     )
     p_check.add_argument("path", nargs="?", default=".")
     p_check.add_argument(
-        "--base", default=None, help="Git ref for differential ratchet and policy source."
-    )
-    p_check.add_argument(
-        "--protect-configs",
-        action="store_true",
-        help="Fail when protected rubric, lockfile, or workflow paths changed vs --base.",
+        "--base", default=None, help="Git ref for differential debt ratchet and weakening notices."
     )
     add_gate_arguments(p_check)
     p_check.add_argument("--json", action="store_true", dest="as_json")
-
-    p_approve = sub.add_parser(
-        "approve",
-        help="Record owner approval of protected changes in slop-guard.approval.",
-        description=_APPROVE_DESCRIPTION,
-    )
-    p_approve.add_argument("path", nargs="?", default=".")
-    p_approve.add_argument(
-        "--base",
-        required=True,
-        help="Git ref to compare protected changes against.",
-    )
 
     p_init = sub.add_parser("init", help="Idempotently configure a repository for slop-guard.")
     p_init.add_argument("path", nargs="?", default=".")
@@ -277,13 +233,6 @@ def _build_parser(*, json_errors: bool = False) -> argparse.ArgumentParser:
     return parser
 
 
-def _cmd_approve(args: argparse.Namespace) -> int:
-    root = _root(args.path, allow_repo_symlink=True)
-    for note in approval_notes(root, args.base):
-        print(note)
-    return run_approve(root, args.base)
-
-
 def _dispatch(args: argparse.Namespace) -> int:
     if args.command in {"plan", "verify", "evidence"}:
         if len(args.base) != 1:
@@ -305,15 +254,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         )
         print(json.dumps(payload, indent=2) if args.as_json else render(payload))
         return 0 if payload["ok"] else 1
-    if args.command == "review":
-        payload = review(args.reports)
-        print(json.dumps(payload, indent=2) if args.as_json else render_review(payload))
-        return 0
     if args.command == "doctor":
         return doctor(args, _root(args.path))
     handlers = {
         "check": _cmd_check,
-        "approve": _cmd_approve,
         "init": _cmd_init,
         "explain": explain,
     }

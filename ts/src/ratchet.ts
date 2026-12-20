@@ -20,7 +20,6 @@ import { scanGitCommit, scanWorkingTree } from "./scan.ts";
 export interface CheckOptions {
   readonly baseRef?: string | null;
   readonly todayIso?: string;
-  readonly protectConfigs?: boolean;
 }
 
 export interface CheckResult extends PolicySelection {
@@ -39,8 +38,7 @@ export interface CheckPayload {
   readonly violations: readonly FindingRecord[];
   readonly base_sha: string | null;
   readonly policy_source: PolicySelection["policySource"];
-  readonly base_policy_missing: boolean;
-  readonly config_changes_allowed: readonly string[];
+  readonly policy_weakenings: readonly string[];
   readonly policy_sha: string | null;
   readonly grandfathered_count: number;
   readonly resolved_count: number;
@@ -314,8 +312,7 @@ export function checkResultToPayload(result: CheckResult): CheckPayload {
     base_sha: result.baseSha,
     policy_sha: result.policySha,
     policy_source: result.policySource,
-    config_changes_allowed: result.configChangesAllowed,
-    base_policy_missing: result.basePolicyMissing,
+    policy_weakenings: result.policyWeakenings,
     grandfathered_count: result.grandfatheredCount,
     resolved_count: result.resolvedCount,
     waived_count: result.waivedCount,

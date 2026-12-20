@@ -75,11 +75,17 @@ def display_check(
     *,
     as_json: bool,
 ) -> None:
-    if gate_payload and not as_json:
-        print("Gates evaluated  " + ", ".join(gate_payload))
     if as_json:
         print(json.dumps(payload, indent=2))
-    elif all_violations:
+        return
+    if result.policy_weakenings:
+        base_tag = f" vs {result.base_sha[:8]}" if result.base_sha is not None else ""
+        print(f"Notice  Policy weakened{base_tag} (review in PR):")
+        for item in result.policy_weakenings:
+            print(f"  - {item}")
+    if gate_payload:
+        print("Gates evaluated  " + ", ".join(gate_payload))
+    if all_violations:
         if result.base_sha is not None:
             print(
                 f"Policy {payload['policy_source']} · base {result.base_sha[:10]}"

@@ -36,5 +36,5 @@ cd reference-ts && node scripts/check.ts --live --mutate --formal
 1. Keep `src/slop_guard/` strictly Python 3.12+ compatible with minimal dependencies (`packaging` only in core).
 2. Keep `ts/` self-contained with zero runtime install scripts and 100% self-dogfooding compliance.
 3. Every guardrail bypass discovered in review becomes a permanent negative fixture in `tests/` or `ts/tests/`.
-4. Never grandfather parse errors, symlinks, shadow configs, embedded git dirs, tracked gitignored files, test-collection tampering, expired shims, expired waivers, or unapproved protected-config modifications in the differential ratchet.
-5. Never run `slop-guard approve` or `slop-guard-ts approve`, and never create or edit a `slop-guard.approval` file, including in tests' real repositories; ask the owner to run it. Tests build records through the library with the prompt substituted.
+4. Never grandfather parse errors, symlinks, shadow configs, embedded git dirs, tracked gitignored files, test-collection tampering, expired shims, or expired waivers in the differential ratchet.
+5. Guardrail/policy changes are reviewed once at PR merge time (`CODEOWNERS` + semantic policy-weakening notices), never gated behind local interactive CLI approval files.

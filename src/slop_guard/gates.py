@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from slop_guard.conformance import MANIFEST, evaluate_conformance
+from slop_guard.conformance import evaluate_conformance
 from slop_guard.findings import Finding
 from slop_guard.junit_gate import JUnitSummary, evaluate_junit_xml
 
@@ -115,8 +115,6 @@ def run_optional_gates(
     extra_findings: list[Finding],
     *,
     root: Path = Path(),
-    base: str | None = None,
-    approved: tuple[str, ...] = (),
 ) -> dict[str, object]:
     """Evaluate optional reports and collect findings."""
     gate_payload: dict[str, object] = {}
@@ -141,7 +139,7 @@ def run_optional_gates(
         extra_findings.extend(mutmut_findings)
     if gate_config.conformance_report is not None:
         summary_by_area, failures = evaluate_conformance(
-            root, root / gate_config.conformance_report, base, approved=MANIFEST in approved
+            root, root / gate_config.conformance_report
         )
         gate_payload["conformance"] = summary_by_area
         extra_findings.extend(failures)

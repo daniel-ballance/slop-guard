@@ -153,12 +153,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "${nodeVersion}"
-      - name: Run isolated slop-guard-ts against immutable base policy
+      - name: Run isolated slop-guard-ts differential check
         uses: daniel-ballance/slop-guard/ts@4a0660983b4987a537a64f4a4d12160fcb648abf
         with:
           path: .
           base-ref: \${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || '' }}
-          protect-configs: \${{ github.event_name == 'pull_request' && 'true' || 'false' }}
 `;
 }
 
@@ -266,18 +265,14 @@ function validateOptions(options: InitOptions) {
 }
 
 export function adoptionNotes(root: string, actions: readonly Preview[]) {
-  const warnings = actions.length
-    ? [
-        "Have an owner review all proposed inputs. The protected check uses base policy until approval.",
-      ]
-    : [];
+  const warnings: string[] = [];
   if (actions.some((a) => a.relPath.endsWith(".yml")))
     warnings.push(
       "Generated CI runs static checks only. Configure project execution and evidence separately.",
     );
   if (actions.some((a) => a.content.includes('id = "baseline"')))
     warnings.push(
-      "A baseline verification area keeps new directories classified. Add a verification runner before using plan or verify.",
+      "A baseline verification area covers existing roots. Add a verification runner before using plan or verify.",
     );
   if (
     actions.some((a) => a.content.includes('source_roots = ["src"]')) &&

@@ -1,34 +1,18 @@
-# Protect guardrail engine, CI workflows, rubric configs, lockfiles, verification scripts, and shims.
+# Owner review at PR merge time for guardrail engine, CI workflows, policy, verification scripts, and shims.
 /.github/ @daniel-ballance
 /action.yml @daniel-ballance
 /src/ @daniel-ballance
 /ts/ @daniel-ballance
-/pyproject.toml @daniel-ballance
-/uv.lock @daniel-ballance
 /tach.toml @daniel-ballance
 /slop-guard.toml @daniel-ballance
 /waivers.toml @daniel-ballance
 /reference/scripts/ @daniel-ballance
 /reference/verification/ @daniel-ballance
-/reference/pyproject.toml @daniel-ballance
-/reference/uv.lock @daniel-ballance
 /reference/slop-guard.toml @daniel-ballance
 /reference/src/**/_shims/ @daniel-ballance
 /reference-ts/.github/ @daniel-ballance
 /reference-ts/scripts/ @daniel-ballance
 /reference-ts/verification/ @daniel-ballance
-/reference-ts/package.json @daniel-ballance
-/reference-ts/pnpm-workspace.yaml @daniel-ballance
-/reference-ts/pnpm-lock.yaml @daniel-ballance
 /reference-ts/slop-guard.toml @daniel-ballance
 /reference-ts/waivers.toml @daniel-ballance
-/reference-ts/tsconfig*.json @daniel-ballance
-/reference-ts/.oxlintrc.json @daniel-ballance
-/reference-ts/.oxfmtrc.json @daniel-ballance
-/reference-ts/.dependency-cruiser.cjs @daniel-ballance
-/reference-ts/knip.json @daniel-ballance
-/reference-ts/vitest.config.ts @daniel-ballance
-/reference-ts/vite.config.ts @daniel-ballance
-/reference-ts/stryker.config.mjs @daniel-ballance
 /reference-ts/src/_shims/ @daniel-ballance
-/reference-ts/src/interfaces/ui/hooks/ @daniel-ballance

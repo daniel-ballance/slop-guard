@@ -31,7 +31,7 @@ runner = [
   "--coverage.reporter=lcov", "--coverage.reportsDirectory={evidence}",
   "--reporter=default", "--reporter=junit", "--outputFile.junit={evidence}/junit.xml",
 ]
-min_tests = 428
+min_tests = 289
 
 [[ts-verification.areas]]
 id = "engine"

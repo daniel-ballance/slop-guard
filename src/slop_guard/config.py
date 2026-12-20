@@ -62,7 +62,6 @@ class ParseContext:
     repo_root: Path | None = None
     tree_files: tuple[str, ...] | None = None
     policy_sha: str | None = None
-    layout_files: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,12 +99,8 @@ class SlopGuardConfig:
     package_roots: tuple[str, ...] = ()
     test_modules: frozenset[str] = frozenset()
     source_modules: frozenset[str] = frozenset()
-    base_files: tuple[str, ...] | None = None
     existing_test_roots: tuple[str, ...] = ()
     implicit_test_roots: tuple[str, ...] = ()
-    inferred_sources: tuple[str, ...] = ()
-    implicit_sources: bool = False
-    implicit_tests: bool = False
     plugin_files: frozenset[str] = frozenset()
 
 
@@ -233,9 +228,9 @@ def _existing_tests(
 def _layout(
     ctx: ParseContext, parsed_pyproject: dict[str, object], exclude_paths: tuple[str, ...]
 ) -> tuple[Layout, tuple[str, ...]]:
-    files = ctx.layout_files if ctx.layout_files is not None else ctx.tree_files
-    if ctx.layout_files is None and ctx.repo_root is not None:
-        files = disk_files(ctx.repo_root, exclude_paths)
+    files = (
+        disk_files(ctx.repo_root, exclude_paths) if ctx.repo_root is not None else ctx.tree_files
+    )
     members = workspace_member_dirs_from_tree(files or (), parsed_pyproject, exclude_paths)
     layout = discover_layout(files, members, exclude_paths)
     return layout, (*DEFAULT_ALLOWED_TOOL_CONFIGS, *(f"{m}/pyproject.toml" for m in members))
@@ -277,11 +272,7 @@ def parse_config_text(
     return SlopGuardConfig(
         source_roots=_as_str_tuple(section.get("source_roots"), layout.sources),
         test_roots=test_roots,
-        inferred_sources=layout.sources,
-        implicit_sources="source_roots" not in section,
-        implicit_tests="test_roots" not in section,
         existing_test_roots=_existing_tests(test_roots, ctx, exclude_paths),
-        base_files=ctx.tree_files,
         implicit_test_roots=_conventional_tests(layout) if implicit else (),
         nested_projects=layout.projects,
         lock_paths=layout.locks if context is not None else None,
@@ -327,14 +318,8 @@ def _read_policy_file(root: Path, name: str) -> str | None:
     return path.read_text(encoding="utf-8") if path.is_file() else None
 
 
-def load_config(
-    root: Path,
-    *,
-    base_ref: str | None = None,
-    base_files: tuple[str, ...] | None = None,
-    layout_files: tuple[str, ...] | None = None,
-) -> SlopGuardConfig:
-    """Load policy from disk or from an immutable git ref without reading PR-head state."""
+def load_config(root: Path, *, base_ref: str | None = None) -> SlopGuardConfig:
+    """Load policy from disk or from a verified git ref."""
     names = ("slop-guard.toml", "pyproject.toml", "waivers.toml")
     if base_ref is not None:
         policy_sha = rev_parse_commit(root, base_ref)
@@ -344,7 +329,7 @@ def load_config(
         ctx = ParseContext(tree_files=list_git_tree_files(root, policy_sha), policy_sha=policy_sha)
     else:
         sg_text, pyproject_text, waivers_text = (_read_policy_file(root, name) for name in names)
-        ctx = ParseContext(repo_root=root, tree_files=base_files, layout_files=layout_files)
+        ctx = ParseContext(repo_root=root)
     return parse_config_text(
         pyproject_text, slop_guard_toml_text=sg_text, waivers_text=waivers_text, context=ctx
     )

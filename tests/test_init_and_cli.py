@@ -27,7 +27,9 @@ def test_init_dry_run_and_idempotency_on_flat_brownfield_repo(tmp_path: Path, ca
 
     pyproject_text = (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
     assert "line-length = 88" in pyproject_text
-    assert 'source_roots = ["myapp"]' in pyproject_text
+    assert "[tool.slop-guard]" not in pyproject_text
+    sg_text = (tmp_path / "slop-guard.toml").read_text(encoding="utf-8")
+    assert 'source_roots = ["myapp"]' in sg_text
     assert (tmp_path / ".github/workflows/slop-guard.yml").is_file()
     assert (tmp_path / ".github/CODEOWNERS").is_file()
 

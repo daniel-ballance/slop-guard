@@ -1,4 +1,4 @@
-"""Git-base differential ratchet, 1-to-1 metric ceilings, protected diffs, and waiver expiry."""
+"""Git-base differential ratchet, 1-to-1 metric ceilings, weakening notices, and waiver expiry."""
 
 from __future__ import annotations
 
@@ -11,18 +11,18 @@ from pathlib import Path
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from slop_guard.approval import resolve_protected_changes
 from slop_guard.checks import inspect_trust
 from slop_guard.checks.source import SourceChecks
-from slop_guard.config import Waiver, load_config
+from slop_guard.config import SlopGuardConfig, Waiver, is_path_excluded, load_config
 from slop_guard.findings import Finding
 from slop_guard.git import (
-    GitTrustError,
     export_git_tree,
     git_diff_renames,
+    list_git_tree_files,
     resolve_merge_base,
     rev_parse_commit,
 )
+from slop_guard.policy_diff import detect_policy_weakenings
 from slop_guard.scan import scan_repository
 
 ENGINE_VERSION = "0.3.0"
@@ -59,8 +59,7 @@ class RatchetResult:
     waived_count: int
     base_sha: str | None = None
     policy_sha: str | None = None
-    config_changes_allowed: tuple[str, ...] = ()
-    inferred_roots_added: tuple[str, ...] = ()
+    policy_weakenings: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -73,11 +72,8 @@ class RatchetResult:
             "ok": self.ok,
             "base_sha": self.base_sha,
             "policy_sha": self.policy_sha,
-            "policy_source": "head"
-            if self.config_changes_allowed
-            else ("base" if self.policy_sha is not None else "worktree"),
-            "config_changes_allowed": list(self.config_changes_allowed),
-            "inferred_roots_added": list(self.inferred_roots_added),
+            "policy_source": "worktree",
+            "policy_weakenings": list(self.policy_weakenings),
             "violation_count": len(self.violations),
             "grandfathered_count": self.grandfathered_count,
             "resolved_count": self.resolved_count,
@@ -198,8 +194,7 @@ class RatchetOptions:
     today: date | None = None
     base_sha: str | None = None
     policy_sha: str | None = None
-    config_changes_allowed: tuple[str, ...] = ()
-    inferred_roots_added: tuple[str, ...] = ()
+    policy_weakenings: tuple[str, ...] = ()
 
 
 def diff_findings(
@@ -249,29 +244,17 @@ def diff_findings(
         waived_count=waived_count,
         base_sha=opts.base_sha,
         policy_sha=opts.policy_sha,
-        config_changes_allowed=opts.config_changes_allowed,
-        inferred_roots_added=opts.inferred_roots_added,
+        policy_weakenings=opts.policy_weakenings,
     )
 
 
-def _proposed_policy(root: Path, findings: list[Finding]) -> list[Finding]:
-    inputs = {"slop-guard.toml", "pyproject.toml", "waivers.toml"}
-    if not any(f.path in inputs and f.reason == "protected_change" for f in findings):
-        return findings
-    try:
-        load_config(root)
-    except (ValueError, TypeError, OSError, RecursionError) as exc:
-        return [
-            replace(
-                f,
-                message=f"Proposed policy is invalid. {exc}. Fix it before owner review.",
-                reason="invalid_proposal",
-            )
-            if f.path in inputs and f.reason == "protected_change"
-            else f
-            for f in findings
-        ]
-    return findings
+def _with_base_test_roots(root: Path, base_tip: str, config: SlopGuardConfig) -> SlopGuardConfig:
+    tree_files = list_git_tree_files(root, base_tip)
+    py_files = [
+        p for p in tree_files if p.endswith(".py") and not is_path_excluded(p, config.exclude_paths)
+    ]
+    existing = tuple(d for d in config.test_roots if any(p.startswith(f"{d}/") for p in py_files))
+    return replace(config, existing_test_roots=existing)
 
 
 def evaluate_check(
@@ -279,25 +262,16 @@ def evaluate_check(
     *,
     base_ref: str | None = None,
     today: date | None = None,
-    protect_configs: bool = False,
 ) -> RatchetResult:
-    """Select one policy for the entire run, including version and waiver checks."""
-    if base_ref is None and protect_configs:
-        msg = "--protect-configs requires --base"
-        raise GitTrustError(msg)
+    """Evaluate working-tree policy, optional --base ratchet, and semantic weakening notices."""
     root = root.resolve()
+    config = load_config(root)
     base_tip = rev_parse_commit(root, base_ref) if base_ref is not None else None
-    config = load_config(root, base_ref=base_tip)
-    trust = inspect_trust(root, config)
-    allowed: tuple[str, ...] = ()
-    added: tuple[str, ...] = ()
-    findings: list[Finding] = []
+    weakenings = detect_policy_weakenings(root, base_tip, config) if base_tip is not None else ()
     if base_tip is not None:
-        config, trust, findings, allowed, added = resolve_protected_changes(
-            root, base_tip, config, trust, protect_configs=protect_configs
-        )
-
-    findings = _proposed_policy(root, findings)
+        config = _with_base_test_roots(root, base_tip, config)
+    trust = inspect_trust(root, config)
+    findings: list[Finding] = []
     if mismatch := _check_required_version(config.required_version, config.policy_path):
         findings.append(mismatch)
     checks = SourceChecks()
@@ -321,8 +295,7 @@ def evaluate_check(
             waivers=config.waivers,
             today=today,
             base_sha=base_sha,
-            policy_sha=config.policy_sha,
-            config_changes_allowed=allowed,
-            inferred_roots_added=added,
+            policy_sha=base_tip,
+            policy_weakenings=weakenings,
         ),
     )

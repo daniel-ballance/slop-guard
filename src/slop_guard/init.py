@@ -157,7 +157,6 @@ def _render_github_workflow(python_version: str) -> str:
         "${{ github.event.pull_request.base.sha || "
         "(!github.event.created && github.event.before) || '' }}"
     )
-    protect_expr = "${{ github.event_name == 'pull_request' && 'true' || 'false' }}"
     return (
         "name: slop-guard\n"
         "\n"
@@ -177,30 +176,23 @@ def _render_github_workflow(python_version: str) -> str:
         "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n"
         "        with:\n"
         "          fetch-depth: 0\n"
-        "      - name: Run slop-guard differential check against base policy\n"
+        "      - name: Run slop-guard differential check\n"
         f"        uses: {ACTION_REF}\n"
         "        with:\n"
         f'          python-version: "{python_version}"\n'
         f'          base-ref: "{ref_expr}"\n'
-        f'          protect-configs: "{protect_expr}"\n'
     )
 
 
 def _render_codeowners_snippet() -> str:
     return (
-        "# slop-guard protected rubric paths (replace @maintainers with real handles)\n"
-        "pyproject.toml @maintainers\n"
+        "# slop-guard guardrail and CI paths (replace @maintainers with real handles)\n"
         "/slop-guard.toml @maintainers\n"
-        "/slop-guard.approval @maintainers\n"
+        "/waivers.toml @maintainers\n"
         "scripts/check.sh @maintainers\n"
         "scripts/check.py @maintainers\n"
         "**/_shims/ @maintainers\n"
-        "uv.lock @maintainers\n"
-        ".python-version @maintainers\n"
-        "/waivers.toml @maintainers\n"
-        "/tach.toml @maintainers\n"
         "/.github/ @maintainers\n"
-        "/**/conftest.py @maintainers\n"
     )
 
 
@@ -228,11 +220,10 @@ def plan_init(
     config = load_config(root)
     actions: list[PlannedAction] = []
     if config.policy_path is None:
-        shared = (root / "slop-guard.toml").is_file() or not (root / "pyproject.toml").is_file()
-        filename = "slop-guard.toml" if shared else "pyproject.toml"
+        filename = "slop-guard.toml"
         kind = "append" if (root / filename).is_file() else "create"
         controls = existing_controls(root, config)
-        section = _render_section(root, config, controls, shared=shared, profile=profile)
+        section = _render_section(root, config, controls, shared=True, profile=profile)
         actions.append(PlannedAction(filename, kind, section, controls))
     if include_github:
         for path in (".github", ".github/workflows", WORKFLOW_FILENAME, ".github/CODEOWNERS"):
@@ -283,8 +274,6 @@ def apply_init(
 
 def adoption_notes(root: Path, actions: list[PlannedAction]) -> list[str]:
     notes = []
-    if actions:
-        notes.append("Review proposed inputs with an owner. Base policy applies until approval.")
     if any("@maintainers" in a.content for a in actions):
         notes.append("Replace @maintainers with real owners before merging.")
     if any(a.rel_path == WORKFLOW_FILENAME for a in actions):
@@ -294,7 +283,7 @@ def adoption_notes(root: Path, actions: list[PlannedAction]) -> list[str]:
         notes.append("Existing workflow kept. Edit its Python version and branch filters manually.")
     if any('id = "baseline"' in a.content for a in actions):
         notes.append(
-            "A baseline verification area keeps new directories classified. "
+            "A baseline verification area covers existing roots. "
             "Add a verification runner before using plan or verify."
         )
     if any('source_roots = ["src"]' in a.content for a in actions) and not (root / "src").is_dir():

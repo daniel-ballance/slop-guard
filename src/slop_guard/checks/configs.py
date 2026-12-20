@@ -1,4 +1,4 @@
-"""Shadow tool-config, embedded-git, tracked-gitignored, and protected-config checks."""
+"""Shadow tool-config, embedded-git, tracked-gitignored, and symlink trust checks."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from slop_guard.config import SlopGuardConfig
-from slop_guard.defaults import APPROVAL_FILENAME, TOOL_CONFIG_FILENAMES
+from slop_guard.defaults import TOOL_CONFIG_FILENAMES
 from slop_guard.findings import Finding
 from slop_guard.git import (
     git_top_level,
@@ -30,7 +30,7 @@ def _tool_config(name: str) -> bool:
     return name in TOOL_CONFIG_FILENAMES or name.startswith(".markdownlint-cli2.")
 
 
-_PROTECTED_FILES = {"uv.lock", ".python-version", "conftest.py", ".gitignore"}
+_SYMLINK_CHECKED_FILES = {"uv.lock", ".python-version"}
 _PLAIN_CACHES = {
     ".venv",
     "venv",
@@ -50,15 +50,12 @@ class TrustScan:
     root: Path
     config: SlopGuardConfig
     tracked: set[str] = field(default_factory=set)
-    untracked: set[str] = field(default_factory=set)
     symlinks: set[str] = field(default_factory=set)
     findings: list[Finding] = field(default_factory=list)
     conftests: list[Path] = field(default_factory=list)
 
 
 def _check_entry(state: TrustScan, entry: os.DirEntry[str], child_rel: str) -> None:
-    if child_rel not in state.tracked and is_protected(child_rel, state.config):
-        state.untracked.add(child_rel)
     if entry.is_symlink() and (
         is_protected(child_rel, state.config)
         or entry.is_dir()
@@ -83,8 +80,8 @@ def _check_entry(state: TrustScan, entry: os.DirEntry[str], child_rel: str) -> N
                 fingerprint=child_rel,
                 blocking=True,
                 message=(
-                    f"Unapproved tool configuration {child_rel!r}. Remove it or have owners "
-                    "review this exact path in allowed_tool_configs."
+                    f"Unapproved tool configuration {child_rel!r}. Remove it or add "
+                    "this exact path to allowed_tool_configs."
                 ),
             )
         )
@@ -178,12 +175,10 @@ def _tracked_findings(paths: set[str]) -> list[Finding]:
 
 
 def is_protected(rel: str, config: SlopGuardConfig) -> bool:
-    """Return True when rel is a protected tool config, lockfile, ignore file, or gate path."""
-    if rel == APPROVAL_FILENAME:
-        return False
+    """Return True when rel is a tool config, lockfile, allowed config, or guardrail path."""
     return (
         _tool_config(Path(rel).name)
-        or Path(rel).name in _PROTECTED_FILES
+        or Path(rel).name in _SYMLINK_CHECKED_FILES
         or rel in config.allowed_tool_configs
         or path_matches_prefix(rel, config.protected_paths)
     )

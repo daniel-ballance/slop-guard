@@ -91,7 +91,7 @@ export function findingToDict(finding: Finding): FindingRecord {
     rule: finding.rule,
     fails_check: true,
     grandfatherable: !finding.blocking,
-    actor: nextActor(finding),
+    actor: "author",
     reason: finding.reason ?? (finding.blocking ? "mandatory" : "new"),
     change: finding.change ?? null,
     previous: finding.previous ?? null,
@@ -129,9 +129,4 @@ export function displayWidth(findings: readonly Finding[]): number {
     while (value.slice(0, width) === prior.slice(0, width)) width++;
   }
   return width;
-}
-
-function nextActor(f: Finding) {
-  if (f.reason === "upstream_only" || f.reason === "invalid_proposal") return "author";
-  return f.rule === "protected-config-modified" ? "owner" : "author";
 }

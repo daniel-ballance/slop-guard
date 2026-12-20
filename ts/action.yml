@@ -7,13 +7,9 @@ inputs:
     required: false
     default: "."
   base-ref:
-    description: "Git commit SHA or ref for policy and differential ratcheting."
+    description: "Git commit SHA or ref for differential ratcheting and policy-weakening notices."
     required: false
     default: ""
-  protect-configs:
-    description: "Block modifications to protected rubric/config paths relative to base-ref."
-    required: false
-    default: "false"
   junit:
     description: "Optional path to JUnit XML report for zero-skip / test-count gating."
     required: false
@@ -73,7 +69,6 @@ runs:
       env:
         TARGET_PATH: ${{ inputs.path }}
         BASE_REF: ${{ inputs.base-ref }}
-        PROTECT_CONFIGS: ${{ inputs.protect-configs }}
         JUNIT_PATH: ${{ inputs.junit }}
         MIN_TESTS: ${{ inputs.min-tests }}
         CONFORMANCE_REPORT: ${{ inputs.conformance-report }}
@@ -86,9 +81,6 @@ runs:
         ARGS=(check "${TARGET_PATH}")
         if [ -n "${BASE_REF}" ]; then
           ARGS+=(--base "${BASE_REF}")
-        fi
-        if [ "${PROTECT_CONFIGS}" = "true" ]; then
-          ARGS+=(--protect-configs)
         fi
         if [ -n "${JUNIT_PATH}" ]; then
           ARGS+=(--junit "${JUNIT_PATH}" --min-tests "${MIN_TESTS}")

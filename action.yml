@@ -1,5 +1,5 @@
 name: "slop-guard"
-description: "Run isolated slop-guard structural checks and git-base differential ratchet against immutable base policy."
+description: "Run isolated slop-guard structural checks, git-base differential ratchet, and policy-weakening notices."
 
 inputs:
   python-version:
@@ -19,13 +19,9 @@ inputs:
     required: false
     default: "."
   base-ref:
-    description: "Optional git ref for differential ratcheting (e.g. origin/main)."
+    description: "Optional git ref for differential ratcheting and policy-weakening notices (e.g. origin/main)."
     required: false
     default: ""
-  protect-configs:
-    description: "Fail when protected rubric, lockfile, or workflow paths changed relative to base-ref."
-    required: false
-    default: "false"
   junit-path:
     description: "Optional JUnit XML report path to enforce zero skips and minimum test count."
     required: false
@@ -71,7 +67,6 @@ runs:
         SG_ACTION_PATH: ${{ github.action_path }}
         SG_PATH: ${{ inputs.path }}
         SG_BASE: ${{ inputs.base-ref }}
-        SG_PROTECT: ${{ inputs.protect-configs }}
         SG_JUNIT: ${{ inputs.junit-path }}
         SG_MIN_TESTS: ${{ inputs.min-tests }}
         SG_JUNIT_PATHS: ${{ inputs.junit-paths }}
@@ -85,9 +80,6 @@ runs:
         args=(check "$SG_PATH")
         if [ -n "$SG_BASE" ]; then
           args+=(--base "$SG_BASE")
-        fi
-        if [ "$SG_PROTECT" = "true" ]; then
-          args+=(--protect-configs)
         fi
         junit_paths=()
         while IFS= read -r line || [ -n "$line" ]; do

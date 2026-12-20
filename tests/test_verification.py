@@ -14,7 +14,6 @@ from slop_guard.config import parse_config_text
 from slop_guard.git import GitTrustError
 from slop_guard.verification.coverage import check_coverage
 from slop_guard.verification.plan import git
-from slop_guard.verification.review import render_review
 from slop_guard.verification.verdict import render
 
 RUNNER = """
@@ -124,15 +123,15 @@ def test_failed_run_cannot_reuse_reports(project, capsys):
     assert _run(capsys, project, "evidence", 1)["report_sha256"] == {}
 
 
-def test_candidate_cannot_drop_requirements_or_hide_rename(project, capsys):
+def test_removing_verification_requirements_emits_weakening_notice(project, capsys):
     (project / "slop-guard.toml").write_text("[python]\n")
     (project / "src/orders.py").rename(project / "src/new.py")
     result = _run(capsys, project, "plan", 1)
     assert "src/orders.py" in result["plan"]["changed"]
     assert result["plan"]["lines"] == {"src/new.py": [[1, 1]]}
-    assert result["plan"]["unmapped"] == ["src/new.py"]
-    assert result["plan"]["tests"] == ["filter"]
-    assert result["violations"][0]["actor"] == "owner"
+    assert any("verification.runner removed" in w for w in result["policy_weakenings"])
+    assert any("verification area 'orders' removed" in w for w in result["policy_weakenings"])
+    assert any("Configure verification.runner" in m for m in result["missing"])
 
 
 def test_docs_only_and_json_errors(project, capsys):
@@ -196,7 +195,7 @@ def test_init_preview_and_directives(tmp_path, capsys):
     assert main(["check", str(tmp_path)]) == 1
 
 
-def test_growth_and_target_only_drift(project, capsys):
+def test_growth_reports_previous_ceiling_target_and_delta(project, capsys):
     (project / "slop-guard.toml").write_text("[python]\nmax_file_loc=1")
     (project / "src/orders.py").write_text("X=1\nY=2\n")
     _git(project, "commit", "-am", "legacy")
@@ -206,10 +205,8 @@ def test_growth_and_target_only_drift(project, capsys):
     _git(project, "switch", "topic")
     (project / "src/orders.py").write_text("X=1\nY=2\nZ=3\n")
     assert main(["check", str(project), "--base", "main", "--json"]) == 1
-    changes = json.loads(capsys.readouterr().out)["violations"]
-    assert changes[0]["reason"] == "upstream_only"
-    assert changes[0]["actor"] == "author"
-    metric = changes[1]
+    payload = json.loads(capsys.readouterr().out)
+    metric = payload["violations"][0]
     assert metric["fails_check"]
     assert not metric["blocking"]
     assert (metric["previous"], metric["ceiling"], metric["target"], metric["delta"]) == (
@@ -218,6 +215,7 @@ def test_growth_and_target_only_drift(project, capsys):
         1,
         1,
     )
+    assert any("max_function_loc raised 5 -> 60" in w for w in payload["policy_weakenings"])
 
 
 def test_partial_instrumentation_and_report_edits(project, capsys):
@@ -244,41 +242,6 @@ def test_full_replay_and_ci_attempt_binding(project, capsys, monkeypatch):
     assert "another CI" in str(_run(capsys, project, "evidence", 1, *args)["missing"])
 
 
-def test_consolidated_owner_handoff(tmp_path, capsys):
-    paths = []
-    for engine in ("python", "ts"):
-        report = tmp_path / f"{engine}.json"
-        report.write_text(
-            json.dumps(
-                {
-                    "engine": engine,
-                    "project": engine,
-                    "violations": [
-                        {
-                            "rule": "protected-config-modified",
-                            "path": "../.github/ci.yml",
-                            "change": "added",
-                        },
-                        {
-                            "rule": "protected-config-modified",
-                            "path": "lock",
-                            "reason": "upstream_only",
-                        },
-                        {"rule": "max-file-loc", "path": "other"},
-                    ],
-                }
-            )
-        )
-        paths.append(str(report))
-    assert main(["review", *paths, "--json"]) == 0
-    rows = json.loads(capsys.readouterr().out)["paths"]
-    assert len(rows) == 3
-    assert rows[0]["engines"] == ["python (python)", "ts (ts)"]
-    assert rows[1]["action"] == "sync"
-    assert main(["review", *paths]) == 0
-    assert capsys.readouterr().out.count(".github/ci.yml") == 1
-
-
 def test_runner_mutating_candidate_invalidates_receipt(project, capsys):
     (project / "exercise.py").write_text(RUNNER + '\nPath("src/orders.py").write_text("Y = 8")\n')
     assert "Candidate changed" in str(_run(capsys, project, "verify", 1)["missing"])
@@ -294,12 +257,10 @@ def test_project_relative_gate_names_skips(project, capsys):
     assert payload["gates"]["junit"]["executed"] == 1
 
 
-def test_invalid_proposal_goes_to_author(project, capsys):
+def test_invalid_policy_fails_with_clear_error(project, capsys):
     (project / "slop-guard.toml").write_text("[python]\nunknown_key = true")
-    finding = _run(capsys, project, "check", 1)["violations"][0]
-    assert finding["actor"] == "author"
-    assert finding["reason"] == "invalid_proposal"
-    assert "unknown_key" in finding["message"]
+    error = _run(capsys, project, "check", 2)
+    assert "unknown_key" in error["error"]
 
 
 @pytest.mark.parametrize("status", ['disabled="true"', 'outcome="pending"', 'result="cancelled"'])
@@ -378,7 +339,8 @@ def test_verification_text_reports_omissions_and_activity(project, capsys):
     assert "Static checks only" in static
     assert "No matching change" in static
     (project / "slop-guard.toml").write_text("[python]\n")
-    assert "slop-guard.toml" in show("plan", 1)
+    notice_output = show("plan", 0)
+    assert "Notice  Policy weakened" in notice_output
     _git(project, "commit", "-am", "static only")
     (project / "src/orders.py").write_text("TOTAL = 0\n")
     assert "verification.runner" in show("plan", 1)
@@ -392,21 +354,6 @@ def test_invalid_evidence_shape_and_base(project, capsys):
     ]:
         (project / "exercise.py").write_text(script)
         assert expected in str(_run(capsys, project, "verify", 1)["missing"])
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        [],
-        {"violations": []},
-        {"engine": "ts", "violations": [{"rule": "protected-config-modified"}]},
-    ],
-)
-def test_incomplete_review_input_is_an_error(tmp_path, capsys, payload):
-    path = tmp_path / "in.json"
-    path.write_text(json.dumps(payload))
-    assert main(["review", str(path), "--json"]) == 2
-    assert json.loads(capsys.readouterr().out)["error_code"] == "invalid_input"
 
 
 def test_conflicting_interpreters_need_an_explicit_decision(tmp_path, capsys):
@@ -438,7 +385,7 @@ def test_human_gate_summary_and_explanation(project, capsys):
     assert main(["check", str(project), "--base", "HEAD", "--junit", "report.xml"]) == 1
     output = capsys.readouterr().out
     assert "Gates evaluated" in output
-    assert "Policy base" in output
+    assert "Policy worktree" in output
     assert "slow" in output
 
 
@@ -449,8 +396,6 @@ def test_validation_requires_git_and_initialized_context(tmp_path):
         SourceChecks().evaluate("orders.py", ("", ast.parse("")), has_lock=False, locked={})
     with pytest.raises(TypeError):
         render({"plan": None})
-    with pytest.raises(TypeError):
-        render_review({"paths": None})
 
 
 def test_test_size_growth_includes_the_original_limit(project, capsys):

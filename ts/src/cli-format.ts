@@ -17,12 +17,6 @@ export function renderCheckOutput(
   asJson: boolean,
   root: string,
 ): void {
-  if (result.basePolicyMissing) console.error("The base has no slop-guard policy for TypeScript.");
-  if (result.configChangesAllowed.length > 0) {
-    console.error(
-      `Approved by slop-guard.approval: ${result.configChangesAllowed.join(", ")}. The head policy is in effect for both scans.`,
-    );
-  }
   if (asJson) {
     const payload = {
       ...checkResultToPayload(result),
@@ -36,6 +30,11 @@ export function renderCheckOutput(
     };
     console.log(JSON.stringify(payload, null, 2));
     return;
+  }
+  if (result.policyWeakenings.length > 0) {
+    const baseTag = result.baseSha !== null ? ` vs ${result.baseSha.slice(0, 8)}` : "";
+    console.log(`Notice  Policy weakened${baseTag} (review in PR):`);
+    for (const item of result.policyWeakenings) console.log(`  - ${item}`);
   }
   if (Object.keys(gatePayload).length)
     console.log("Gates evaluated  " + Object.keys(gatePayload).join(", "));
@@ -95,7 +94,7 @@ export function renderDoctorText(report: DoctorReport, version: string): void {
   }
   for (const root of report.uncoveredRoots)
     console.log(
-      `verification:    No verification area covers all of source root ${root}. New files there block verification until the base policy classifies them. Add a baseline area for the root.`,
+      `verification:    No verification area covers all of source root ${root}. Unmapped new files will fail plan/verify until added to an area (or a baseline area).`,
     );
   if (report.unscannedCodeFiles.length > 0) {
     const extra =

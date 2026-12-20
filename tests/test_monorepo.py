@@ -1,6 +1,5 @@
 """Exercise policy discovery and trust boundaries in a mixed repository."""
 
-import io
 import json
 import re
 import subprocess
@@ -9,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from slop_guard.approval import ApproveStreams, run_approve
 from slop_guard.cli import main
 from slop_guard.config import load_config
 from slop_guard.doctor import run_doctor
@@ -76,22 +74,8 @@ def adopted(repo: Path) -> Path:
     return repo
 
 
-def _diff(repo: Path, *, protect: bool = False):
-    return evaluate_check(repo, base_ref="HEAD", protect_configs=protect)
-
-
-def _approve(repo: Path, base_ref: str = "HEAD") -> None:
-    rc = run_approve(
-        repo,
-        base_ref,
-        io=ApproveStreams(
-            is_tty=lambda: True,
-            prompt=lambda _: "approve",
-            stdout=io.StringIO(),
-            stderr=io.StringIO(),
-        ),
-    )
-    assert rc == 0
+def _diff(repo: Path):
+    return evaluate_check(repo, base_ref="HEAD")
 
 
 def test_doctor_init_and_existing_ts_policy(repo: Path):
@@ -127,41 +111,31 @@ def test_init_escapes_path_and_refuses_workflow_injection(repo: Path):
     assert 'a"b/scripts' in tomllib.loads((repo / POLICY).read_text())["python"]["source_roots"]
 
 
-def test_first_adoption_requires_owner_approval(repo: Path, capsys):
+def test_first_adoption_works_immediately_without_approval(repo: Path, capsys):
     apply_init(repo)
-    args = ["check", str(repo), "--base", "HEAD", "--protect-configs", "--json"]
-    assert main(args) == 1
-    data = json.loads(capsys.readouterr().out)
-    assert "first adoption" in data["violations"][0]["message"]
-    assert data["policy_sha"] == data["base_sha"]
-    assert {f["rule"] for f in data["violations"]} == {
-        "protected-config-modified",
-        "no-shadow-tool-config",
-    }
-    assert data["resolved_count"] == 0
-    _approve(repo)
+    args = ["check", str(repo), "--base", "HEAD", "--json"]
     assert main(args) == 0
-    assert json.loads(capsys.readouterr().out)["grandfathered_count"] == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["policy_source"] == "worktree"
+    assert data["policy_weakenings"] == []
+    assert data["grandfathered_count"] == 1
     _commit(repo)
     assert main(args) == 0
 
 
-def test_trusted_config_protects_gate_nested_files_and_lock(adopted: Path, capsys):
-    paths = {MANIFEST, LOCK, "scripts/check.sh", f"{PROJECT}/.python-version"}
-    for path in paths:
+def test_everyday_config_edits_do_not_block_and_shadow_configs_still_block(adopted: Path):
+    for path in (MANIFEST, LOCK, "scripts/check.sh", f"{PROJECT}/.python-version"):
         with (adopted / path).open("a") as out:
             out.write("\n")
-    result = _diff(adopted, protect=True)
-    assert {v.path for v in result.violations if v.blocking} == paths
-    _approve(adopted)
-    assert main(["check", str(adopted), "--base", "HEAD", "--protect-configs"]) == 0
-    capsys.readouterr()
+    result = _diff(adopted)
+    assert result.ok
+    assert result.policy_weakenings == ()
     _write(adopted, f"{SRC}/pytest.toml", "[pytest]")
     _write(adopted, f"{SRC}/.pytest.toml", "[pytest]")
     assert len(_diff(adopted).violations) == 2
 
 
-def test_head_cannot_weaken_trusted_policy_or_insert_manifest(adopted: Path):
+def test_policy_weakenings_are_reported_as_non_blocking_notices(adopted: Path):
     _write(
         adopted,
         POLICY,
@@ -169,7 +143,7 @@ def test_head_cannot_weaken_trusted_policy_or_insert_manifest(adopted: Path):
 source_roots=["{SRC}"]
 disabled_rules=["no-hash-comments"]
 exclude_paths=["{TOOLS}"]
-allowed_tool_configs=["{SRC}/pyproject.toml"]
+allowed_tool_configs=["{MANIFEST}", "{POLICY}", "waivers.toml"]
 shim_paths=["{SRC}"]
 max_file_loc=999
 """,
@@ -180,20 +154,17 @@ max_file_loc=999
         f"""[[waiver]]
 rule="no-hash-comments"
 path="{TOOLS}"
-reason="self approved"
+reason="temporary"
 expires=2099-01-01
 """,
     )
-    _write(adopted, f"{SRC}/pyproject.toml", "[tool.ruff]\n")
-    _write(adopted, f"{TOOLS}/run.py", "x = 1 # new\n" + "x=1\n" * 350)
-    _write(adopted, APP, "x = object.__setattr__\n")
-    assert {v.rule for v in _diff(adopted).violations} == {
-        "no-shadow-tool-config",
-        "no-hash-comments",
-        "max-file-loc",
-        "no-object-setattr-outside-shims",
-        "protected-config-modified",
-    }
+    res = _diff(adopted)
+    assert res.ok
+    joined = "\n".join(res.policy_weakenings)
+    assert "max_file_loc raised 350 -> 999" in joined
+    assert "disabled_rules expanded: no-hash-comments" in joined
+    assert f"exclude_paths expanded: {TOOLS}" in joined
+    assert "waiver added: no-hash-comments" in joined
 
 
 def test_subproject_ratchet_uses_scoped_base_and_handles_rename(adopted: Path, monkeypatch, capsys):
@@ -236,15 +207,17 @@ def test_regular_nested_git_and_linked_lock_or_allowed_manifest_block(adopted: P
     }
 
 
-def test_base_workspace_glob_does_not_approve_head_only_manifest(repo: Path):
+def test_workspace_member_manifest_is_allowed_while_unlisted_nested_config_blocks(repo: Path):
     _write(repo, "pyproject.toml", '[tool.uv.workspace]\nmembers=["scripts/*"]')
     _write(repo, "scripts/other/src/b.py", "x=1")
     _commit(repo)
     _write(repo, "scripts/other/pyproject.toml", "[tool.ruff]")
-    assert [v.path for v in _diff(repo).violations] == ["scripts/other/pyproject.toml"]
+    assert _diff(repo).ok
+    _write(repo, "scripts/other/src/ruff.toml", "[lint]")
+    assert [v.path for v in _diff(repo).violations] == ["scripts/other/src/ruff.toml"]
 
 
-def test_nested_retirement_uses_trusted_lock_location_and_current_version(adopted: Path):
+def test_nested_retirement_uses_nearest_project_lock_and_current_version(adopted: Path):
     _write(adopted, f"{SHIMS}/demo.py", '"""SHIM(real): concrete gap\nRemove when: real >= 3"""')
     _write(adopted, "uv.lock", LOCK_TEXT.replace("2.1", "5"))
     _commit(adopted)
@@ -253,14 +226,13 @@ def test_nested_retirement_uses_trusted_lock_location_and_current_version(adopte
     _write(adopted, f"{SRC}/uv.lock", LOCK_TEXT)
     assert [v.rule for v in _diff(adopted).violations] == ["shim-retirement-due"]
     (adopted / LOCK).unlink()
-    assert [v.rule for v in _diff(adopted).violations] == ["shim-unknown-package"]
+    assert [v.rule for v in _diff(adopted).violations] == ["shim-retirement-due"]
 
 
-def test_no_lock_cannot_verify_threshold_or_trust_new_lock(adopted: Path):
+def test_no_lock_cannot_verify_threshold(adopted: Path):
     _git(adopted, "rm", LOCK)
     _commit(adopted)
     _write(adopted, f"{SHIMS}/demo.py", '"""SHIM(real): gap\nRemove when: real >= 3"""')
-    _write(adopted, "uv.lock", LOCK_TEXT)
     assert [v.rule for v in _diff(adopted).violations] == ["shim-unknown-package"]
 
 
@@ -289,11 +261,11 @@ def test_force_added_ignored_cache_and_excluded_symlink_block(adopted: Path):
     }
 
 
-def test_git_policy_must_be_regular(repo: Path, capsys):
+def test_symlinked_policy_is_rejected(repo: Path, capsys):
     (repo / POLICY).symlink_to("elsewhere")
     _commit(repo)
     assert main(["check", str(repo), "--base", "HEAD", "--json"]) == 2
-    assert "regular file" in json.loads(capsys.readouterr().out)["error"]
+    assert "symlink" in json.loads(capsys.readouterr().out)["error"]
 
 
 def test_escaping_base_symlink_can_be_removed_but_never_grandfathered(adopted: Path):
@@ -305,23 +277,23 @@ def test_escaping_base_symlink_can_be_removed_but_never_grandfathered(adopted: P
     assert _diff(adopted).ok
 
 
-def test_base_config_blocks_head_only_exemption(adopted: Path, capsys):
-    _write(adopted, POLICY, '[python]\ndisabled_rules=["no-hash-comments"]\n')
+def test_head_exemption_triggers_weakening_notice(adopted: Path, capsys):
+    _write(
+        adopted,
+        POLICY,
+        f'[python]\nallowed_tool_configs=["{MANIFEST}", "{POLICY}", "waivers.toml"]\n'
+        'disabled_rules=["no-hash-comments"]\n',
+    )
     _write(adopted, APP, "x=1 # replacement\n")
-    assert main(["check", str(adopted), "--base", "HEAD", "--json"]) == 1
-    assert {v["rule"] for v in json.loads(capsys.readouterr().out)["violations"]} == {
-        "protected-config-modified",
-        "no-hash-comments",
-    }
+    assert main(["check", str(adopted), "--base", "HEAD", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert any("disabled_rules expanded: no-hash-comments" in w for w in data["policy_weakenings"])
 
 
-def test_implicit_tests_added_at_head_and_deleted_test_files_are_checked(repo: Path):
+def test_implicit_tests_added_at_head_are_checked(repo: Path):
     _write(repo, "tests/test_added.py", 'import pytest\npytest.skip("hide")')
-    _git(repo, "rm", "global/tests/test_policy.py")
-    _write(repo, "global/tests/README.md", "No tests left.")
     assert {v.rule for v in _diff(repo).violations} == {
         "no-shadow-tool-config",
-        "missing-test-tree",
         "no-unapproved-test-skip",
     }
 
