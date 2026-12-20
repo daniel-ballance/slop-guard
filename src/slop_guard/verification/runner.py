@@ -21,7 +21,7 @@ def receipt_path(root: Path, explicit: str | None, plan: Plan) -> Path:
 
 
 def _save(path: Path, data: dict[str, object]) -> None:
-    if path.name == "slop-guard.approval" or path.is_symlink():
+    if path.is_symlink():
         msg = "Invalid receipt destination"
         raise ValueError(msg)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
@@ -31,7 +31,7 @@ def _save(path: Path, data: dict[str, object]) -> None:
 
 def collect(root: Path, path: Path, plan: Plan) -> None:
     if path.exists():
-        if not path.is_file() or path.is_symlink() or path.name == "slop-guard.approval":
+        if not path.is_file() or path.is_symlink():
             msg = "Invalid receipt destination"
             raise ValueError(msg)
         data = json.loads(path.read_bytes())

@@ -86,8 +86,8 @@ def run_doctor(root: Path, config: SlopGuardConfig | None = None) -> DoctorRepor
     if not resolved.source_roots:
         warnings.append("No source roots detected. Set source_roots explicitly.")
     warnings.extend(
-        f"No verification area covers all of source root {p}. New files there block "
-        "verification until the base policy classifies them. Add a baseline area for the root."
+        f"No verification area covers all of source root {p}. Unmapped new files will fail "
+        "plan/verify until added to an area (or a baseline area)."
         for p in uncovered_roots(resolved)
     )
     return DoctorReport(

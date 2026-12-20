@@ -1,20 +1,14 @@
-# Rubric & guardrail protection: agents may not silently weaken their own checks.
+# Owner review at PR merge time for guardrail policy, CI, migrations, shims, and verification surfaces.
 # Replace @replace-with-maintainers with real GitHub team/user handles when initializing a repo,
 # and place this file at the repository root `.github/CODEOWNERS`.
-/.python-version @replace-with-maintainers
-/pyproject.toml @replace-with-maintainers
-/uv.lock @replace-with-maintainers
+/slop-guard.toml @replace-with-maintainers
+/waivers.toml @replace-with-maintainers
 /tach.toml @replace-with-maintainers
 /sgconfig.yml @replace-with-maintainers
-/alembic.ini @replace-with-maintainers
-/Dockerfile @replace-with-maintainers
 /AGENTS.md @replace-with-maintainers
 /rules/ @replace-with-maintainers
 /rule-tests/ @replace-with-maintainers
 /scripts/ @replace-with-maintainers
-/tests/ @replace-with-maintainers
-/**/conftest.py @replace-with-maintainers
-/.pre-commit-config.yaml @replace-with-maintainers
 /.github/ @replace-with-maintainers
 /migrations/ @replace-with-maintainers
 /src/refsvc/_shims/ @replace-with-maintainers

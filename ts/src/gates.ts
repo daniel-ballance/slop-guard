@@ -12,8 +12,6 @@ export { evaluateStrykerReport, type StrykerSummary } from "./gates-stryker.ts";
 
 interface GateArgs {
   readonly conformanceReport: string[] | undefined;
-  readonly conformanceBase: string | null;
-  readonly conformanceApproved?: boolean;
   readonly junit: string[] | undefined;
   readonly minTestsRaw: string[] | undefined;
   readonly strykerReport: string[] | undefined;
@@ -56,12 +54,7 @@ export function runOptionalGates(
   const findings: Finding[] = [];
   const { junit, minTestsRaw, strykerReport, strykerMinScoreRaw, conformance } = validateArgs(args);
   if (conformance !== undefined) {
-    const gate = evaluateConformance(
-      root,
-      path.resolve(root, conformance),
-      args.conformanceBase,
-      args.conformanceApproved ?? false,
-    );
+    const gate = evaluateConformance(root, path.resolve(root, conformance));
     gatePayload["conformance"] = gate.summary;
     findings.push(...gate.findings);
   }

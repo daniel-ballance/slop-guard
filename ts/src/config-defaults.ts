@@ -43,7 +43,6 @@ export interface SlopGuardConfig {
   readonly layerRules: readonly LayerRule[];
   readonly allowedMagicComments: readonly string[];
   readonly protectedPaths: readonly string[];
-  readonly protectRepoApproval?: boolean;
   readonly disabledRules: readonly string[];
   readonly verification: Verification;
   readonly authoritativeLockfile: AuthoritativeLockfile | null;
@@ -129,14 +128,8 @@ const SHARED_TOOL_CONFIG_FILES: readonly string[] = [
 export const DEFAULT_ALLOWED_TOOL_CONFIGS: readonly string[] = [...SHARED_TOOL_CONFIG_FILES];
 
 export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
-  ...SHARED_TOOL_CONFIG_FILES,
-  ".npmrc",
-  ".pnpmfile.cjs",
-  "pnpm-lock.yaml",
-  "package-lock.json",
-  ".gitignore",
-  ".eslintignore",
-  ".prettierignore",
+  "slop-guard.toml",
+  "waivers.toml",
   "scripts/check.ts",
   "scripts/check.sh",
   ".github",

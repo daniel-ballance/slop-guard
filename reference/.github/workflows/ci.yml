@@ -20,12 +20,12 @@ jobs:
   trusted-static-guardrails:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository with full history for base policy and differential ratchet
+      - name: Checkout repository with full history for differential ratchet
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           fetch-depth: 0
 
-      - name: Run isolated slop-guard against immutable base policy
+      - name: Run isolated slop-guard differential ratchet
         uses: ./
         with:
           python-version: "3.15"

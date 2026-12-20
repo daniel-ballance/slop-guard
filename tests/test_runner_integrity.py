@@ -19,7 +19,7 @@ def _rules(text, path="tests/unit/test_x.py"):
 
 
 @pytest.mark.parametrize("path", ["conftest.py", "scripts/pareto/conftest.py", "build/conftest.py"])
-def test_conftests_scanned_and_protected(tmp_path: Path, path, capsys):
+def test_conftests_scanned_for_tampering(tmp_path: Path, path, capsys):
     def git(*args: str) -> None:
         subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
 
@@ -33,10 +33,9 @@ def test_conftests_scanned_and_protected(tmp_path: Path, path, capsys):
     hook = tmp_path / path
     hook.parent.mkdir(parents=True, exist_ok=True)
     hook.write_text("def pytest_runtest_call(item): item.runtest = lambda: None")
-    assert main(["check", str(tmp_path), "--base", "HEAD", "--protect-configs", "--json"]) == 1
+    assert main(["check", str(tmp_path), "--base", "HEAD", "--json"]) == 1
     assert {(f["rule"], f["path"]) for f in json.loads(capsys.readouterr().out)["violations"]} == {
         ("no-test-collection-tampering", path),
-        ("protected-config-modified", path),
     }
 
 

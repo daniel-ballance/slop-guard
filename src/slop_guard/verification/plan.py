@@ -64,7 +64,7 @@ def _under(name: str, paths: tuple[str, ...]) -> bool:
 
 
 def _impact(areas: tuple[Area, ...], changed: list[str]) -> dict[str, list[str]]:
-    reasons = {a.id: [p for p in changed if _under(p, (*a.paths, *a.selects))] for a in areas}
+    reasons = {a.id: [p for p in changed if _under(p, a.paths)] for a in areas}
     pending = [a for a in areas if reasons[a.id]]
     by_id = {a.id: a for a in areas}
     while pending:

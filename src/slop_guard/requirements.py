@@ -17,7 +17,6 @@ class Area:
     regressions: tuple[tuple[str, str], ...]
     scenarios: tuple[str, ...] = ()
     profile_checks: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    selects: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -99,6 +99,15 @@ class Layout:
     locks: tuple[str, ...]
 
 
+def _project_locks(paths: set[str], projects: list[str]) -> tuple[str, ...]:
+    parents = {".", *projects}
+    return tuple(
+        sorted(
+            p for p in paths if Path(p).name == "uv.lock" and Path(p).parent.as_posix() in parents
+        )
+    )
+
+
 def discover_layout(
     files: tuple[str, ...] | None, members: list[str], excludes: tuple[str, ...]
 ) -> Layout:
@@ -152,8 +161,12 @@ def discover_layout(
         and "tests" not in Path(d).parts
         and not any(d.startswith(f"{source}/") for source in sources)
     )
-    locks = tuple(sorted(p for p in paths if Path(p).name == "uv.lock"))
-    return Layout(tuple(sorted(sources)), tuple(sorted(tests)), tuple(projects), locks)
+    return Layout(
+        tuple(sorted(sources)),
+        tuple(sorted(tests)),
+        tuple(projects),
+        _project_locks(paths, projects),
+    )
 
 
 def detect_source_roots(

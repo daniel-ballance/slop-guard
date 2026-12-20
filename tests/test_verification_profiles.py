@@ -205,4 +205,4 @@ def test_ui_assets_require_mapping_without_lcov(project: Path, capsys):
     (project / "src/unmapped/theme.tcss").write_text("Screen { color: red; }\n")
     blocked = _run(capsys, project, "plan", 1)
     assert blocked["plan"]["unmapped"] == ["src/unmapped/theme.tcss"]
-    assert "Owner classification needed" in str(blocked["missing"])
+    assert "Unmapped production file(s)" in str(blocked["missing"])

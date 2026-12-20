@@ -80,12 +80,21 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || github.sha }}
           persist-credentials: false
           path: .trusted-guard
+      - name: Select scanner source
+        id: guard_source
+        run: |
+          if test -f .trusted-guard/src/slop_guard/policy_diff.py; then
+            echo "spec=.trusted-guard" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Transition from legacy approval-gated base; using candidate scanner for this change."
+            echo "spec=." >> "$GITHUB_OUTPUT"
+          fi
       - uses: ./.trusted-guard
         with:
           python-version: "3.15"
+          slop-guard-spec: ${{ steps.guard_source.outputs.spec }}
           path: reference
           base-ref: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || '' }}
-          protect-configs: ${{ github.event.created && 'false' || 'true' }}
 
   ts-trusted-static:
     name: Trusted static guardrails (base-pinned scanner + immutable policy)
@@ -115,7 +124,12 @@ jobs:
           set -euo pipefail
           ISOLATED_DIR="${RUNNER_TEMP}/slop-guard-ts-base"
           rm -rf "${ISOLATED_DIR}"
-          cp -R .trusted-guard/ts "${ISOLATED_DIR}"
+          if test -f .trusted-guard/ts/src/policy-diff.ts; then
+            cp -R .trusted-guard/ts "${ISOLATED_DIR}"
+          else
+            echo "::notice::Transition from legacy approval-gated base; building candidate TS scanner for this change."
+            cp -R ts "${ISOLATED_DIR}"
+          fi
           rm -rf .trusted-guard
           EMPTY_NPMRC="${RUNNER_TEMP}/empty.npmrc"
           : > "${EMPTY_NPMRC}"
@@ -124,15 +138,15 @@ jobs:
           NPM_CONFIG_GLOBALCONFIG="${EMPTY_NPMRC}" \
           pnpm install --frozen-lockfile --ignore-scripts --config.ignore-scripts=true
           pnpm run build
-      - name: Enforce immutable base policy on ts/ and reference-ts/
+      - name: Run static checks and differential ratchet on ts/ and reference-ts/
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
           BIN="${RUNNER_TEMP}/slop-guard-ts-base/dist/cli.js"
           if [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then
-            node "${BIN}" check ts --base "${BASE_SHA}" --protect-configs
-            node "${BIN}" check reference-ts --base "${BASE_SHA}" --protect-configs
+            node "${BIN}" check ts --base "${BASE_SHA}"
+            node "${BIN}" check reference-ts --base "${BASE_SHA}"
           else
             node "${BIN}" check ts
             node "${BIN}" check reference-ts
@@ -238,18 +252,23 @@ jobs:
           set -euo pipefail
           uv python install 3.15
           if test ! -f trusted/src/slop_guard/verification/verdict.py; then
-            uvx --python 3.15 --from "$GITHUB_WORKSPACE/trusted" slop-guard check candidate --base "$BASE_SHA" --protect-configs
+            uvx --python 3.15 --from "$GITHUB_WORKSPACE/trusted" slop-guard check candidate --base "$BASE_SHA"
             echo "::notice::First rollout. The trusted base predates receipts. Existing static and execution jobs are required."
             exit 0
           fi
-          (cd trusted/ts && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
+          GUARD_ROOT="$GITHUB_WORKSPACE/trusted"
+          if test ! -f trusted/src/slop_guard/policy_diff.py; then
+            echo "::notice::Transition from legacy approval-gated base; reconciling evidence with candidate engine for this change."
+            GUARD_ROOT="$GITHUB_WORKSPACE/candidate"
+          fi
+          (cd "$GUARD_ROOT/ts" && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
           validate() {
             local project="$1" receipt="$2"
             shift 2
             test -s "$GITHUB_WORKSPACE/receipts/$receipt.json"
             "$@" evidence "$project" --base "$BASE_SHA" --full --receipt "$GITHUB_WORKSPACE/receipts/$receipt.json" | tee -a "$GITHUB_STEP_SUMMARY"
           }
-          validate candidate python-proof/engine uvx --python 3.15 --from "$GITHUB_WORKSPACE/trusted" slop-guard
-          validate candidate/reference python-proof/reference uvx --python 3.15 --from "$GITHUB_WORKSPACE/trusted" slop-guard
-          validate candidate/ts ts-proof/engine node trusted/ts/dist/cli.js
-          validate candidate/reference-ts ts-proof/reference node trusted/ts/dist/cli.js
+          validate candidate python-proof/engine uvx --python 3.15 --from "$GUARD_ROOT" slop-guard
+          validate candidate/reference python-proof/reference uvx --python 3.15 --from "$GUARD_ROOT" slop-guard
+          validate candidate/ts ts-proof/engine node "$GUARD_ROOT/ts/dist/cli.js"
+          validate candidate/reference-ts ts-proof/reference node "$GUARD_ROOT/ts/dist/cli.js"

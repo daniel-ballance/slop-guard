@@ -201,18 +201,6 @@ def git_diff_changed_paths(root: Path, base_sha: str) -> tuple[tuple[str, ...], 
     return tuple(sorted(scoped)), tuple(sorted(repo_wide))
 
 
-def untracked_protected_paths(root: Path, paths: set[str]) -> set[str]:
-    """Include explicitly protected paths even inside ignored untracked directories."""
-    if not paths:
-        return set()
-    proc = run_git_bytes(
-        root, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", *sorted(paths)]
-    )
-    if proc.returncode:
-        raise GitTrustError(proc.stderr.decode(errors="replace").strip())
-    return {os.fsdecode(p) for p in proc.stdout.split(b"\0") if p}
-
-
 def git_top_level(root: Path) -> Path | None:
     """Return the physical repository root for a working directory."""
     top = run_git_bytes(root, ["rev-parse", "--show-toplevel"])

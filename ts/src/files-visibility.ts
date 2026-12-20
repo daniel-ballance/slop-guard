@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { DEPENDENCY_SEGMENTS } from "./config-defaults.ts";
 import { isUnderAny, type SlopGuardConfig } from "./config.ts";
@@ -82,7 +81,7 @@ function skipDirectory(
   return !!(source && trusted(source)) || ignored.get(own) === own;
 }
 
-export function diskVisibility(root: string, base: string | null, approved = false) {
+export function diskVisibility(root: string, base: string | null) {
   if (!isGitRepo(root)) return null;
   const prefix = getGitPrefix(root);
   const repo = path.resolve(
@@ -96,18 +95,7 @@ export function diskVisibility(root: string, base: string | null, approved = fal
   const files = new Set([...baseFiles, ...names(repo, ["ls-files", "--cached", "-z"])]);
   const tracked = directories(files);
   const changed = new Set(base ? gitDiffNames(repo, base) : []);
-  const ignoreFiles = [...tracked]
-    .filter((dir) => !prefix || dir.startsWith(prefix + "/"))
-    .map((dir) => dir + "/.gitignore")
-    .filter((file) => files.has(file) || fs.existsSync(path.join(repo, file)))
-    .map((file) => path.posix.relative(prefix, file));
-  const protectedRules = new Set(
-    [".gitignore", ...ignoreFiles].map((file) => path.posix.join(prefix, file)),
-  );
-  const trusted = (source: string) =>
-    !base ||
-    (approved && protectedRules.has(source)) ||
-    (baseFiles.has(source) && !changed.has(source));
+  const trusted = (source: string) => !base || (baseFiles.has(source) && !changed.has(source));
   const ignored = matches(repo);
   const skipped = (file: string) => {
     let current = files.has(file) ? path.posix.dirname(file) : file;
@@ -118,10 +106,8 @@ export function diskVisibility(root: string, base: string | null, approved = fal
     return false;
   };
   const scoped = (file: string) => skipped(path.posix.join(prefix, file));
-  return { scoped, skipped, ignoreFiles };
+  return { scoped, skipped };
 }
-
-export type Visibility = NonNullable<ReturnType<typeof diskVisibility>>;
 
 export function diskExclusions(
   root: string,
@@ -135,26 +121,4 @@ export function diskExclusions(
       ? visibility.scoped(rel)
       : parts.some((segment) => DEPENDENCY_SEGMENTS.has(segment));
   };
-}
-
-export function approvalRootFiles(
-  root: string,
-  visibility: Visibility | null,
-  submodules: ReadonlySet<string>,
-) {
-  const candidates = new Set(
-    names(root, ["ls-files", "--cached", "--others", "--exclude-per-directory=.gitignore", "-z"]),
-  );
-  const parents = directories(candidates);
-  const pending = [""];
-  const files = [...submodules];
-  for (const dir of pending) {
-    for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
-      const file = path.posix.join(dir, entry.name);
-      if (submodules.has(file) || visibility?.scoped(file)) continue;
-      if (entry.isDirectory() && parents.has(file)) pending.push(file);
-      if ((entry.isFile() || entry.isSymbolicLink()) && candidates.has(file)) files.push(file);
-    }
-  }
-  return files;
 }

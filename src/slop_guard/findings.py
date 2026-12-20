@@ -28,11 +28,6 @@ class Finding:
 
     @property
     def actor(self) -> str:
-        if self.rule == "protected-config-modified" and self.reason not in {
-            "upstream_only",
-            "invalid_proposal",
-        }:
-            return "owner"
         return "author"
 
     def format(self) -> str:

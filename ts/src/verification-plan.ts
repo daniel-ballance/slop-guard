@@ -19,9 +19,7 @@ function matches(file: string, prefixes: string[]) {
 }
 
 function impact(areas: Areas, changed: readonly string[]) {
-  const reasons = new Map(
-    areas.map((a) => [a.id, changed.filter((p) => matches(p, [...a.paths, ...a.selects]))]),
-  );
+  const reasons = new Map(areas.map((a) => [a.id, changed.filter((p) => matches(p, a.paths))]));
   const pending = areas.filter((a) => reasons.get(a.id)?.length);
   for (const a of pending) {
     for (const other of a.needs) {

@@ -8,7 +8,6 @@ import {
   evaluateCheck,
   evaluateJunitXml,
   evaluateStrykerReport,
-  GitTrustError,
   loadConfig,
   main,
   parseConfigText,
@@ -124,7 +123,7 @@ describe("audit P0/P1 trust boundary, discovery, and config hardening", () => {
     ).toBe(true);
   });
 
-  it("enforces shadow configs across nested dirs/symlinks, rejects config typos, and requires --base with --protect-configs", () => {
+  it("enforces shadow configs across nested dirs/symlinks and rejects config typos", () => {
     expect(() => parseConfigText('[ts]\ndomain_pathz = ["src/domain"]\n')).toThrow(
       /Unknown configuration key/,
     );
@@ -174,10 +173,9 @@ describe("audit P0/P1 trust boundary, discovery, and config hardening", () => {
     ]) {
       expect(shadows.has(expected)).toBe(true);
     }
-    expect(() => evaluateCheck(root, cfg, { protectConfigs: true })).toThrow(GitTrustError);
   });
 
-  it("catches renamed protected configs, repo-wide .github edits from subdirs, and immutable workspace discovery under --base", () => {
+  it("checks workspace discovery and real code violations without blocking everyday config edits", () => {
     const root = makeTempDir("sg-ts-protect-");
     initGitRepo(root);
     writeFiles(root, {
@@ -194,8 +192,7 @@ describe("audit P0/P1 trust boundary, discovery, and config hardening", () => {
     git(root, ["commit", "-q", "-m", "base"]);
     const baseSha = git(root, ["rev-parse", "HEAD"]);
 
-    fs.renameSync(path.join(root, "tsconfig.json"), path.join(root, "old-tsconfig.json"));
-    fs.writeFileSync(path.join(root, ".github/workflows/ci.yml"), "name: tampered\n", "utf8");
+    fs.writeFileSync(path.join(root, ".github/workflows/ci.yml"), "name: updated\n", "utf8");
     fs.writeFileSync(
       path.join(root, "pnpm-lock.yaml"),
       "lockfileVersion: '9.0'\nimporters: {}\n",
@@ -208,30 +205,14 @@ describe("audit P0/P1 trust boundary, discovery, and config hardening", () => {
 
     const policyCfg = loadConfig(root, baseSha);
     expect(policyCfg.sourceRoots).toContain("packages/a");
-    const resRoot = evaluateCheck(root, policyCfg, { baseRef: baseSha, protectConfigs: true });
+    const resRoot = evaluateCheck(root, policyCfg, { baseRef: baseSha });
     expect(resRoot.ok).toBe(false);
-    const protPaths = new Set(
-      resRoot.violations.filter((v) => v.rule === "protected-config-modified").map((v) => v.path),
-    );
-    expect(protPaths.has("tsconfig.json")).toBe(true);
-    expect(protPaths.has("pnpm-lock.yaml")).toBe(true);
-    expect(protPaths.has(".github/workflows/ci.yml")).toBe(true);
     expect(
       resRoot.violations.some(
         (v) => v.path === "packages/a/index.ts" && v.rule === "no-any-outside-shims",
       ),
     ).toBe(true);
-
-    const svcRoot = path.join(root, "svc");
-    const svcRes = evaluateCheck(svcRoot, loadConfig(svcRoot, baseSha), {
-      baseRef: baseSha,
-      protectConfigs: true,
-    });
-    expect(
-      svcRes.violations.some(
-        (v) => v.rule === "protected-config-modified" && v.path === "../.github/workflows/ci.yml",
-      ),
-    ).toBe(true);
+    expect(resRoot.violations.some((v) => v.rule === "protected-config-modified")).toBe(false);
   });
 });
 

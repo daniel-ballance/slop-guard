@@ -1,4 +1,3 @@
-import { recordApproval } from "./policy-repo.ts";
 import { createFinding, displayWidth } from "../src/findings.ts";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -92,7 +91,7 @@ describe("git-base differential ratchet, strict git trust, and waivers", () => {
     expect(() => evaluateCheck(repo, loadConfig(repo), { baseRef: "main" })).toThrow(GitTrustError);
   });
 
-  it("enforces waiver expiry, non-waivable blocking rules, and --protect-configs diff checks", () => {
+  it("enforces waiver expiry, non-waivable blocking rules, and non-blocking policy weakening notices", () => {
     const repo = initGitRepo({
       "slop-guard.toml": "[ts]\n",
       "waivers.toml": [
@@ -121,21 +120,12 @@ describe("git-base differential ratchet, strict git trust, and waivers", () => {
     }
 
     fs.writeFileSync(path.join(repo, "slop-guard.toml"), "[ts]\nmax_file_loc = 9999\n", "utf8");
-    const protectedFail = evaluateCheck(repo, config, {
+    const weakened = evaluateCheck(repo, undefined, {
       baseRef: baseSha,
       todayIso: "2026-12-15",
-      protectConfigs: true,
     });
-    expect(protectedFail.ok).toBe(false);
-    expect(protectedFail.violations.some((v) => v.rule === "protected-config-modified")).toBe(true);
-
-    recordApproval(repo, baseSha);
-    const protectedAllowed = evaluateCheck(repo, config, {
-      baseRef: baseSha,
-      todayIso: "2026-12-15",
-      protectConfigs: true,
-    });
-    expect(protectedAllowed.ok).toBe(true);
+    expect(weakened.ok).toBe(true);
+    expect(weakened.policyWeakenings).toEqual(["max_file_loc raised 350 -> 9999"]);
   });
 
   it("supports differential ratcheting when invoked on a nested package subdirectory inside a parent git repo", () => {

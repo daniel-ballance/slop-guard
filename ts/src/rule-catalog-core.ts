@@ -48,13 +48,6 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
     false,
   ],
   [
-    "protected-config-modified",
-    "Protected changes lack a matching slop-guard.approval record.",
-    "Agents must not weaken configs or thresholds in the same PR they are trying to pass.",
-    "Revert the change or have an owner review the listed paths, run slop-guard-ts approve --base <ref> at a terminal and commit slop-guard.approval. A matching record applies the head policy to both scans.",
-    false,
-  ],
-  [
     "unsupported-source-extension",
     "Unsupported UI/script source extension detected under source roots.",
     "Unscanned .svelte/.vue/.astro files hide code from TypeScript AST guardrails.",

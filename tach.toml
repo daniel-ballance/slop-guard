@@ -31,10 +31,6 @@ path = "slop_guard.git"
 depends_on = []
 
 [[modules]]
-path = "slop_guard.git_objects"
-depends_on = ["slop_guard.git"]
-
-[[modules]]
 path = "slop_guard.syntax"
 depends_on = []
 
@@ -56,7 +52,6 @@ depends_on = [
   "slop_guard.defaults",
   "slop_guard.findings",
   "slop_guard.git",
-  "slop_guard.git_objects",
   "slop_guard.syntax",
 ]
 
@@ -71,29 +66,21 @@ depends_on = [
 ]
 
 [[modules]]
-path = "slop_guard.approval_record"
-depends_on = ["slop_guard.defaults"]
-
-[[modules]]
-path = "slop_guard.approval"
+path = "slop_guard.policy_diff"
 depends_on = [
-  "slop_guard.approval_record",
-  "slop_guard.checks",
   "slop_guard.config",
-  "slop_guard.defaults",
-  "slop_guard.findings",
   "slop_guard.git",
-  "slop_guard.git_objects",
+  "slop_guard.requirements",
 ]
 
 [[modules]]
 path = "slop_guard.ratchet"
 depends_on = [
-  "slop_guard.approval",
   "slop_guard.checks",
   "slop_guard.config",
   "slop_guard.findings",
   "slop_guard.git",
+  "slop_guard.policy_diff",
   "slop_guard.scan",
 ]
 
@@ -103,7 +90,7 @@ depends_on = ["slop_guard.findings"]
 
 [[modules]]
 path = "slop_guard.conformance"
-depends_on = ["slop_guard.findings", "slop_guard.git"]
+depends_on = ["slop_guard.findings"]
 
 [[modules]]
 path = "slop_guard.gates"
@@ -122,7 +109,6 @@ path = "slop_guard.cli"
 depends_on = [
   "slop_guard.display",
   "slop_guard.verification",
-  "slop_guard.approval",
   "slop_guard.config",
   "slop_guard.doctor",
   "slop_guard.findings",

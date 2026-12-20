@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import { runDoctor, uncoveredRoots } from "../src/doctor.ts";
 import { adoptionNotes, initialize } from "../src/init.ts";
-import { capture, commit, recordApproval, repo } from "./policy-repo.ts";
+import { capture, commit, repo } from "./policy-repo.ts";
 
 const runner = [
   'const fs=require("node:fs"), path=require("node:path");',
@@ -62,15 +62,21 @@ it("passes a new directory in one change and applies its mapped area's requireme
   );
   const run = capture();
   expect(run(args(root, "plan"))).toMatchObject({
-    code: 1,
-    json: { plan: { unmapped: [], areas: { baseline: ["src/acp/a.ts"] }, checks: [] } },
+    code: 0,
+    json: {
+      policy_weakenings: [],
+      plan: {
+        unmapped: [],
+        areas: { baseline: ["src/acp/a.ts"], transport: ["src/acp/a.ts"] },
+        tests: ["filter", "new_acp"],
+        checks: ["live"],
+      },
+    },
   });
-
-  recordApproval(root);
   expect(run(args(root, "verify"))).toMatchObject({
     code: 0,
     json: {
-      approved_additions: { transport: { paths: ["src/acp"], tests: ["new_acp"] } },
+      policy_weakenings: [],
       plan: {
         unmapped: [],
         areas: { baseline: ["src/acp/a.ts"], transport: ["src/acp/a.ts"] },
@@ -104,7 +110,7 @@ it("initializes a baseline area ahead of the static policy", () => {
     const text = fs.readFileSync(file, "utf8");
     expect(text.indexOf("[[ts-verification.areas]]")).toBeLessThan(text.indexOf("[ts]"));
     expect(adoptionNotes(root, actions).join(" ")).toContain(
-      "A baseline verification area keeps new directories classified",
+      "A baseline verification area covers existing roots",
     );
     fs.appendFileSync(file, 'domain_paths = ["src/domain"]\n');
     const config = loadConfig(root);

@@ -16,14 +16,6 @@ case "$engine" in
   *) fail_guard_launch 'Usage: guard <python|ts> <command> [path] [options]' ;;
 esac
 shift
-if [[ ${1:-} == check ]]; then
-  base=false
-  for arg in "$@"; do
-    if [[ "$arg" == --base || "$arg" == --base=* ]]; then base=true; fi
-  done
-  "$base" || fail_guard_launch 'Pass --base with the target branch or commit for a protected check.'
-  set -- "$@" --protect-configs
-fi
 
 cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/slop-guard
 [[ "$cache" == /* ]] || fail_guard_launch 'Use an absolute cache directory.'

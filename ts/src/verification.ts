@@ -2,22 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { type SlopGuardConfig } from "./config.ts";
-import { type Finding } from "./findings.ts";
-import { CONFORMANCE_MANIFEST } from "./gates-conformance.ts";
+import type { SlopGuardConfig } from "./config.ts";
+import type { Finding } from "./findings.ts";
 import { evaluateJunitXml, runOptionalGates } from "./gates.ts";
 import { revParseCommit } from "./git.ts";
 import { checkResultToPayload, evaluateCheck, type CheckResult } from "./ratchet.ts";
 import { isRecord } from "./syntax.ts";
 import { changedCoverage } from "./verification-coverage.ts";
 import { buildPlan, type Plan, type PlanOptions } from "./verification-plan.ts";
-import {
-  baseGateInputs,
-  classificationErrors,
-  classify,
-  effectivePolicy,
-  type Additions,
-} from "./verification-proposal.ts";
 import { collect, receiptPath, replay } from "./verification-runner.ts";
 
 function regressions(plan: Plan, raw: string, errors: string[]) {
@@ -86,15 +78,12 @@ function evaluate(folder: string, { root, result, config, plan, errors }: Contex
   const single = (name: string) =>
     fs.existsSync(path.join(folder, name)) ? [path.join(folder, name)] : undefined;
   const strykerReport = single("stryker.json");
-  const reviewed = baseGateInputs(root, config, result);
-  const gates = runOptionalGates(root, reviewed.config, reviewed.inventory, {
+  const gates = runOptionalGates(root, config, result.discovered, {
     junit: undefined,
     minTestsRaw: undefined,
     strykerReport,
     strykerMinScoreRaw: strykerReport ? [String(plan.mutation_score)] : undefined,
     conformanceReport: single("conformance.json"),
-    conformanceBase: plan.policy_sha,
-    conformanceApproved: result.configChangesAllowed.includes(CONFORMANCE_MANIFEST),
   });
   errors.push(...gates.findings.map((f) => f.message));
   return { ...observed, ...gates.gatePayload };
@@ -105,10 +94,10 @@ const runnable = (plan: Plan) =>
   (plan.reports.length > 0 || (plan.profile === undefined && Object.keys(plan.areas).length > 0));
 
 function resolve(root: string, tip: string, options: PlanOptions) {
-  const result = evaluateCheck(root, undefined, { baseRef: tip, protectConfigs: true });
-  const { config, head, additions } = effectivePolicy(root, tip, result);
+  const result = evaluateCheck(root, undefined, { baseRef: tip });
+  const config = result.config;
   const plan = buildPlan(root, config, tip, result.baseSha ?? tip, options);
-  return { result, config, head, additions, plan };
+  return { result, config, plan };
 }
 
 function reports(context: Context, command: string, explicit: string | undefined) {
@@ -156,31 +145,27 @@ function renderPlanSections(plan: Plan) {
     console.log("No matching change or dependency  " + plan.inactive_areas.join(", "));
 }
 
-function render(
-  { plan, errors, result }: Context,
-  command: string,
-  ok: boolean,
-  additions: Additions,
-) {
+function render({ plan, errors, result }: Context, command: string, ok: boolean) {
   const status = command === "plan" ? "PLANNED" : "PASS";
   const profileLabel = plan.profile === undefined ? "" : "  ·  profile " + plan.profile;
   console.log(
     (ok ? status : "INCOMPLETE") +
       "  " +
       String(plan.changed.length) +
-      " changed paths  ·  policy " +
-      plan.policy_sha.slice(0, 10) +
-      "  ·  base " +
+      " changed paths  ·  base " +
       plan.base_sha.slice(0, 10) +
       profileLabel,
   );
   renderPlanSections(plan);
+  if (result.policyWeakenings.length) {
+    console.log("Notice  Policy weakened vs base (review in PR):");
+    for (const item of result.policyWeakenings) console.log("  - " + item);
+  }
   if (!plan.reports.length) console.log("Static checks only. No report requirements matched.");
   for (const [name, spans] of Object.entries(plan.lines))
     console.log(
       "coverage  " + name + "  " + spans.map(([a, b]) => String(a) + "-" + String(b)).join(", "),
     );
-  renderAdditions(additions);
   for (const item of result.violations) console.log("FAIL  " + item.path + "  " + item.message);
   for (const issue of errors) console.log("FAIL  " + issue);
 }
@@ -217,6 +202,18 @@ function parse(command: string, argv: readonly string[]) {
   return { root, ref, values, profile: selectProfile(values.profile) };
 }
 
+function planErrors(config: SlopGuardConfig, plan: Plan): string[] {
+  const errors: string[] = [];
+  if (config.verification.areas.length && plan.unmapped.length) {
+    errors.push(
+      `Unmapped production file(s): ${plan.unmapped.join(", ")}. Add them to a verification area in slop-guard.toml (or keep a baseline area over the source root).`,
+    );
+  }
+  if (plan.reports.length && !plan.runner.length)
+    errors.push("Configure verification.runner in slop-guard.toml.");
+  return errors;
+}
+
 export function verification(
   command: string,
   argv: readonly string[],
@@ -224,18 +221,18 @@ export function verification(
 ) {
   const { root, ref, values, profile } = parse(command, argv);
   const tip = revParseCommit(root, ref);
-  const { result, config, head, additions, plan } = resolve(root, tip, {
-    full: values.full,
-    profile,
-  });
+  const { result, config, plan } = resolve(root, tip, { full: values.full, profile });
   const errors: string[] = [];
   const mismatch = version(result.config.requiredVersion);
   if (mismatch) errors.push(mismatch.message);
-  const report = classify(plan, config, head);
-  errors.push(...planErrors(plan, report));
+  const missingPlan = planErrors(config, plan);
+  errors.push(...missingPlan);
   const context = { root, result, config, plan, errors };
   const skip =
-    command === "verify" && runnable(plan) && report !== null && !values["collect-incomplete"];
+    command === "verify" &&
+    runnable(plan) &&
+    missingPlan.length > 0 &&
+    !values["collect-incomplete"];
   if (skip) errors.push(SKIPPED);
   const evidence = skip ? {} : reports(context, command, values.receipt);
   const ok = result.ok && errors.length === 0;
@@ -247,7 +244,6 @@ export function verification(
           schema_version: 1,
           command,
           plan,
-          ...policyFields(additions, report),
           ok,
           missing: errors,
           ...evidence,
@@ -257,40 +253,10 @@ export function verification(
       ),
     );
   else {
-    render(context, command, ok, additions);
+    render(context, command, ok);
     displayObserved(evidence);
   }
   return ok ? 0 : 1;
-}
-
-function planErrors(plan: Plan, report: ReturnType<typeof classify>) {
-  const errors = report ? classificationErrors(report) : [];
-  if (plan.reports.length && !plan.runner.length)
-    errors.push("Configure verification.runner in the reviewed base policy.");
-  return errors;
-}
-
-function policyFields(additions: Additions, report: ReturnType<typeof classify>) {
-  const added = Object.keys(additions).length > 0;
-  return {
-    verification_policy_source: added ? "base+approved_additions" : "base",
-    ...(added ? { approved_additions: additions } : {}),
-    ...(report ? { classification: report } : {}),
-  };
-}
-
-function renderAdditions(additions: Additions) {
-  for (const [area, added] of Object.entries(additions)) {
-    for (const [key, items] of Object.entries(added))
-      console.log(
-        "approved addition  " +
-          area +
-          "  " +
-          key +
-          "  " +
-          items.map((item) => (Array.isArray(item) ? item.join(": ") : item)).join(", "),
-      );
-  }
 }
 
 function displayObserved(evidence: object) {

@@ -1,13 +1,9 @@
-import { approve } from "../src/approve.ts";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, vi } from "vitest";
 import { main } from "../src/index.ts";
-
-export const mismatchMessage =
-  "slop-guard.approval records approval of a different set of changes. It may be left over from an earlier change or predate a later edit. An owner must review the listed paths, run slop-guard-ts approve --base <ref> at a terminal to replace it, and commit slop-guard.approval.";
 
 const dirs: string[] = [];
 export function repo(policy?: string): string {
@@ -48,23 +44,4 @@ export function capture() {
     const json: unknown = stdout.startsWith("{") ? JSON.parse(stdout) : null;
     return { code, stdout, stderr, json };
   };
-}
-
-export function recordApproval(root: string, base = "HEAD") {
-  const output = vi.isMockFunction(console.log)
-    ? null
-    : vi.spyOn(console, "log").mockImplementation(() => {});
-  try {
-    if (approve(root, base, true, () => "approve") !== 0)
-      throw new Error("Could not record approval.");
-  } finally {
-    output?.mockRestore();
-  }
-}
-
-export function cloneRepo(root: string) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "approval-clone-"));
-  dirs.push(dir);
-  execFileSync("git", ["clone", "-q", root, dir]);
-  return dir;
 }

@@ -38,8 +38,8 @@ Every check in this blueprint answers three separate questions. Keeping them apa
 
 * **Layer — what kind of evidence is it?** Layers are ordered by leverage and determinism. Layer 2 inspects code without running it. Layer 3 runs it. Layers 4 and 5 rely on judgment. Anything that executes code belongs in Layer 3, even when it runs on every edit.
 * **Tier — when does it run?** Tiers are ordered by wall-clock cost. Cheaper checks run earlier and more often:
-  * **Tier 1 · Fast inner loop:** every edit and pre-commit.
-  * **Tier 2 · PR merge gate:** every pull request, with policy read from the base commit.
+  * **Tier 1 · Fast inner loop:** every edit and pre-commit — zero human interrupts so agents iterate fast and self-correct.
+  * **Tier 2 · PR merge gate:** every pull request — differential ratchet, verification evidence, and PR-boundary owner review (`CODEOWNERS`) for guardrail changes.
   * **Tier 3 · Heavy / nightly:** nightly, pre-release, touched critical paths, and opt-in formal checks.
 * **Integrity — can the verdict be trusted?** Integrity is not a layer or a tier. It protects the rubric, the ratchet, and the reports that Layers 2 and 3 produce. See [Guardrail Integrity](#guardrail-integrity--keep-every-check-honest).
 
@@ -47,7 +47,7 @@ Every check in this blueprint answers three separate questions. Keeping them apa
 | :--- | :--- | :--- | :--- |
 | **2. Static** | Format, lint, types, boundaries, shape, comment and escape-hatch bans | Plus dead-code and duplication scans, supply-chain audits, commit-message checks | — |
 | **3. Verification** | Example tests, fast property suites | Plus integration, full property suites, live runtime proof | Mutation testing, model checking, proofs, statistical benchmarks and profiles |
-| **Integrity** | Local guard run under local policy | Base-anchored guard with protected configs, JUnit gates, conformance reports | Mutation score gates, formal model regeneration |
+| **Integrity** | Local guard run under working policy | Differential ratchet, semantic weakening notices, `CODEOWNERS` PR review, JUnit gates, conformance reports | Mutation score gates, formal model regeneration |
 
 Three costs drive the ordering, and they do not always agree:
 
@@ -126,7 +126,7 @@ Agents can game every rung of this ladder. The defenses live in [Guardrail Integ
 
 * **Principle:** Layers 2 and 3 produce verdicts; integrity makes those verdicts trustworthy. An agent under pressure to turn a check green will take the cheapest path, and the cheapest path is often weakening the check rather than fixing the code. Agents can game weak checks by deleting tests, narrowing generators, adding skips/`xfail`, approving snapshots, over-mocking, faking local screenshots, scraping source files instead of testing behavior, editing thresholds, or adding a shadow tool config.
 * **Practice:**
-  * **Protect the rubric:** Treat CI workflows, lint/type/boundary configs, lockfiles, guardrail tests, coverage/mutation thresholds, snapshot baselines, verification harnesses, and dependency sources as protected paths. In CI, read policy from the **base commit**, block changes to protected paths by default, and let head policy take effect only with an owner's approval record that is committed with the change and bound to the exact files reviewed. Reject tool configuration outside a trusted allowlist.
+  * **Keep the rubric visible at PR merge time:** Protect guardrail policy (`slop-guard.toml`, `waivers.toml`), CI workflows, gate scripts, shims, and verification manifests with `.github/CODEOWNERS` and branch protection rather than interactive local CLI approvals. When `--base` is supplied, report semantic policy weakenings (raised caps, disabled rules, expanded exclusions, added waivers, lowered test/mutation floors, weakened shim triggers or manifests) as prominent notices so reviewers see them immediately at merge time without blocking routine local iteration. Reject shadow tool configurations outside a trusted allowlist.
   * **Ratchet against the base:** Compare structural debt with the merge base so legacy debt may stay flat or shrink while new violations and metric regressions fail immediately. Never grandfather parse errors, symlinks, shadow configs, embedded git directories, tracked gitignored files, test-collection tampering, expired shims, or expired waivers.
   * **Detect test tampering statically (best effort):** Block unapproved skips and expected failures, test-collection and execution controls, tests that read production source text, production code that detects the test runner, and snapshot-update mode. Require regression tests for bug fixes to fail on the base implementation.
   * **Gate the evidence (the backstop):** Static detection can be evaded, so check the reports themselves. Require fresh JUnit reports with zero skips, reconciled counts, and executed-test floors; mutation reports that count every mutant in the denominator; and model-conformance reports that hash every covered file against a protected manifest. Produce reports outside the checkout in an isolated job.
@@ -134,15 +134,15 @@ Agents can game every rung of this ladder. The defenses live in [Guardrail Integ
   * **Expire every exception:** Waivers carry expiry dates, and shims carry a lockfile version or review deadline after which they block.
   * **Isolate the judge:** Run the guard from a pinned revision outside the target repository's dependency graph, so the diff under review cannot alter the scanner judging it.
   * **Write independent acceptance tests** for high-risk invariants, plus negative authorization and adversarial tests.
-* **Limit:** Integrity raises the cost of gaming; it does not stop deliberate forgery. An approval record can be hand-written and a report can claim a run that never happened. Prose must therefore forbid agents from recording approvals, and Layer 5 diff review stays mandatory for guardrail policy.
+* **Limit:** Integrity raises the cost of gaming; it does not stop deliberate forgery. A report can claim a run that never happened, and a PR can propose weaker policy. Layer 5 diff review (`CODEOWNERS` + branch protection + weakening notices) therefore stays mandatory for guardrail policy and CI workflows.
 
 ---
 
 ## Operating Rules
 
-### 1. The agent cannot edit its own rubric
+### 1. The agent cannot quietly weaken its own rubric
 
-* Apply [Guardrail Integrity](#guardrail-integrity--keep-every-check-honest) to every check that gates a merge: protected paths, base-commit policy, owner approval bound to the reviewed files, and human approval to weaken any check.
+* Apply [Guardrail Integrity](#guardrail-integrity--keep-every-check-honest) to every check that gates a merge: shadow-config bans, differential ratcheting, semantic weakening notices, and PR-boundary owner approval (`CODEOWNERS` + branch protection) to weaken any check.
 * Execute untrusted agent runs in **disposable isolated runners** with restricted egress and no production credentials. Never mount the host Docker socket into an untrusted agent container (root-equivalent on the host).
 
 ### 2. Push every failure *up* the pyramid
@@ -186,7 +186,7 @@ When an agent games a check instead, the fix belongs in [Guardrail Integrity](#g
 
 This blueprint is tool-agnostic. `slop-guard` implements two parts of it:
 
-* **Guardrail Integrity**, in full: protected policy and owner approval, the differential ratchet, static test-tampering detection, JUnit/mutation/conformance evidence gates, waiver and shim expiry, and workspace hygiene—run from a pinned revision outside the target's dependency graph.
+* **Guardrail Integrity**, in full: shadow-config bans, semantic policy-weakening notices, the differential ratchet, static test-tampering detection, JUnit/mutation/conformance evidence gates, waiver and shim expiry, and workspace hygiene—run from a pinned revision outside the target's dependency graph, with human sign-off once at PR merge time via `CODEOWNERS`.
 * **The custom Layer 2 rules off-the-shelf linters miss:** shape and size limits, domain purity, comment and escape-hatch bans, shim quarantine, duplication, and optional React footguns.
 
 The project's own tools run everything else—formatters, linters, type checkers, test runners, live drivers, model checkers, and provers. `slop-guard` checks that those tools cannot be quietly weakened and gates the evidence they produce. See [What `slop-guard` checks](./README.md#what-slop-guard-checks) for the rule map.

@@ -33,6 +33,7 @@ function regularBlob(mode: string | undefined, type: string | undefined) {
 function shouldRead(name: string, config: SlopGuardConfig, roots: readonly string[]) {
   return (
     isUnderAny(name, config.protectedPaths) ||
+    isUnderAny(name, config.allowedToolConfigs) ||
     (/\.(?:[cm]?[jt]sx?|svelte)$/i.test(name) &&
       isUnderAny(name, roots) &&
       !isUnderAny(name, config.excludePaths))

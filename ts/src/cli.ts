@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Command-line interface for slop-guard-ts (`init`, `check`, `approve`, `explain`, `doctor`).
+ * Command-line interface for slop-guard-ts (`plan`, `verify`, `evidence`, `check`, `init`, `explain`, `doctor`).
  */
 
 import fs from "node:fs";
@@ -9,11 +9,9 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { verification } from "./verification.ts";
 import semver from "semver";
-import { approve } from "./approve.ts";
 import { renderCheckOutput, renderDoctorText } from "./cli-format.ts";
 import { runDoctor } from "./doctor.ts";
 import { createFinding, RULE_CATALOG, type Finding } from "./findings.ts";
-import { CONFORMANCE_MANIFEST } from "./gates-conformance.ts";
 import { runOptionalGates } from "./gates.ts";
 import { GitTrustError } from "./git.ts";
 import { adoptionNotes, initialize } from "./init.ts";
@@ -65,7 +63,6 @@ function runCheckCommand(argv: readonly string[]): number {
       "conformance-report": { type: "string", multiple: true },
       "stryker-report": { type: "string", multiple: true },
       "stryker-min-score": { type: "string", multiple: true },
-      "protect-configs": { type: "boolean", default: false },
       json: { type: "boolean", default: false },
     },
   });
@@ -74,7 +71,6 @@ function runCheckCommand(argv: readonly string[]): number {
   if ((values.base?.length ?? 0) > 1) throw new Error("--base may only be supplied once.");
   const result = evaluateCheck(targetRoot, undefined, {
     baseRef: values.base?.[0] ?? null,
-    protectConfigs: values["protect-configs"],
   });
   const { config } = result;
   const versionErr = checkRequiredVersion(config.requiredVersion);
@@ -82,8 +78,6 @@ function runCheckCommand(argv: readonly string[]): number {
     junit: values.junit,
     minTestsRaw: values["min-tests"],
     conformanceReport: values["conformance-report"],
-    conformanceBase: result.policySha ?? values.base?.[0] ?? null,
-    conformanceApproved: result.configChangesAllowed.includes(CONFORMANCE_MANIFEST),
     strykerReport: values["stryker-report"],
     strykerMinScoreRaw: values["stryker-min-score"],
   });
@@ -95,17 +89,6 @@ function runCheckCommand(argv: readonly string[]): number {
   ];
   renderCheckOutput(result, allViolations, gates.gatePayload, values.json, targetRoot);
   return allViolations.length === 0 ? 0 : 1;
-}
-
-function runApproveCommand(argv: readonly string[]): number {
-  const { values, positionals } = parseArgs({
-    args: [...argv],
-    allowPositionals: true,
-    options: { base: { type: "string", multiple: true } },
-  });
-  if (values.base?.length !== 1 || !values.base[0])
-    throw new Error("approve requires exactly one --base <ref>.");
-  return approve(resolveTargetDir(singleArgument(positionals)), values.base[0]);
 }
 
 function runInitCommand(argv: readonly string[]): number {
@@ -213,17 +196,13 @@ function runDoctorCommand(argv: readonly string[]): number {
   return 0;
 }
 
-const APPROVAL_HELP =
-  "slop-guard.approval records owner approval of the exact protected changes and applies the head policy to both scans when it matches. After review, a person at a terminal must run slop-guard-ts approve [path] --base <ref> and commit the record.";
-
 const USAGE: Readonly<Record<string, string>> = {
   check:
-    "[path] [--base <ref> [--protect-configs]] [--junit <xml> [--min-tests <n>]]... [--conformance-report <json>] [--stryker-report <json> [--stryker-min-score <score>]]",
+    "[path] [--base <ref>] [--junit <xml> [--min-tests <n>]]... [--conformance-report <json>] [--stryker-report <json> [--stryker-min-score <score>]]",
   plan: "[path] --base <ref> [--full] [--profile <name>]",
   verify:
-    "[path] --base <ref> [--full] [--profile <name>] [--receipt <file>] [--collect-incomplete] (executes the base policy runner in the project)",
+    "[path] --base <ref> [--full] [--profile <name>] [--receipt <file>] [--collect-incomplete] (executes the configured runner in the project)",
   evidence: "[path] --base <ref> [--full] [--profile <name>] [--receipt <file>]",
-  approve: "[path] --base <ref>",
   doctor: "[path]",
   init: "[path] [--dry-run] [--profile strict|integrity] [--github] [--react] [--node-version <version>]",
   explain: "[rule]",
@@ -234,8 +213,6 @@ const SUBCOMMANDS: Readonly<Record<string, (argv: readonly string[]) => number>>
   plan: (args) => verification("plan", args, checkRequiredVersion),
   verify: (args) => verification("verify", args, checkRequiredVersion),
   evidence: (args) => verification("evidence", args, checkRequiredVersion),
-
-  approve: runApproveCommand,
   init: runInitCommand,
   explain: runExplainCommand,
   doctor: runDoctorCommand,
@@ -259,17 +236,18 @@ export function main(argv: readonly string[] = process.argv.slice(2)): number {
 
 function route(argv: readonly string[]) {
   if (argv.some((arg) => arg === "--policy-ref" || arg.startsWith("--policy-ref="))) {
-    throw new Error(
-      "slop-guard-ts error: --policy-ref was removed. The policy is now read from --base.",
-    );
+    throw new Error("--policy-ref was removed. Policy is read from the working tree.");
   }
   if (
     argv.some(
       (arg) => arg === "--allow-config-changes" || arg.startsWith("--allow-config-changes="),
     )
   ) {
+    throw new Error("--allow-config-changes was removed. Policy changes no longer block checks.");
+  }
+  if (argv.some((arg) => arg === "--protect-configs" || arg.startsWith("--protect-configs="))) {
     throw new Error(
-      "slop-guard-ts error: --allow-config-changes was removed in 0.3.0. An owner records approval with slop-guard-ts approve --base <ref> at a terminal and commits slop-guard.approval.",
+      "--protect-configs was removed. Guardrail weakenings are reported as non-blocking notices and reviewed via CODEOWNERS at PR merge.",
     );
   }
   const first = argv[0];
@@ -278,10 +256,7 @@ function route(argv: readonly string[]) {
     return 0;
   }
   if (first === undefined || first === "--help" || first === "-h") {
-    console.log(
-      "Usage: slop-guard-ts <plan|verify|evidence|check|approve|init|explain|doctor> [options]",
-    );
-    console.log(APPROVAL_HELP);
+    console.log("Usage: slop-guard-ts <plan|verify|evidence|check|init|explain|doctor> [options]");
     return first === undefined ? 2 : 0;
   }
   return dispatch(first, argv);
@@ -291,13 +266,11 @@ function dispatch(first: string, argv: readonly string[]): number {
   const handler = Object.hasOwn(SUBCOMMANDS, first) ? SUBCOMMANDS[first] : undefined;
   if (handler === undefined) {
     throw new Error(
-      `Unknown command: '${first}'. Expected plan, verify, evidence, check, approve, init, explain, or doctor.`,
+      `Unknown command: '${first}'. Expected plan, verify, evidence, check, init, explain, or doctor.`,
     );
   }
   if (argv.includes("-h") || argv.includes("--help")) {
-    const json = first === "approve" ? "" : " [--json]";
-    console.log(`Usage: slop-guard-ts ${first} ${USAGE[first]}${json}`);
-    if (first === "approve" || first === "check") console.log(APPROVAL_HELP);
+    console.log(`Usage: slop-guard-ts ${first} ${USAGE[first]} [--json]`);
     return 0;
   }
   return handler(argv.slice(1));

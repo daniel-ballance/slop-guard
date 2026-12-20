@@ -1,12 +1,12 @@
 # slop-guard
 
-Guardrail integrity for agent-authored Python and TypeScript repositories: protected policy with owner approval, a zero-baseline git differential ratchet, anti-gaming evidence gates, and the structural rules ordinary linters miss.
+Deterministic structural guardrails, a zero-baseline git differential ratchet, anti-gaming evidence gates, and semantic policy-weakening notices for agent-authored Python and TypeScript repositories.
 
 ## Why slop-guard exists
 
-An agent asked to turn a check green will take the cheapest path, and the cheapest path is often weakening the check instead of fixing the code: raising a threshold, skipping a test, adding a shadow lint config, or editing the CI script. Most guardrails live inside the repository the agent edits, so they are only as strong as the agent's restraint.
+An agent asked to turn a check green will take the cheapest path, and the cheapest path is often weakening the check instead of fixing the code: raising a threshold, skipping a test, adding a shadow lint config, or weakening CI. Most guardrails either live inside the repository with no ratchet or turn local iteration into an endless approval ceremony.
 
-`slop-guard` closes that gap. Its static scanner runs **isolated from the target repository's dependency graph and from unapproved PR-head policy**, so a change cannot quietly weaken the rubric it is judged by. It is the enforcement half of the [High-Trust Agentic Engineering blueprint](./CONCEPT.md): *never let an agent grade its own homework*.
+`slop-guard` keeps the inner loop fast and autonomous while keeping the merge gate honest. Its static scanner runs **isolated from the target repository's dependency graph**, enforces structural standards and a git-base differential ratchet locally without interrupting development, and **flags any semantic policy weakening** relative to the base branch so owners can review rubric changes once at PR merge time via `CODEOWNERS`. It is the enforcement half of the [High-Trust Agentic Engineering blueprint](./CONCEPT.md).
 
 ## Try it without writing files
 
@@ -22,13 +22,13 @@ guard python check . --base origin/main
 guard python init . --dry-run --github
 ```
 
-Use `guard ts` for TypeScript. Set `SLOP_GUARD_PYTHON` to a compatible interpreter if the default 3.15 is unsuitable. The launcher requires an explicit base for `check` and enables protected checks. Fetch your actual target branch and use its ref in place of `origin/main`. An unresolved ref stops the check. Direct `slop-guard check .` without a base gives a full inventory under the working policy.
+Use `guard ts` for TypeScript. Set `SLOP_GUARD_PYTHON` to a compatible interpreter if the default 3.15 is unsuitable. Fetch your target branch and pass its ref to `--base` (for example `origin/main`) to enable the differential debt ratchet and semantic policy-weakening notices. An unresolved ref stops the check. Running `check .` without `--base` gives a full inventory under the working policy.
 
 The preview includes proposed file contents and setup warnings. Compare `init . --dry-run --github --profile integrity` to the strict default if you want to start with fewer style conventions. The choice lives in reviewed configuration. Mandatory integrity checks still apply.
 
 ## What did the agent verify?
 
-Use [change verification](./VERIFICATION.md) to require evidence for the actual diff. With a runner and area rules in the reviewed base, both CLIs support the same workflow.
+Use [change verification](./VERIFICATION.md) to require evidence for the actual diff. With a runner and area rules configured in policy, both CLIs support the same workflow.
 
 ```bash
 guard python plan . --base origin/main
@@ -46,13 +46,13 @@ The [blueprint](./CONCEPT.md#three-axes-layer-tier-and-integrity) sorts every ch
 
 | Layer | Your project runs | `slop-guard` adds |
 | :--- | :--- | :--- |
-| **2 · Formatting, linting, types** | `ruff`, `ty`, `rumdl`, `hadolint` / `oxlint`, `oxfmt`, `tsc` | Bans tool configs outside the trusted allowlist and protects the ones that exist |
+| **2 · Formatting, linting, types** | `ruff`, `ty`, `rumdl`, `hadolint` / `oxlint`, `oxfmt`, `tsc` | Bans shadow tool configs outside the allowlist and flags semantic policy weakenings vs `--base` |
 | **2 · Boundaries, shape, dead code** | `tach` / `dependency-cruiser`, `vulture` / `knip` | Domain purity, size and nesting limits, comment and escape-hatch bans, shim quarantine, duplicate blocks |
 | **3a–3b · Example & property tests** | `pytest` + `Hypothesis` / `Vitest` + `fast-check` | Static test-tampering detection plus JUnit gates with zero skips and test-count floors |
-| **3c · Live runtime** | Playwright/CDP, `tmux`, simulators, a project live driver | Protects the verification harness and gate scripts |
+| **3c · Live runtime** | Playwright/CDP, `tmux`, simulators, a project live driver | Changed-line coverage, named check gates, and receipt verification via `plan` / `verify` / `evidence` |
 | **3d · Mutation testing** | `mutmut` / `Stryker` | Total-denominator mutation score gates |
-| **3e · Model checking** | TLA+/TLC plus a project adapter | [Model conformance](#model-conformance) gate against a protected manifest |
-| **4 · Prose** | `AGENTS.md`, skills | Thin opt-in adoption skills; agents never record approvals |
+| **3e · Model checking** | TLA+/TLC plus a project adapter | [Model conformance](#model-conformance) gate against `verification/manifest.json` |
+| **4 · Prose** | `AGENTS.md`, skills | Thin opt-in adoption skills; PR review + `CODEOWNERS` own rubric changes |
 
 Every rule is either **blocking** (never grandfathered or waived) or **ratcheted** (existing debt may stay flat or shrink against the base; new violations fail). Run `slop-guard explain` or `slop-guard-ts explain` for the full catalog with the reason and fix for each rule.
 
@@ -72,7 +72,7 @@ Every rule is either **blocking** (never grandfathered or waived) or **ratcheted
 
 | Group | What it stops | Rules |
 | :--- | :--- | :--- |
-| **Rubric protection** | Unapproved edits to policy, lockfiles, tool configs, CI and gate scripts | Both: `protected-config-modified`, `no-shadow-tool-config`, `engine-version-mismatch` |
+| **Rubric & tool hygiene** | Shadow tool configs and incompatible engine versions | Both: `no-shadow-tool-config`, `engine-version-mismatch` |
 | **Test integrity** | Skipped, filtered or hollow tests; production code that detects the test runner | Both: `no-unapproved-test-skip`, `no-source-scraping-tests`, `no-test-detection-in-src` · Python: `no-test-collection-tampering`, `no-cross-test-import`, `unresolved-test-read` |
 | **Evidence gates** | Missing, stale, skipped or inconsistent test, mutation and conformance reports | Both: `conformance-gate-failed` · Python: `junit-malformed-xml`, `junit-inconsistent-counts`, `junit-skipped-tests`, `junit-test-count-drop`, `junit-test-failures`, `mutmut-score-below-threshold`, `mutmut-no-tests`, `mutmut-timeout`, `mutmut-zero-mutants`, `mutmut-other` · TS: `junit-gate-failed`, `stryker-gate-failed` |
 | **Workspace hygiene** | Files that hide code from the scanner or confuse what is scanned | Both: `syntax-error`, `escaping-symlink`, `no-embedded-git-repo`, `tracked-gitignored-file`, `missing-src-tree`, `empty-src-tree` · Python: `missing-test-tree` · TS: `empty-role-path`, `unsupported-source-extension`, `conflicting-lockfiles` |
@@ -80,21 +80,23 @@ Every rule is either **blocking** (never grandfathered or waived) or **ratcheted
 
 ## How the integrity frame works
 
-### Plain vs. base-anchored checks (`--base <ref>`)
+### Working-tree policy and the differential ratchet (`--base <ref>`)
 
-Without `--base`, `check` scans the working tree under its local policy. With `--base <ref>`, policy (`slop-guard.toml`, `pyproject.toml`, `waivers.toml`), waivers, manifests, and inferred source/test root discovery are read from that commit unless an owner has approved the change (below). Structural debt is compared against the merge base under that single policy, so legacy debt may stay flat or shrink while new violations and metric regressions fail immediately.
+`check` always evaluates the working-tree policy (`slop-guard.toml`, `[tool.slop-guard]` in `pyproject.toml`, and `waivers.toml`) so agents can add dependencies, fixtures, source roots, tool configs, and verification areas in one branch without waiting on local CLI approvals or multi-PR ceremonies.
 
-### Protected policy and configs (`--protect-configs`)
+Without `--base`, `check` reports every violation in the working tree. With `--base <ref>`, both the merge base and the working tree are scanned under the working policy: existing debt may stay flat or shrink while new violations and metric regressions fail immediately.
 
-With `--base`, any addition, edit, or deletion of policy or waiver files blocks until an owner approves it. Adding `--protect-configs` extends protection to lockfiles, tool configurations, `conftest.py`, ignore files, and declared protected paths (including `scripts/check.sh`, `scripts/check.py`, and `.github` by default).
+### Semantic policy-weakening notices (review once at PR merge time)
 
-### Owner approval (`slop-guard approve`) and first adoption
+When `--base <ref>` is supplied, `slop-guard` compares the working-tree policy, waivers, verification config, `verification/manifest.json`, and shim retirement triggers against the base commit and surfaces any **semantic weakening** as a non-blocking notice (`Notice  Policy weakened vs <sha> (review in PR):` in CLI output and `policy_weakenings` in JSON):
 
-An owner approves protected changes by running `slop-guard approve --base <ref>` at a terminal. It lists every protected path whose Git content or file mode differs from the base, and every inferred source or test root that is added, removed or changes kind, asks for a typed confirmation, and writes `slop-guard.approval`, a small file committed with the change and tied to exactly those entries. Each engine keeps its own table in that file, so a repository checked by both engines needs both `slop-guard approve` and `slop-guard-ts approve`.
+- Raised structural caps (`max_file_loc`, `max_function_loc`, `max_nesting_depth`, `max_public_methods`, `max_shim_files`, etc.)
+- Expanded `disabled_rules`, `exclude_paths`, allowlists, or `allowed_pytest_hooks`
+- Removed `source_roots`, `test_roots`, `domain_paths`, `layer_rules`, or disabled strict flags (`react`, `react_compiler`)
+- Added or extended waivers in `waivers.toml`
+- Lowered `min_tests` / `mutation_score`, changed/removed verification `runner`, removed areas/tests/checks/gates/regressions, weakened `verification/manifest.json`, or weakened shim retirement triggers
 
-`check` reads the record. With a matching record the protected changes stop blocking (every other rule still applies), the approved paths are printed to stderr and `config_changes_allowed`, and head policy applies to both scans so existing debt is grandfathered under the new policy. A further change to the Git content or mode of a protected file, or to the inferred roots, makes the record stop matching, and the change blocks again until it is re-approved; other edits do not. A record left over from an earlier change is ignored while nothing protected changes, and is reported as approving a different set of changes once something does. First adoption uses the same flow.
-
-The record makes approval visible and bound to what was reviewed. `approve` insists on a terminal and a typed reply, but it cannot tell who is typing and nothing stops someone who deliberately forges the file, so agent instructions must say agents never run `approve` or edit the record.
+Tightening rules, adding new verification areas, or editing everyday build files (`package.json` dependencies, `pyproject.toml` dependencies, lockfiles, `conftest.py`, `.gitignore`, `vite.config.ts`, `vitest.config.ts`, `tsconfig.json`) produces zero weakening notices and zero interruptions. Human sign-off happens once at PR merge time via GitHub `CODEOWNERS` and branch protection on guardrail/CI files (`slop-guard.toml`, `waivers.toml`, `.github/`, `scripts/check.*`, `**/_shims/`).
 
 ### Never grandfathered
 
@@ -126,15 +128,8 @@ uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c
 uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard init . --dry-run --github
 uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard init . --github
 
-# Blocks on first adoption with guidance and the list of changed protected paths
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard check . --base origin/main --protect-configs
-
-# An owner reviews the listed paths and records approval at a terminal; commit the record with the change
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard approve . --base origin/main
-git add slop-guard.approval
-
-# The protected changes no longer block, and the check lists the approved paths
-uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard check . --base origin/main --protect-configs
+# Run differential debt ratchet against base (grandfathers legacy debt, surfaces any policy weakenings)
+uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard check . --base origin/main
 
 # List rules or explain one rule in detail
 uvx --python 3.12 --from git+https://github.com/daniel-ballance/slop-guard@8772c6d4ec6c654a7471944244cf9d927808fcd1 slop-guard explain
@@ -151,15 +146,8 @@ node dist/cli.js doctor /path/to/target
 node dist/cli.js init /path/to/target --dry-run --github
 node dist/cli.js init /path/to/target --github
 
-# Blocks on first adoption with guidance and the list of changed protected paths
-node dist/cli.js check /path/to/target --base origin/main --protect-configs
-
-# An owner reviews the listed paths and records approval at a terminal; commit the record with the change
-node dist/cli.js approve /path/to/target --base origin/main
-git -C /path/to/target add slop-guard.approval
-
-# The protected changes no longer block, and the check lists the approved paths
-node dist/cli.js check /path/to/target --base origin/main --protect-configs
+# Run differential debt ratchet against base (grandfathers legacy debt, surfaces any policy weakenings)
+node dist/cli.js check /path/to/target --base origin/main
 
 # List rules or explain one rule in detail
 node dist/cli.js explain
@@ -196,25 +184,23 @@ Pin both composite actions to an immutable 40-character commit SHA of `daniel-ba
   with:
     python-version: "3.12"
     base-ref: ${{ github.event.pull_request.base.sha }}
-    protect-configs: "true"
 
 - name: TypeScript slop-guard
   uses: daniel-ballance/slop-guard/ts@4a0660983b4987a537a64f4a4d12160fcb648abf # 0.3.0
   with:
     base-ref: ${{ github.event.pull_request.base.sha }}
-    protect-configs: "true"
 ```
 
-The workflows written by `init --github` need no approval input. A pull request that edits policy or a protected file is blocked until an owner runs `slop-guard approve` and the resulting `slop-guard.approval` is committed to it; the protected changes then stop blocking on the pull request and again on the push to `main`, and the run log lists every approved path. The generated push check guards policy and waiver files only; the wider protected set is checked on pull requests.
+The workflows written by `init --github` run static checks and the differential ratchet against the base commit and surface any semantic policy weakenings in the CI log. Pair them with `.github/CODEOWNERS` and branch protection so guardrail or workflow edits receive owner review once at PR merge time.
 
 ### Running Locally Without GitHub Actions
 
-Repositories that use a local verification script as their merge gate can enforce the same trust boundary without GitHub Actions. See [`scripts/slop-guard.sh`](https://github.com/daniel-ballance/pi-packages/blob/main/scripts/slop-guard.sh) and [`scripts/mutation.sh`](https://github.com/daniel-ballance/pi-packages/blob/main/scripts/mutation.sh) in `daniel-ballance/pi-packages` for a worked example of this pattern:
+Repositories that use a local verification script as their merge gate can enforce the same standards without GitHub Actions. See [`scripts/slop-guard.sh`](https://github.com/daniel-ballance/pi-packages/blob/main/scripts/slop-guard.sh) and [`scripts/mutation.sh`](https://github.com/daniel-ballance/pi-packages/blob/main/scripts/mutation.sh) in `daniel-ballance/pi-packages` for a worked example of this pattern:
 
 1. **Build both engines from one pinned commit outside the checkout:** A wrapper script (such as `scripts/slop-guard.sh`) fetches a single reviewed `slop-guard` commit SHA into a cache directory outside the target repository (for example `${XDG_CACHE_HOME:-$HOME/.cache}/slop-guard/<commit>`), after unsetting `git rev-parse --local-env-vars` so Git hooks do not redirect the fetch. Build `ts/` with `pnpm install --frozen-lockfile --ignore-scripts && pnpm run build` under sanitized npm config (`NPM_CONFIG_USERCONFIG=/dev/null` and `NPM_CONFIG_GLOBALCONFIG=/dev/null`), and create the Python environment in place with `uv sync --project <tool-dir> --locked --no-dev --python <version>` using a Python interpreter at least as new as the repository's syntax. Because both engines live outside the checkout, the diff under review cannot alter the scanner judging it.
-2. **Compare against the merge base:** Resolve the base commit with `git merge-base HEAD origin/main` (overridable via an environment variable such as `SLOP_GUARD_BASE`) and run both engines with `check <repo> --base "$base" --protect-configs`.
-3. **Feed fresh JUnit and mutation reports with floors:** Have the repository's check script write JUnit XML reports to a temporary directory outside the checkout and pass repeated `--junit <file> --min-tests <floor>` arguments to each engine, and run an opt-in mutation script that writes `mutmut results --all true` and Stryker JSON reports and checks them with `--mutmut-results` / `--mutmut-min-score` and `--stryker-report` / `--stryker-min-score`. Protect the gate scripts in `protected_paths` / `extra_protected_paths` so lowering floors or editing the harness blocks.
-4. **Leave approval to the owner:** Give the wrapper an `approve` subcommand that runs each engine's `approve <repo> --base "$base"`, and state in `AGENTS.md` that an agent shows the owner the blocked paths and asks them to run it, and never runs it or edits `slop-guard.approval` itself. The gate needs no approval flag or environment variable.
+2. **Compare against the merge base:** Resolve the base commit with `git merge-base HEAD origin/main` (overridable via an environment variable such as `SLOP_GUARD_BASE`) and run both engines with `check <repo> --base "$base"`.
+3. **Feed fresh JUnit and mutation reports with floors:** Have the repository's check script write JUnit XML reports to a temporary directory outside the checkout and pass repeated `--junit <file> --min-tests <floor>` arguments to each engine, and run an opt-in mutation script that writes `mutmut results --all true` and Stryker JSON reports and checks them with `--mutmut-results` / `--mutmut-min-score` and `--stryker-report` / `--stryker-min-score`.
+4. **Review guardrail diffs at PR merge time:** Inspect any `Notice  Policy weakened` items alongside the PR diff and protect `slop-guard.toml`, `waivers.toml`, `scripts/check.*`, `**/_shims/`, and `.github/` via `.github/CODEOWNERS`.
 
 ## Model conformance
 
@@ -247,7 +233,7 @@ The protected [Python manifest](./reference/verification/manifest.json) and [Typ
 
 IDs use ASCII letters, digits and `_ . : , -` without spaces. Each ID array must be nonempty and free of duplicates. The report accepts only the fields above. A failure blocks the check even when using the differential ratchet. `--json` exposes counts under `gates.conformance`.
 
-Protect the manifest, models, snapshots, adapter, policy and CI scripts through owner review and `--base <ref> --protect-configs`. With `--base`, the manifest must match the base commit unless the owner approved that specific path. Generate a fresh report outside the checkout in an isolated job and run the pinned guard only after the producer succeeds. Hashes establish which inputs the report describes. A fabricated report can still claim a run that never occurred. The checks establish agreement for the observed executions within the model bounds. A universal refinement proof would require additional work.
+Review changes to the manifest, models, snapshots, adapter, policy, and CI scripts at PR merge time via `CODEOWNERS`; with `--base`, lowering `min_sequences`, removing `negative_fixtures`, or removing areas or `verification/manifest.json` appears in `policy_weakenings`. Generate a fresh report outside the checkout in an isolated job and run the pinned guard only after the producer succeeds. Hashes establish which inputs the report describes. A fabricated report can still claim a run that never occurred. The checks establish agreement for the observed executions within the model bounds. A universal refinement proof would require additional work.
 
 ## Local Development Verification
 

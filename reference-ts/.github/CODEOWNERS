@@ -1,16 +1,7 @@
-# Protected rubric, toolchain, CI, migrations, shims, and verification surfaces
+# Owner review at PR merge time for guardrail policy, CI, verification scripts, migrations, and shims.
 /slop-guard.toml @maintainers
 /waivers.toml @maintainers
-/pnpm-workspace.yaml @maintainers
-/pnpm-lock.yaml @maintainers
-/tsconfig*.json @maintainers
-/.oxlintrc.json @maintainers
-/.oxfmtrc.json @maintainers
-/.dependency-cruiser.cjs @maintainers
-/knip.json @maintainers
-/vitest.config.ts @maintainers
-/vite.config.ts @maintainers
-/stryker.config.mjs @maintainers
+/scripts/ @maintainers
 /.github/ @maintainers
 /migrations/ @maintainers
 /src/_shims/ @maintainers

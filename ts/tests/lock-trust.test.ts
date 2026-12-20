@@ -1,4 +1,3 @@
-import { recordApproval } from "./policy-repo.ts";
 import { parseLockfileSnapshot, resolveInstalledPackageVersion } from "../src/checks/lockfile.ts";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -139,7 +138,7 @@ it.each([
   ["dep >= 2.0.0", "dep > 2.0.0"],
   ["review-by: 2020-01-01", "review-by: 2027-03-01"],
   ["dep >= 2.0.0", "review-by: 2027-03-01"],
-])("protects weakened retirement %s to %s including renames", (before, after) => {
+])("reports weakened retirement %s to %s including renames as a notice", (before, after) => {
   const root = repo('shim_paths=["src/_shims"]');
   put(root, "package-lock.json", npm);
   const original = "src/_shims/a.ts";
@@ -149,26 +148,28 @@ it.each([
   git(root, "mv", original, file);
   put(root, file, shim(after));
   const result = evaluateCheck(root, undefined, opts);
-  expect(result.violations).toContainEqual(
-    expect.objectContaining({ rule: "protected-config-modified", path: file, blocking: true }),
-  );
-  recordApproval(root, opts.baseRef);
-  const allowed = evaluateCheck(root, undefined, opts);
-  expect(allowed).toMatchObject({ ok: true, configChangesAllowed: [file], policySource: "head" });
+  expect(result.ok).toBe(true);
+  expect(result.policyWeakenings).toContain(`shim retirement trigger weakened or removed: ${file}`);
   fs.unlinkSync(path.join(root, file));
-  expect(evaluateCheck(root, undefined, opts).ok).toBe(true);
+  const removed = evaluateCheck(root, undefined, opts);
+  expect(removed.ok).toBe(true);
+  expect(removed.policyWeakenings).toEqual([]);
 });
 
-it("allows earlier retirement but protects removal of the trigger", () => {
+it("allows earlier retirement and reports removal of the trigger", () => {
   const root = repo('shim_paths=["src/_shims"]');
   const file = "src/_shims/a.ts";
   put(root, file, shim("review-by: 2027-04-01"));
   const options = { baseRef: commit(root), todayIso: "2026-12-17" };
   put(root, file, shim("review-by: 2027-02-01"));
-  expect(evaluateCheck(root, undefined, options).ok).toBe(true);
+  const earlier = evaluateCheck(root, undefined, options);
+  expect(earlier.ok).toBe(true);
+  expect(earlier.policyWeakenings).toEqual([]);
   put(root, file, shim("review-by: 2027-04-01").replace(/.*Remove when:.*\n/, ""));
-  expect(evaluateCheck(root, undefined, options).violations.map((f) => f.rule)).toContain(
-    "protected-config-modified",
+  const stripped = evaluateCheck(root, undefined, options);
+  expect(stripped.violations.map((f) => f.rule)).toContain("shim-missing-remove-when");
+  expect(stripped.policyWeakenings).toContain(
+    `shim retirement trigger weakened or removed: ${file}`,
   );
 });
 
@@ -180,14 +181,12 @@ it("recognizes unstaged moves whose metadata edit defeats Git similarity detecti
   fs.unlinkSync(path.join(root, file));
   put(root, "src/_shims/new.ts", shim("review-by: 2027-02-01"));
   expect(
-    evaluateCheck(root, undefined, { baseRef, todayIso: "2026-12-17" }).violations.map(
-      (f) => f.rule,
-    ),
-  ).toContain("protected-config-modified");
+    evaluateCheck(root, undefined, { baseRef, todayIso: "2026-12-17" }).policyWeakenings,
+  ).toContain("shim retirement trigger weakened or removed: src/_shims/new.ts");
 });
 
 it.each([false, true])(
-  "protects edited shim moves regardless of Git similarity, committed=%s",
+  "reports edited shim moves regardless of Git similarity, committed=%s",
   (committed) => {
     const root = repo('shim_paths=["src/_shims"]');
     const old = "src/_shims/old.ts";
@@ -209,30 +208,30 @@ it.each([false, true])(
     if (committed) commit(root);
     const result = evaluateCheck(root, undefined, {
       baseRef,
-      protectConfigs: true,
       todayIso: "2026-12-17",
     });
-    expect(result.violations).toEqual([
-      expect.objectContaining({ path: moved, rule: "protected-config-modified" }),
+    expect(result.ok).toBe(true);
+    expect(result.policyWeakenings).toEqual([
+      `shim retirement trigger weakened or removed: ${moved}`,
     ]);
   },
 );
 
-it("protects edited moves to ignored shim names without protecting pure deletions", () => {
+it("reports edited moves to ignored shim names without flagging pure deletions", () => {
   const root = repo('shim_paths=["src/_shims"]');
   const old = "src/_shims/old.ts";
   const moved = "src/_shims/hidden.ts";
   put(root, ".gitignore", moved);
   put(root, old, shim("review-by: 2020-01-01"));
-  const options = { baseRef: commit(root), protectConfigs: true, todayIso: "2026-12-17" };
+  const options = { baseRef: commit(root), todayIso: "2026-12-17" };
   fs.unlinkSync(path.join(root, old));
-  expect(evaluateCheck(root, undefined, options).ok).toBe(true);
+  const deleted = evaluateCheck(root, undefined, options);
+  expect(deleted.ok).toBe(true);
+  expect(deleted.policyWeakenings).toEqual([]);
   put(root, moved, shim("review-by: 2027-02-01") + "\nexport const extra=1;");
-  expect(evaluateCheck(root, undefined, options).violations.map((f) => f.rule)).toContain(
-    "protected-config-modified",
+  expect(evaluateCheck(root, undefined, options).policyWeakenings).toContain(
+    `shim retirement trigger weakened or removed: ${moved}`,
   );
-  recordApproval(root, options.baseRef);
-  expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual([moved]);
 });
 
 it("preserves unchanged-body detection across unstaged package changes", () => {
@@ -243,10 +242,8 @@ it("preserves unchanged-body detection across unstaged package changes", () => {
   fs.unlinkSync(path.join(root, old));
   put(root, "src/_shims/new.ts", shim("review-by: 2027-02-01").replace("SHIM(dep)", "SHIM(other)"));
   expect(
-    evaluateCheck(root, undefined, { baseRef, todayIso: "2026-12-17" }).violations.map(
-      (f) => f.rule,
-    ),
-  ).toContain("protected-config-modified");
+    evaluateCheck(root, undefined, { baseRef, todayIso: "2026-12-17" }).policyWeakenings,
+  ).toContain("shim retirement trigger weakened or removed: src/_shims/new.ts");
 });
 
 it("checks the workspace importer after a pnpm package manager document", () => {
@@ -287,7 +284,7 @@ it("checks a package import redirected from a trusted local file to fs", () => {
   );
 });
 
-it("protects surviving shim changes after deletion even with a changed tag and body", () => {
+it("reports surviving shim changes after deletion even with a changed tag and body", () => {
   const root = repo('shim_paths=["src/_shims"]');
   const old = "src/_shims/old.ts";
   put(root, old, shim("review-by: 2020-01-01"));
@@ -300,12 +297,11 @@ it("protects surviving shim changes after deletion even with a changed tag and b
     shim("review-by: 2027-06-01").replace("SHIM(dep)", "SHIM(other-dep)").replace("=", "= "),
   );
   expect(
-    evaluateCheck(root, undefined, { baseRef, protectConfigs: true, todayIso: "2026-12-17" })
-      .violations,
-  ).toContainEqual(expect.objectContaining({ path: moved, rule: "protected-config-modified" }));
+    evaluateCheck(root, undefined, { baseRef, todayIso: "2026-12-17" }).policyWeakenings,
+  ).toContain(`shim retirement trigger weakened or removed: ${moved}`);
 });
 
-it("includes a moved shim under a newly ignored directory in the full protected diff", () => {
+it("includes a moved shim under a newly ignored directory in weakening notices", () => {
   const root = repo('shim_paths=["src/_shims"]');
   const old = "src/_shims/old.ts";
   put(root, old, shim("review-by: 2020-01-01"));
@@ -315,12 +311,7 @@ it("includes a moved shim under a newly ignored directory in the full protected 
   put(root, ".gitignore", "src/_shims/sub/\n");
   put(root, moved, shim("review-by: 2027-02-01"));
   const options = { baseRef, todayIso: "2026-12-17" };
-  expect(evaluateCheck(root, undefined, options).violations.map((v) => v.path)).toContain(moved);
-  recordApproval(root, baseRef);
-  expect(evaluateCheck(root, undefined, options).configChangesAllowed).toEqual([
-    ".gitignore",
-    moved,
-  ]);
-  put(root, moved, shim("review-by: 2027-03-01"));
-  expect(evaluateCheck(root, undefined, options).policySource).toBe("base");
+  expect(evaluateCheck(root, undefined, options).policyWeakenings).toContain(
+    `shim retirement trigger weakened or removed: ${moved}`,
+  );
 });

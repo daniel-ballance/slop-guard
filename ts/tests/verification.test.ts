@@ -104,7 +104,7 @@ it("fails when the project changes while running or exits unsuccessfully", () =>
   expect(out.stdout).toContain("exit 3");
 });
 
-it("uses the reviewed policy even for uncommitted edits and both sides of a rename", () => {
+it("uses the working-tree policy and surfaces verification weakenings on policy removal", () => {
   const root = project();
   fs.writeFileSync(path.join(root, "slop-guard.toml"), "[ts]\n");
   fs.renameSync(path.join(root, "src/a.ts"), path.join(root, "src/new.ts"));
@@ -113,10 +113,14 @@ it("uses the reviewed policy even for uncommitted edits and both sides of a rena
   expect(result).toMatchObject({
     code: 1,
     json: {
-      plan: { unmapped: ["src/new.ts"], lines: { "src/new.ts": [[1, 1]] }, tests: ["filter"] },
+      policy_weakenings: expect.arrayContaining([
+        "verification.runner removed",
+        "verification area 'orders' removed",
+      ]),
+      missing: expect.arrayContaining([expect.stringContaining("verification.runner")]),
     },
   });
-  expect(run(["plan", root, "--base", "HEAD"]).stdout).toContain("INCOMPLETE");
+  expect(run(["plan", root, "--base", "HEAD"]).stdout).toContain("Notice  Policy weakened");
 });
 
 it("requires a runner for sources, skips docs, and structures bad arguments and bad refs", () => {
@@ -180,7 +184,7 @@ it("rejects malformed or duplicate coverage data", () => {
   expect(() => changedCoverage(root, "SF:src/a.ts\n", plan, [])).toThrow("Truncated");
 });
 
-it("shows the actual metric allowance and keeps upstream-only drift blocking", () => {
+it("shows the actual metric allowance and reports policy weakenings when base is stricter", () => {
   const root = repo("[ts]\nmax_file_loc=1\n");
   const file = path.join(root, "src/a.ts");
   fs.writeFileSync(file, "export const x=1;\nexport const y=2;\n");
@@ -198,8 +202,8 @@ it("shows the actual metric allowance and keeps upstream-only drift blocking", (
   expect(out).toMatchObject({
     code: 1,
     json: {
+      policy_weakenings: ["max_function_loc raised 5 -> 60"],
       violations: [
-        { actor: "author", reason: "upstream_only", blocking: true },
         {
           reason: "growth",
           target: 1,
@@ -285,21 +289,16 @@ it("previews standalone TS scripts and flags missing roots on empty projects", (
   expect(run(["init", root, "--dry-run"]).stdout).toContain("No sources found");
 });
 
-it("diagnoses invalid proposals while retaining the base requirements", () => {
+it("diagnoses invalid working-tree policy as a structured input error", () => {
   const root = project();
   fs.writeFileSync(path.join(root, "slop-guard.toml"), "[ts]\nunknown_key=true\n");
   const out = capture()(args(root, "plan"));
   expect(out).toMatchObject({
-    code: 1,
+    code: 2,
     json: {
-      plan: { tests: ["filter"] },
-      violations: [
-        {
-          actor: "author",
-          reason: "invalid_proposal",
-          message: expect.stringContaining("unknown_key"),
-        },
-      ],
+      ok: false,
+      error_code: "invalid_input",
+      error: expect.stringContaining("unknown_key"),
     },
   });
 });

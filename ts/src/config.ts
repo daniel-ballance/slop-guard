@@ -4,7 +4,6 @@
 
 import { parseVerification } from "./verification-policy.ts";
 import { parseCopies } from "./checks/generated-copies.ts";
-import { APPROVAL_FILE } from "./approval-record.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -215,61 +214,31 @@ function buildToolConfig(
     tree,
   );
   const extraProtected = asStrArray(ts["extra_protected_paths"], [], "extra_protected_paths", tree);
-  const protectedPaths = new Set([
-    ...defaults.protectedPaths,
-    ...baseProtected,
-    ...baseAllowed,
-    ...extraAllowed,
-    ...extraProtected,
-  ]);
-  const protectRepoApproval = protectedPaths.delete(APPROVAL_FILE);
+  const protectedPaths = [
+    ...new Set([...defaults.protectedPaths, ...baseProtected, ...extraProtected]),
+  ];
   return {
     explicitToolConfigs: [...(ts["allowed_tool_configs"] ? baseAllowed : []), ...extraAllowed],
     allowedToolConfigs: [...new Set([...baseAllowed, ...extraAllowed])],
-    protectedPaths: [...protectedPaths],
-    protectRepoApproval,
+    protectedPaths,
   };
-}
-
-interface WorkspaceOptions {
-  readonly submodules?: ReadonlySet<string>;
-  readonly inferenceFiles?: readonly string[];
-  readonly workspaceLogLevel?: "error" | "warn";
 }
 
 function workspaceDefaults(
   repoRoot: string | null,
   members: readonly string[],
   treePaths: readonly string[] | null,
-  { submodules, inferenceFiles }: WorkspaceOptions,
 ): ResolvedDefaults {
-  const visibleMembers = inferenceFiles
-    ? members.filter((dir) => inferenceFiles.some((file) => file.startsWith(dir + "/")))
-    : members;
-  const files = inferenceFiles ?? treePaths;
   const defaultSourceRoots =
-    repoRoot !== null ? detectSourceRoots(repoRoot, visibleMembers, files, submodules) : ["src"];
+    repoRoot !== null ? detectSourceRoots(repoRoot, members, treePaths) : ["src"];
   const defaultTestRoots =
-    repoRoot !== null ? detectTestRoots(repoRoot, visibleMembers, files, submodules) : ["tests"];
+    repoRoot !== null ? detectTestRoots(repoRoot, members, treePaths) : ["tests"];
   const memberConfigs = members.flatMap((m) => [`${m}/package.json`, `${m}/tsconfig.json`]);
-  const memberLocks = members
-    .map((member) => `${member}/package-lock.json`)
-    .filter((file) =>
-      treePaths !== null
-        ? treePaths.includes(file)
-        : repoRoot !== null && fs.existsSync(path.join(repoRoot, file)),
-    );
-  const memberProtected = members.flatMap((m) => [
-    `${m}/package.json`,
-    `${m}/tsconfig.json`,
-    `${m}/package-lock.json`,
-  ]);
-
   return {
     sourceRoots: defaultSourceRoots,
     testRoots: defaultTestRoots,
-    allowedConfigs: [...DEFAULT_ALLOWED_TOOL_CONFIGS, ...memberConfigs, ...memberLocks],
-    protectedPaths: [...DEFAULT_PROTECTED_PATHS, ...memberProtected],
+    allowedConfigs: [...DEFAULT_ALLOWED_TOOL_CONFIGS, ...memberConfigs],
+    protectedPaths: [...DEFAULT_PROTECTED_PATHS],
   };
 }
 
@@ -278,7 +247,7 @@ function workspaceDefaults(
  */
 export function parseConfigText(
   configText: string | null,
-  options: WorkspaceOptions & {
+  options: {
     readonly waiversText?: string | null;
     readonly repoRoot?: string | null;
     readonly workspaceYamlText?: string | null;
@@ -298,13 +267,12 @@ export function parseConfigText(
           options.workspaceYamlText ?? null,
           options.packageJsonText ?? null,
           treePaths,
-          options,
         )
       : [];
   return {
     ...buildPathAndRuleConfig(
       tsSection,
-      workspaceDefaults(repoRoot, members, treePaths, options),
+      workspaceDefaults(repoRoot, members, treePaths),
       repoRoot === null ? undefined : { root: repoRoot, files: treePaths },
     ),
     ...buildNumericAndFlagConfig(tsSection),
@@ -331,12 +299,7 @@ export function loadConfig(root: string, baseRef?: string | null): SlopGuardConf
       policyTreePaths: treePaths,
     });
   }
-  return loadWorkingConfig(root);
-}
-
-export function loadWorkingConfig(root: string, options: WorkspaceOptions = {}) {
   return parseConfigText(readOptionalFile(path.join(root, "slop-guard.toml")), {
-    ...options,
     waiversText: readOptionalFile(path.join(root, "waivers.toml")),
     repoRoot: root,
     workspaceYamlText: readOptionalFile(path.join(root, "pnpm-workspace.yaml")),
