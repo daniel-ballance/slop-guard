@@ -17,6 +17,7 @@ from slop_guard.discovery import norm_rel
 
 KEY = "equivalent"
 FIELDS = {"source", "fragment", "reason"}
+ONE_WAY = "to"
 SUFFIXES = {".py", ".ts", ".mts", ".cts"}
 SAMPLES = 12
 BUDGET = 120
@@ -121,7 +122,7 @@ def validate(case: dict, engine: str) -> None:
     entries = case.get(KEY, [])
     if not isinstance(entries, list) or not all(
         isinstance(entry, dict)
-        and entry.keys() == FIELDS
+        and FIELDS <= entry.keys() <= FIELDS | {ONE_WAY}
         and all(isinstance(value, str) and value.strip() for value in entry.values())
         and "\n" not in entry["fragment"]
         and len(entry["reason"].split()) >= MIN_REASON
@@ -129,15 +130,19 @@ def validate(case: dict, engine: str) -> None:
     ):
         msg = (
             f"Use [[{engine}.ci.{KEY}]] in {MANIFEST} with source, a one-line fragment that "
-            "contains exactly one number, and a reason of a few words."
+            f"contains exactly one number, a reason of a few words and optional {ONE_WAY} "
+            'naming the one changed value that makes no difference, such as to = "-1".'
         )
         raise ValueError(msg)
     for entry in entries:
         norm_rel(entry["source"])
 
 
-def _waived(rows: list[Constant], texts: dict[str, str], entries: list[dict]) -> set[Constant]:
-    waived = set()
+Change = tuple[Constant, str]
+
+
+def _waived(rows: list[Constant], texts: dict[str, str], entries: list[dict]) -> set[Change]:
+    waived: set[Change] = set()
     for entry in entries:
         source, fragment = norm_rel(entry["source"]), entry["fragment"]
         text = texts.get(source, "")
@@ -154,7 +159,16 @@ def _waived(rows: list[Constant], texts: dict[str, str], entries: list[dict]) ->
                 f"matches and {len(inside)} numbers. Refresh or remove the entry."
             )
             raise CheckError(FailureKind.STALE_PROBE, msg)
-        waived.add(inside[0])
+        row = inside[0]
+        named = [new for new in row.new if entry.get(ONE_WAY, new).strip("()") == new.strip("()")]
+        if not named:
+            msg = (
+                f"Stale equivalent constant in {MANIFEST}. {ONE_WAY} = {entry[ONE_WAY]!r} is "
+                f"not a change Slop Guard makes to {row.old} in {source}. Use one of "
+                f"{', '.join(row.new)} or omit {ONE_WAY}."
+            )
+            raise CheckError(FailureKind.STALE_PROBE, msg)
+        waived.update((row, new) for new in named)
     return waived
 
 
@@ -207,7 +221,7 @@ def run(
 ) -> str:
     rows, texts = collect(root, names)
     waived = _waived(rows, texts, case.get(KEY, []))
-    chosen = sample([row for row in rows if row not in waived])
+    chosen = sample([row for row in rows if any((row, new) not in waived for new in row.new)])
     survivors = []
     clock = {name: int(file_at(root, name).stat().st_mtime) for name in texts}
     start = time.monotonic()
@@ -219,7 +233,7 @@ def run(
         path.write_text(content, encoding="utf-8")
         os.utime(path, (clock[name], clock[name]))
 
-    changes = [(row, new) for row in chosen for new in row.new]
+    changes = [(row, new) for row in chosen for new in row.new if (row, new) not in waived]
     for row, new in changes:
         if tried and time.monotonic() - start > BUDGET:
             break
@@ -233,8 +247,8 @@ def run(
             write(row.source, text)
     summary = (
         f"Constant trial. CI rejected {tried - len(survivors)} of {tried} single changes, "
-        f"one up and one down for each of {len(chosen)} numbers sampled from {len(rows)}. "
-        f"{len(waived)} declared equivalent.\n"
+        f"up and down by one, to {len(chosen)} numbers sampled from {len(rows)}. "
+        f"{len(waived)} changes declared equivalent.\n"
     )
     sys.stdout.write(summary)
     if survivors:
@@ -244,9 +258,10 @@ def run(
         msg = (
             f"Clean CI accepted changed constants. {case['argv']!r} still passed after "
             f"{len(survivors)} of {tried} single changes: {places}. Add a test that fails "
-            "for each changed value. Only when no behaviour depends on a number, list it "
+            "for each changed value. Only when a change cannot alter any result, list it "
             f"under [[{engine}.ci.{KEY}]] in {MANIFEST} with source, a one-line fragment "
-            "that contains only that number, and reason."
+            f"that contains only that number, reason and {ONE_WAY} set to the changed value. "
+            f"Omit {ONE_WAY} only when neither direction can matter."
         )
         raise CheckError(FailureKind.MISSED_DEFECT, msg)
     return summary if tried == len(changes) else ""

@@ -103,6 +103,16 @@ reason = "Tests use a fake clock and never observe the delay"
 
 The fragment must appear once in the source, on one line, and contain exactly one number. A stale entry reports `stale_probe`. Each entry is a reviewed exception. Slop Guard lists the count as a warning.
 
+An entry without `to` covers both changes to the number. Often only one of them is harmless. Lowering the floor in `max(0, minutes - 15)` to -1 can leave every fee the same while raising it to 1 does not. Name the harmless value and Slop Guard still tries the other.
+
+```toml
+[[python.ci.equivalent]]
+source = "src/dockfee/__init__.py"
+fragment = "max(0,"
+to = "-1"
+reason = "Whole days and the capped remainder cancel below the grace period"
+```
+
 The launcher remembers a trial in which every change was rejected, under `trials` in its cache directory. A later verification of identical files, command, install steps and source list runs the clean command and prints `Reused for identical files` in place of the changed runs. Any difference in a tracked or untracked file runs every change again, and so does a new runner with an empty cache. Set `SLOP_GUARD_TRIALS=off` to run every change each time, or to an absolute directory to keep the notes elsewhere. The project's command cannot see the setting.
 
 Keep `install` to the frozen dependency install. Put builds inside the CI command or its scripts. A build step in `install` hides a checkout that fails for a new clone, and Slop Guard warns about one. A check that imports build output before the build runs fails here even when it passes in a working copy that was built earlier. Set `timeout_s` up to 7200 for a slow pipeline. The default is 900. The command must not start Slop Guard verification itself.

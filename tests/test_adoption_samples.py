@@ -67,8 +67,8 @@ def test_ci_must_reject_each_sampled_constant_change(tmp_path, monkeypatch, caps
     _rules(tmp_path, CAPPED)
     rule_runner.execute(update(tmp_path), "python", "ci")
     assert (
-        "CI rejected 8 of 8 single changes, one up and one down for each of 4 numbers "
-        "sampled from 4. 0 declared equivalent."
+        "CI rejected 8 of 8 single changes, up and down by one, to 4 numbers "
+        "sampled from 4. 0 changes declared equivalent."
     ) in capsys.readouterr().out
     assert "raises and lowers sampled production numbers by one" in _recipe(update(tmp_path), "ci")
 
@@ -85,9 +85,27 @@ def test_an_equivalent_constant_needs_one_number_and_a_reason(tmp_path, monkeypa
     notes = rule_review.warnings(candidate, "python", settings)
     assert any("declares 1 constants equivalent" in note for note in notes)
     rule_runner.execute(candidate, "python", "ci")
-    assert "rejected 6 of 6 single changes, one up and one down for each of 3 numbers" in (
+    assert "rejected 6 of 6 single changes, up and down by one, to 3 numbers sampled from 4. 2" in (
         capsys.readouterr().out
     )
+    _rules(tmp_path, LOOSE, entry + 'to = "901"\n')
+    with pytest.raises(CheckError, match="accepted changed constants") as half:
+        rule_runner.execute(update(tmp_path), "python", "ci")
+    assert "still passed after 1 of 7 single changes: src/rates.py:3 900 to 899 at" in str(
+        half.value
+    )
+    assert "reason and to set to the changed value" in str(half.value)
+    capsys.readouterr()
+    _rules(tmp_path, LOOSE, entry + 'to = "901"\n' + entry + 'to = "899"\n')
+    rule_runner.execute(update(tmp_path), "python", "ci")
+    assert "rejected 6 of 6 single changes, up and down by one, to 3 numbers sampled from 4. 2" in (
+        capsys.readouterr().out
+    )
+    _rules(tmp_path, LOOSE, entry + 'to = "905"\n')
+    with pytest.raises(CheckError, match="is not a change Slop Guard makes to 900") as other:
+        rule_runner.execute(update(tmp_path), "python", "ci")
+    assert other.value.kind == FailureKind.STALE_PROBE
+    assert "Use one of 901, 899 or omit to." in str(other.value)
     for stale in ("min(901,", "days * 1200 + min(900,", "return"):
         _rules(tmp_path, DAY, entry.replace("min(900,", stale))
         with pytest.raises(CheckError, match="Stale equivalent constant") as error:
@@ -97,11 +115,20 @@ def test_an_equivalent_constant_needs_one_number_and_a_reason(tmp_path, monkeypa
         entry.replace("The cap is covered by a hosted contract test", "equivalent"),
         entry.replace('fragment = "min(900,"', "fragment = 900"),
         entry + "line = 3\n",
+        entry + "to = 901\n",
         '\n[python.ci.equivalent]\nsource = "src/rates.py"\n',
     ):
         _rules(tmp_path, DAY, bad)
         with pytest.raises(ValueError, match=r"python\.ci\.equivalent"):
             rules.settings_for(update(tmp_path), "python")
+
+
+def test_a_change_below_zero_can_be_named_with_or_without_brackets():
+    text = "LOW = max(0, 3)\n"
+    rows = constants.found("a.py", text)
+    for name in ("-1", "(-1)"):
+        entry = {"source": "a.py", "fragment": "max(0,", "reason": "never below", "to": name}
+        assert constants._waived(rows, {"a.py": text}, [entry]) == {(rows[0], "(-1)")}
 
 
 def test_constants_skip_text_comments_and_unusual_literals():
