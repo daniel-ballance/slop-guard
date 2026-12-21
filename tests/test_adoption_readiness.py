@@ -281,6 +281,11 @@ def test_a_pair_that_reads_ignored_build_output_fails_in_a_clean_checkout(tmp_pa
     assert missing.value.kind == FailureKind.FAILED_CONTROL
     assert "dist/rates.txt" in str(missing.value)
     assert (tmp_path / "dist/rates.txt").read_text() == "42\n"
+    absent = str(tmp_path / "tools/absent-check")
+    _tasks(tmp_path, {**pair, "adoption.library": [absent]})
+    with pytest.raises(CheckError, match="No such file") as unstartable:
+        rule_runner.execute(update(tmp_path), "python", "challenge.scripts")
+    assert unstartable.value.kind == FailureKind.FAILED_CONTROL
 
 
 def test_a_negative_for_a_plain_command_cannot_pass_without_the_project(tmp_path, monkeypatch):
