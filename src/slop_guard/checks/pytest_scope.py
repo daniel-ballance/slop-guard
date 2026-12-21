@@ -16,7 +16,7 @@ from slop_guard.checks.pytest_config import (
     parse_option_list,
 )
 from slop_guard.config import SlopGuardConfig
-from slop_guard.defaults import DEFAULT_ALLOWED_PYTEST_HOOKS
+from slop_guard.defaults import DEFAULT_ALLOWED_PYTEST_HOOKS, GLOBAL_EXCLUDED_SEGMENTS
 from slop_guard.syntax import path_matches_prefix
 
 _GLOB_CHARS = frozenset("*?[")
@@ -110,13 +110,26 @@ def _starting_roots(
     return starting
 
 
+def _allowed_nested_project_dirs(config: SlopGuardConfig) -> set[str]:
+    return {
+        path.parent.as_posix()
+        for rel in config.allowed_tool_configs
+        if (path := PurePosixPath(rel)).name in PYTEST_CONFIGS and path.parent != PurePosixPath(".")
+    }
+
+
 def _protected_roots(
     root: Path, config: SlopGuardConfig, testpaths: tuple[str, ...]
 ) -> frozenset[str] | None:
     starting = _starting_roots(root, config, testpaths)
     if starting is None:
         return None
-    protected: set[str] = set(starting) | set(config.source_roots) | set(config.nested_projects)
+    protected: set[str] = (
+        set(starting)
+        | set(config.source_roots)
+        | set(config.nested_projects)
+        | _allowed_nested_project_dirs(config)
+    )
     for start in starting:
         if start and has_symlink_component(root, start):
             return None
@@ -198,6 +211,34 @@ def _has_nested_project_manifest(root: Path, rel: str) -> bool:
     )
 
 
+def _child_dirs(directory: Path) -> list[Path] | None:
+    try:
+        with os.scandir(directory) as stream:
+            entries = list(stream)
+    except OSError:
+        return None
+    children: list[Path] = []
+    for entry in entries:
+        if entry.is_symlink():
+            return None
+        if entry.is_dir(follow_symlinks=False) and entry.name not in GLOBAL_EXCLUDED_SEGMENTS:
+            children.append(Path(entry.path))
+    return children
+
+
+def _has_descendant_manifest(directory: Path) -> bool:
+    pending = [directory]
+    while pending:
+        current = pending.pop()
+        if _dir_has_manifest(current):
+            return True
+        children = _child_dirs(current)
+        if children is None:
+            return True
+        pending.extend(children)
+    return False
+
+
 def _should_skip_conftest(
     root: Path, rel: str, config: SlopGuardConfig, scope: _PytestScope
 ) -> bool:
@@ -208,8 +249,10 @@ def _should_skip_conftest(
     for parent in PurePosixPath(rel).parents:
         if parent == PurePosixPath("."):
             continue
-        if not _is_protected(parent, scope.protected_cf) and _matches_norecursedirs(
-            parent, scope.norecursedirs
+        if (
+            not _is_protected(parent, scope.protected_cf)
+            and _matches_norecursedirs(parent, scope.norecursedirs)
+            and not _has_descendant_manifest(root / parent)
         ):
             return True
     return False

@@ -485,3 +485,88 @@ def test_r1_pytest_scope_oserror_in_scandir_glob_and_manifest_fails_closed(
         kept, skipped = pytest_scope.filter_conftests(tmp_path, config, [conftest])
         assert kept == [conftest]
         assert skipped == ()
+
+
+@pytest.mark.parametrize(
+    ("manifest_name", "manifest_text"),
+    [
+        ("pyproject.toml", '[project]\nname = "pkg-a"\nversion = "0.1.0"\n'),
+        ("pytest.ini", "[pytest]\n"),
+        ("tox.ini", "[tox]\nenvlist = py\n"),
+        ("setup.cfg", "[metadata]\nname = pkg-a\n"),
+    ],
+)
+def test_r2_b1_ancestor_conftest_of_allowlisted_excluded_nested_project_blocks(
+    tmp_path: Path, manifest_name: str, manifest_text: str
+):
+    _setup(
+        tmp_path,
+        cfg_text='[tool.pytest.ini_options]\ntestpaths = ["tests"]\nnorecursedirs = ["packages"]\n',
+        exclude_paths=["packages"],
+        conftest_rel="packages/conftest.py",
+    )
+    _write(tmp_path, f"packages/a/{manifest_name}", manifest_text)
+    _write(tmp_path, "packages/a/tests/test_a.py", "def test_a():\n    assert True\n")
+    allowed = ["slop-guard.toml", "pyproject.toml", f"packages/a/{manifest_name}"]
+    _write(
+        tmp_path,
+        "slop-guard.toml",
+        '[python]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'exclude_paths = ["packages"]\n'
+        f"allowed_tool_configs = {json.dumps(allowed)}\n",
+    )
+    assert load_config(tmp_path).nested_projects == ()
+    _assert_blocked(tmp_path)
+
+
+def test_r2_b1_ancestor_conftest_of_unallowlisted_descendant_manifest_blocks(tmp_path: Path):
+    _setup(
+        tmp_path,
+        cfg_text='[tool.pytest.ini_options]\ntestpaths = ["tests"]\nnorecursedirs = ["packages"]\n',
+        exclude_paths=["packages"],
+        conftest_rel="packages/conftest.py",
+    )
+    _write(tmp_path, "packages/a/pyproject.toml", '[project]\nname = "pkg-a"\nversion = "0.1.0"\n')
+    _write(tmp_path, "packages/a/tests/test_a.py", "def test_a():\n    assert True\n")
+    config = load_config(tmp_path)
+    conftest = tmp_path / "packages/conftest.py"
+    kept, skipped = pytest_scope.filter_conftests(tmp_path, config, [conftest])
+    assert kept == [conftest]
+    assert skipped == ()
+    _assert_blocked(tmp_path)
+
+
+def test_r2_b1_descendant_scan_fails_closed_on_symlink_oserror_and_ignores_global_caches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _setup(
+        tmp_path,
+        cfg_text='[tool.pytest.ini_options]\ntestpaths = ["tests"]\nnorecursedirs = ["fixtures"]\n',
+    )
+    _write(tmp_path, "tests/fixtures/.venv/pyproject.toml", '[project]\nname = "cached"\n')
+    config = load_config(tmp_path)
+    conftest = tmp_path / "tests/fixtures/conftest.py"
+
+    kept, skipped = pytest_scope.filter_conftests(tmp_path, config, [conftest])
+    assert kept == []
+    assert skipped == ("tests/fixtures/conftest.py",)
+
+    real_scandir = pytest_scope.os.scandir
+
+    def _deny_fixtures_scandir(path: Path | str):
+        if Path(path).name == "fixtures":
+            msg = "denied"
+            raise PermissionError(msg)
+        return real_scandir(path)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pytest_scope.os, "scandir", _deny_fixtures_scandir)
+        kept, skipped = pytest_scope.filter_conftests(tmp_path, config, [conftest])
+        assert kept == [conftest]
+        assert skipped == ()
+
+    link = tmp_path / "tests/fixtures/link"
+    link.symlink_to(tmp_path / "src")
+    kept, skipped = pytest_scope.filter_conftests(tmp_path, config, [conftest])
+    assert kept == [conftest]
+    assert skipped == ()

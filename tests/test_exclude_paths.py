@@ -337,3 +337,63 @@ def test_scripts_candidates_and_findings_respect_mixed_engine_excludes(tmp_path:
     assert scripts.findings(project, "ts", {}) == []
     named = scripts.findings(project, "python", {"custom": ["python", "tests/fixtures/ignore.py"]})
     assert [row.script for row in named] == ["tests/fixtures/ignore.py"]
+
+
+def test_provision_challenge_static_aligns_with_python_sources(tmp_path: Path):
+    _write(tmp_path, "pyproject.toml", '[project]\nname = "demo"\nversion = "1.0"\n')
+    _write(tmp_path, "src/types.pyi", "X: int\n")
+    _write(tmp_path, "src/fixtures/data.py", "X = 1\n")
+    _write(tmp_path, "tests/test_real.py", "def test_ok() -> None:\n    assert True\n")
+    _write(tmp_path, "scripts/helper.py", "Y = 2\n")
+    _write(
+        tmp_path,
+        POLICY,
+        f"[python-verification]\nrunner = {json.dumps(TASK_RUNNER)}\n"
+        '[python]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'exclude_paths = ["src/fixtures"]\nmax_function_loc = 60\n',
+    )
+    _write(tmp_path, ADAPTER, provision.launcher("runner"))
+    _write(tmp_path, TASKS, "[python]\n[python.checks]\n")
+
+    changes = Changes()
+    provision.provision(inspect_project(tmp_path), changes)
+    tasks_text = changes.contents.get(TASKS, (tmp_path / TASKS).read_text(encoding="utf-8"))
+    assert "challenge.static" not in tomllib.loads(tasks_text)["python"]["checks"]
+
+    _write(tmp_path, "src/app.py", "def ok() -> int:\n    return 1\n")
+    changes_with_src = Changes()
+    provision.provision(inspect_project(tmp_path), changes_with_src)
+    tasks_with_src = changes_with_src.contents.get(
+        TASKS, (tmp_path / TASKS).read_text(encoding="utf-8")
+    )
+    assert "challenge.static" in tomllib.loads(tasks_with_src)["python"]["checks"]
+
+
+def test_provision_challenge_static_aligns_with_ts_sources(tmp_path: Path):
+    _write(tmp_path, "package.json", '{"name": "demo", "version": "1.0.0"}\n')
+    _write(tmp_path, "tsconfig.json", '{"compilerOptions": {"strict": true}}\n')
+    _write(tmp_path, "src/types.d.ts", "export type Id = string;\n")
+    _write(tmp_path, "src/fixtures/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "tests/app.test.ts", "export const ok = true;\n")
+    _write(
+        tmp_path,
+        POLICY,
+        f"[ts-verification]\nrunner = {json.dumps(TASK_RUNNER)}\n"
+        '[ts]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'exclude_paths = ["src/fixtures"]\nmax_function_loc = 60\n',
+    )
+    _write(tmp_path, ADAPTER, provision.launcher("runner"))
+    _write(tmp_path, TASKS, "[ts]\n[ts.checks]\n")
+
+    changes = Changes()
+    provision.provision(inspect_project(tmp_path), changes)
+    tasks_text = changes.contents.get(TASKS, (tmp_path / TASKS).read_text(encoding="utf-8"))
+    assert "challenge.static" not in tomllib.loads(tasks_text)["ts"]["checks"]
+
+    _write(tmp_path, "src/app.ts", "export const ok = (): number => 1;\n")
+    changes_with_src = Changes()
+    provision.provision(inspect_project(tmp_path), changes_with_src)
+    tasks_with_src = changes_with_src.contents.get(
+        TASKS, (tmp_path / TASKS).read_text(encoding="utf-8")
+    )
+    assert "challenge.static" in tomllib.loads(tasks_with_src)["ts"]["checks"]

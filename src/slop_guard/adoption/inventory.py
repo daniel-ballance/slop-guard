@@ -192,9 +192,11 @@ def _configured_excludes(
     return tuple(dict.fromkeys(p for sec in sections for p in exclude_paths(sec, ())))
 
 
-def sources(project: Project, engine: str, *, tests: bool = False) -> dict[str, str]:
+def source_files(
+    files: set[str], engine: str, policy: dict[str, object], *, tests: bool = False
+) -> dict[str, str]:
+    """Return engine source or test files matching configured roots and exclude_paths."""
     section, default = ("test_roots", "tests") if tests else ("source_roots", "src")
-    policy = project.policy.get(engine, {})
     roots = policy.get(section, [default])
     if not isinstance(roots, list) or not all(isinstance(r, str) for r in roots):
         msg = f"Expected {section} to be a list of strings."
@@ -204,12 +206,16 @@ def sources(project: Project, engine: str, *, tests: bool = False) -> dict[str, 
     return {
         name: root
         for root, prefix in pairs
-        for name in sorted(project.files)
+        for name in sorted(files)
         if name.endswith(SUFFIXES[engine])
         and not name.endswith(".d.ts")
         and not is_path_excluded(name, excludes)
         and (prefix in (".", name) or name.startswith(prefix + "/"))
     }
+
+
+def sources(project: Project, engine: str, *, tests: bool = False) -> dict[str, str]:
+    return source_files(project.files, engine, project.policy.get(engine, {}), tests=tests)
 
 
 def _engines(
