@@ -51,6 +51,12 @@ EXTENSIONS = {
     "api",
     "database",
     "worker",
+    "authorization",
+    "agents",
+    "telemetry",
+    "browser",
+    "react",
+    "mobile",
 }
 MIN_LINES = 4
 MAX_LINES = 50
@@ -122,7 +128,6 @@ def _probes(settings: dict) -> set[str]:
             set(probe) - {"slow"} != {"capability", "source", "current", "defect", "failure"}
             or not all(isinstance(v, str) and v.strip() for v in probe.values())
             or probe["current"] == probe["defect"]
-            or probe["capability"] not in EXTENSIONS
             or (
                 "slow" in probe
                 and (
@@ -136,14 +141,25 @@ def _probes(settings: dict) -> set[str]:
                 "Only terminal and performance probes accept a distinct slow control."
             )
             raise ValueError(msg)
+        capability = probe["capability"]
+        if capability not in EXTENSIONS:
+            supported = ", ".join(sorted(EXTENSIONS))
+            standard = ", ".join(sorted(STANDARD))
+            msg = (
+                f"Unsupported probe capability {capability!r} in {MANIFEST}. "
+                f"Supported source-edit capabilities: {supported}. "
+                f"Standard capabilities ({standard}) are challenged automatically; "
+                "[checks] may override their commands."
+            )
+            raise ValueError(msg)
         for field in ("slow", "defect"):
             count = str(probe.get(field, "")).count(ONCE)
-            if count and (count > 1 or probe["capability"] not in ("terminal", "performance")):
+            if count and (count > 1 or capability not in ("terminal", "performance")):
                 msg = "Use {{once}} at most once per terminal or performance edit."
                 raise ValueError(msg)
         fragments.validate(probe)
         norm_rel(str(probe["source"]))
-        keys.add(str(probe["capability"]))
+        keys.add(str(capability))
     return keys
 
 
