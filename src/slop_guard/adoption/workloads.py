@@ -13,6 +13,8 @@ from slop_guard.adoption.stacks import SUITES, measured
 
 RUNNERS = {s.command[0] for group in SUITES.values() for s in group}
 NEGATED_FILTER = re.compile(r"\bnot\b")
+VITEST_LITERAL_RUN = re.compile(r"[A-Za-z0-9]{2,}")
+VITEST_REGEX_META = frozenset(r"\.*+?()[]{}^$")
 PYTEST_SHORT_FLAGS = frozenset("qvxsl")
 PYTEST_OPTIONAL_FLAGS = frozenset({"--cov"})
 PYTEST_VALUE_FLAGS = frozenset(
@@ -101,15 +103,14 @@ def _pytest_option(tail: list[str], index: int) -> tuple[int, bool | None] | Non
 
 
 def _vitest_filter(value: str) -> bool:
-    if "(?!" in value or "(?<!" in value:
+    stripped = value.strip()
+    if stripped[0] in {"'", '"'} and stripped[-1] == stripped[0]:
         return False
-    try:
-        pattern = re.compile(value)
-    except re.error:
-        return False
-    if pattern.search("") is not None:
-        return False
-    return not all(pattern.search(sample) is not None for sample in ("a", "Z", "0", "_"))
+    for branch in stripped.split("|"):
+        body = branch.removeprefix("^").removesuffix("$")
+        if VITEST_REGEX_META & set(body) or not VITEST_LITERAL_RUN.search(body):
+            return False
+    return True
 
 
 def _vitest_option(tail: list[str], index: int) -> tuple[int, bool | None] | None:
@@ -133,26 +134,27 @@ def _parse_runner_args(runner: str, tail: list[str]) -> tuple[bool, list[str]] |
         return None
     if runner == "vitest" and tail[:1] == ["run"]:
         tail = tail[1:]
-    filtered = False
+    filtered: bool | None = None
     positionals: list[str] = []
     index = 0
     while index < len(tail):
         arg = tail[index]
         if arg == "--":
-            if runner == "pytest":
-                positionals.extend(tail[index + 1 :])
+            positionals.extend(tail[index + 1 :] if runner == "pytest" else ())
             break
-        if arg.startswith("-"):
-            parsed = option_parser(tail, index)
-            if parsed is None:
-                return None
-            index, matched = parsed
-            if matched is not None:
-                filtered = matched
+        if not arg.startswith("-"):
+            positionals.append(arg)
+            index += 1
             continue
-        positionals.append(arg)
-        index += 1
-    return filtered, positionals
+        parsed = option_parser(tail, index)
+        if parsed is None:
+            return None
+        index, matched = parsed
+        if matched is not None:
+            if runner == "vitest" and filtered is not None:
+                return None
+            filtered = matched
+    return bool(filtered), positionals
 
 
 def _normalize_path(raw: str, *, allow_nodeid: bool) -> str | None:
