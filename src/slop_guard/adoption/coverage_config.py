@@ -2,6 +2,7 @@
 
 import configparser
 import shlex
+import tomllib
 from dataclasses import dataclass
 from typing import Literal
 
@@ -10,14 +11,10 @@ from slop_guard.adoption.inventory import Project, read
 CoverageMode = Literal["omit", "bare", "scoped"]
 
 _COVERAGE_SCOPE_KEYS = frozenset({"source", "source_pkgs", "source_dirs", "include"})
+_PYTEST_ROOT_TOMLS = ("pytest.toml", ".pytest.toml")
 _PYTEST_ROOT_INIS = ("pytest.ini", ".pytest.ini")
 _PYTEST_FALLBACK_INIS = (("tox.ini", "pytest"), ("setup.cfg", "tool:pytest"))
-_COVERAGE_INI_SECTIONS = (
-    (".coveragerc", "run"),
-    (".coveragerc", "coverage:run"),
-    ("setup.cfg", "coverage:run"),
-    ("tox.ini", "coverage:run"),
-)
+_COVERAGE_FALLBACK_INIS = ("setup.cfg", "tox.ini")
 
 
 @dataclass
@@ -25,6 +22,7 @@ class _AddoptsScan:
     scoped: bool = False
     cov_config: bool = False
     bare_cov: bool = False
+    no_cov: bool = False
 
 
 def warn_once(warnings: list[str] | None, message: str) -> None:
@@ -32,18 +30,29 @@ def warn_once(warnings: list[str] | None, message: str) -> None:
         warnings.append(message)
 
 
+def _warn_unscoped(name: str, section: str, warnings: list[str] | None) -> None:
+    warn_once(
+        warnings,
+        f"Preserved bare --cov for {name} [{section}]. Configure source, source_pkgs, "
+        "source_dirs, or include so subprocess tests do not record temporary files.",
+    )
+
+
 def _nested_mapping(
-    mapping: dict[str, object], path: tuple[str, ...], warnings: list[str] | None
-) -> tuple[bool, dict[str, object]]:
+    mapping: dict[str, object],
+    path: tuple[str, ...],
+    warnings: list[str] | None,
+    source: str = "pyproject.toml",
+) -> tuple[bool, dict[str, object] | None]:
     current: dict[str, object] = mapping
     for index, key in enumerate(path):
         if key not in current:
-            return True, {}
+            return True, None
         value = current[key]
         if not isinstance(value, dict):
             label = ".".join(path[: index + 1])
-            warn_once(warnings, f"Invalid [{label}] in pyproject.toml; preserving bare --cov.")
-            return False, {}
+            warn_once(warnings, f"Invalid [{label}] in {source}; preserving bare --cov.")
+            return False, None
         current = value
     return True, current
 
@@ -63,24 +72,39 @@ def _parse_addopts(raw: object, source: str, warnings: list[str] | None) -> list
     return None
 
 
+def _has_value(args: list[str], index: int) -> bool:
+    return index + 1 < len(args) and not args[index + 1].startswith("-")
+
+
 def _scan_addopts(args: list[str], state: _AddoptsScan) -> None:
     for index, arg in enumerate(args):
-        if arg.startswith("--cov=") and len(arg) > len("--cov="):
-            state.scoped = True
-            return
-        if arg == "--cov":
-            if index + 1 < len(args) and not args[index + 1].startswith("-"):
-                state.scoped = True
-                return
+        if arg == "--cov-reset":
+            state.scoped = False
+            state.bare_cov = False
+        elif arg == "--no-cov":
+            state.no_cov = True
+        elif arg == "--cov=" or (arg == "--cov" and not _has_value(args, index)):
             state.bare_cov = True
+        elif arg.startswith("--cov=") or arg == "--cov":
+            state.scoped = True
         elif arg == "--cov-config" or arg.startswith("--cov-config="):
             state.cov_config = True
+
+
+def _read_toml(
+    project: Project, name: str, warnings: list[str] | None
+) -> tuple[bool, dict[str, object]]:
+    try:
+        return True, tomllib.loads(read(project.root, name))
+    except tomllib.TOMLDecodeError:
+        warn_once(warnings, f"Could not parse {name}; preserving bare --cov.")
+        return False, {}
 
 
 def _read_ini(
     project: Project, name: str, warnings: list[str] | None
 ) -> tuple[bool, configparser.ConfigParser]:
-    parser = configparser.ConfigParser(interpolation=None)
+    parser = configparser.ConfigParser(interpolation=None, default_section="\x00")
     try:
         parser.read_string(read(project.root, name), source=name)
     except configparser.Error:
@@ -89,19 +113,38 @@ def _read_ini(
     return True, parser
 
 
+def _root_pytest_toml_addopts(
+    project: Project, warnings: list[str] | None
+) -> tuple[bool, list[str] | None]:
+    for filename in _PYTEST_ROOT_TOMLS:
+        if filename not in project.files:
+            continue
+        ok, data = _read_toml(project, filename, warnings)
+        if not ok:
+            return False, None
+        ok_sec, section = _nested_mapping(data, ("pytest",), warnings, source=filename)
+        if not ok_sec:
+            return False, None
+        if section is None or "addopts" not in section:
+            return True, []
+        parsed = _parse_addopts(section["addopts"], f"{filename} [pytest]", warnings)
+        return parsed is not None, parsed
+    return True, None
+
+
 def _pyproject_addopts(
     manifest: dict[str, object], warnings: list[str] | None
 ) -> tuple[bool, list[str] | None]:
     ok_tool, tool = _nested_mapping(manifest, ("tool",), warnings)
-    if not ok_tool or "pytest" not in tool:
+    if not ok_tool or tool is None or "pytest" not in tool:
         return ok_tool, None
     ok_pytest, section = _nested_mapping(manifest, ("tool", "pytest"), warnings)
-    if not ok_pytest:
+    if not ok_pytest or section is None:
         return False, None
     label = "pyproject.toml [tool.pytest]"
     if "ini_options" in section:
         ok_ini, section = _nested_mapping(manifest, ("tool", "pytest", "ini_options"), warnings)
-        if not ok_ini:
+        if not ok_ini or section is None:
             return False, None
         label = "pyproject.toml [tool.pytest.ini_options]"
     if "addopts" not in section:
@@ -151,61 +194,97 @@ def _fallback_ini_addopts(
 def _active_addopts(
     project: Project, manifest: dict[str, object], warnings: list[str] | None
 ) -> tuple[bool, list[str], dict[str, configparser.ConfigParser]]:
-    ok_root, root_tokens = _root_pytest_ini_addopts(project, warnings)
-    if not ok_root or root_tokens is not None:
-        return ok_root, root_tokens or [], {}
+    for loader in (_root_pytest_toml_addopts, _root_pytest_ini_addopts):
+        ok, tokens = loader(project, warnings)
+        if not ok or tokens is not None:
+            return ok, tokens or [], {}
     ok_py, py_tokens = _pyproject_addopts(manifest, warnings)
     if not ok_py or py_tokens is not None:
         return ok_py, py_tokens or [], {}
     return _fallback_ini_addopts(project, warnings)
 
 
-def _has_coverage_run_scope(
-    manifest: dict[str, object], warnings: list[str] | None
-) -> tuple[bool, bool]:
-    ok, run_cfg = _nested_mapping(manifest, ("tool", "coverage", "run"), warnings)
+def _coveragerc_ini_mode(project: Project, warnings: list[str] | None) -> CoverageMode:
+    ok, parser = _read_ini(project, ".coveragerc", warnings)
     if not ok:
-        return False, False
-    return True, any(bool(run_cfg.get(key)) for key in _COVERAGE_SCOPE_KEYS)
+        return "bare"
+    for section in ("coverage:run", "run"):
+        if parser.has_section(section):
+            if not any(
+                parser.get(section, key, fallback="").strip() for key in _COVERAGE_SCOPE_KEYS
+            ):
+                _warn_unscoped(".coveragerc", section, warnings)
+            return "bare"
+    return "scoped"
 
 
-def _ini_section_scope(
+def _coveragerc_toml_mode(project: Project, warnings: list[str] | None) -> CoverageMode:
+    ok, data = _read_toml(project, ".coveragerc.toml", warnings)
+    if not ok:
+        return "bare"
+    for path in (("tool", "coverage", "run"), ("run",)):
+        ok_sec, section = _nested_mapping(data, path, warnings, ".coveragerc.toml")
+        if not ok_sec:
+            return "bare"
+        if section is not None:
+            if not any(bool(section.get(key)) for key in _COVERAGE_SCOPE_KEYS):
+                _warn_unscoped(".coveragerc.toml", ".".join(path), warnings)
+            return "bare"
+    return "scoped"
+
+
+def _fallback_coverage_ini_mode(
     project: Project,
     inis: dict[str, configparser.ConfigParser],
     name: str,
-    section: str,
     warnings: list[str] | None,
-) -> tuple[bool, bool]:
+) -> CoverageMode | None:
     if name not in project.files:
-        return True, False
+        return None
     if name in inis:
         parser = inis[name]
     else:
         ok, parser = _read_ini(project, name, warnings)
         if not ok:
-            return False, False
+            return "bare"
         inis[name] = parser
-    if not parser.has_section(section):
-        return True, False
-    if not any(parser.get(section, key, fallback="").strip() for key in _COVERAGE_SCOPE_KEYS):
-        warn_once(
-            warnings,
-            f"Preserved bare --cov for {name} [{section}]. Configure source, source_pkgs, "
-            "source_dirs, or include so subprocess tests do not record temporary files.",
-        )
-    return True, True
+    if not any(section.startswith("coverage:") for section in parser.sections()):
+        return None
+    if not parser.has_section("coverage:run"):
+        return "scoped"
+    if not any(
+        parser.get("coverage:run", key, fallback="").strip() for key in _COVERAGE_SCOPE_KEYS
+    ):
+        _warn_unscoped(name, "coverage:run", warnings)
+    return "bare"
 
 
-def _has_ini_coverage_scope(
+def _pyproject_coverage_mode(
+    manifest: dict[str, object], warnings: list[str] | None
+) -> CoverageMode:
+    ok, run_cfg = _nested_mapping(manifest, ("tool", "coverage", "run"), warnings)
+    if not ok:
+        return "bare"
+    if run_cfg is not None and any(bool(run_cfg.get(key)) for key in _COVERAGE_SCOPE_KEYS):
+        return "bare"
+    return "scoped"
+
+
+def _coverage_file_mode(
     project: Project,
+    manifest: dict[str, object],
     inis: dict[str, configparser.ConfigParser],
     warnings: list[str] | None,
-) -> tuple[bool, bool]:
-    for name, section in _COVERAGE_INI_SECTIONS:
-        ok, found = _ini_section_scope(project, inis, name, section, warnings)
-        if not ok or found:
-            return ok, found
-    return True, False
+) -> CoverageMode:
+    if ".coveragerc" in project.files:
+        return _coveragerc_ini_mode(project, warnings)
+    if ".coveragerc.toml" in project.files:
+        return _coveragerc_toml_mode(project, warnings)
+    for name in _COVERAGE_FALLBACK_INIS:
+        mode = _fallback_coverage_ini_mode(project, inis, name, warnings)
+        if mode is not None:
+            return mode
+    return _pyproject_coverage_mode(manifest, warnings)
 
 
 def coverage_mode(project: Project, warnings: list[str] | None = None) -> CoverageMode:
@@ -215,20 +294,22 @@ def coverage_mode(project: Project, warnings: list[str] | None = None) -> Covera
         return "bare"
     scan = _AddoptsScan()
     _scan_addopts(tokens, scan)
-    if scan.scoped:
+    if scan.no_cov:
+        warn_once(
+            warnings,
+            "Pytest addopts sets --no-cov, which disables coverage collection. "
+            "Remove --no-cov from pytest addopts.",
+        )
+    if scan.scoped and not scan.bare_cov and not scan.no_cov:
         return "omit"
-    ok_cov, has_cov = _has_coverage_run_scope(manifest, warnings)
-    if not ok_cov or has_cov:
-        return "bare"
-    ok_ext, has_ext = _has_ini_coverage_scope(project, inis, warnings)
-    if not ok_ext or has_ext:
-        return "bare"
     if scan.cov_config:
         warn_once(
             warnings,
             "Preserved bare --cov for pytest addopts --cov-config. Ensure that coverage "
             "config scopes source so subprocess tests do not record temporary files.",
         )
+        return "bare"
+    if _coverage_file_mode(project, manifest, inis, warnings) == "bare":
         return "bare"
     if scan.bare_cov:
         warn_once(

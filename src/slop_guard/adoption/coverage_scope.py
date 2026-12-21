@@ -11,12 +11,13 @@ from slop_guard.adoption.coverage_config import coverage_mode, warn_once
 from slop_guard.adoption.inventory import POLICY, Project, read, table
 from slop_guard.adoption.stacks import MANAGERS, SUITES
 from slop_guard.defaults import DEFAULT_EXCLUDE_PATHS
-from slop_guard.discovery import detect_source_roots
+from slop_guard.discovery import detect_source_roots, norm_rel
 
-LEGACY_SUITES: frozenset[tuple[str, ...]] = frozenset(
-    (*manager.prefix, *suite.command)
+_GENERATED_SHAPES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = tuple(
+    (full[: full.index("--cov")], full[full.index("--cov") + 1 :])
     for manager in MANAGERS["python"].values()
     for suite in SUITES["python"]
+    if (full := (*manager.prefix, *suite.command))
 )
 
 _TOML_STRING = r"""(?:"(?:\\.|[^"\\\n])*+"|'[^'\n]*+')"""
@@ -80,12 +81,11 @@ def python_source_roots(project: Project, explicit: object = None) -> tuple[str,
     if "source_roots" in policy:
         return normalize_roots(policy["source_roots"])
     raw_excludes = policy.get("exclude_paths")
-    extra = (
-        tuple(item for item in raw_excludes if isinstance(item, str))
+    excludes = (
+        tuple(norm_rel(item) for item in raw_excludes if isinstance(item, str))
         if isinstance(raw_excludes, list)
-        else ()
+        else DEFAULT_EXCLUDE_PATHS
     )
-    excludes = (*DEFAULT_EXCLUDE_PATHS, *extra)
     detected = detect_source_roots(
         project.root, excludes, parsed_pyproject=project.manifests["python"]
     )
@@ -147,7 +147,10 @@ def scope_python(
 
 
 def includes_tasks(original: str, proposed: str) -> bool:
-    actual = tomllib.loads(original)
+    try:
+        actual = tomllib.loads(original)
+    except tomllib.TOMLDecodeError:
+        return False
     for engine, suite in tomllib.loads(proposed).items():
         section = table(actual.get(engine, {}))
         if section.get("suite") != suite["suite"]:
@@ -158,8 +161,7 @@ def includes_tasks(original: str, proposed: str) -> bool:
     return True
 
 
-def _bare_cov_warning(location: str, roots: tuple[str, ...]) -> str:
-    flags = " ".join(f"--cov={root}" for root in roots)
+def _bare_cov_warning(location: str, flags: str) -> str:
     return (
         f"Preserved {location} with bare --cov. Replace --cov with {flags} so subprocess "
         "tests do not record temporary files."
@@ -171,6 +173,33 @@ def _omit_cov_warning(location: str) -> str:
         f"Preserved {location} with bare --cov. Remove bare --cov because pytest addopts "
         "already scopes coverage."
     )
+
+
+def _generated_base(command: list[str] | tuple[str, ...]) -> list[str] | None:
+    for head, tail in _GENERATED_SHAPES:
+        if len(command) < len(head) + len(tail):
+            continue
+        tail_start = len(command) - len(tail)
+        if tuple(command[: len(head)]) != head or tuple(command[tail_start:]) != tail:
+            continue
+        middle = command[len(head) : tail_start]
+        if (
+            not middle
+            or list(middle) == ["--cov"]
+            or all(arg.startswith("--cov=") and len(arg) > len("--cov=") for arg in middle)
+        ):
+            return [*head, "--cov", *tail]
+    return None
+
+
+def _generated_warning(
+    command: list[str] | tuple[str, ...], desired: list[str], location: str
+) -> str:
+    flags = " ".join(arg for arg in desired if arg == "--cov" or arg.startswith("--cov="))
+    if has_bare_cov(command):
+        return _bare_cov_warning(location, flags) if flags else _omit_cov_warning(location)
+    target = flags or "no --cov flag"
+    return f"Preserved {location} with outdated coverage flags. Update it to match {target}."
 
 
 def _replace_toml_array(
@@ -193,7 +222,7 @@ def _replace_toml_array(
     if len(matches) != 1:
         return None
     match = matches[0]
-    replacement = f"{match.group(1)}{json.dumps(new)}"
+    replacement = f"{match.group(1)}{json.dumps(new, ensure_ascii=False)}"
     updated = text[: body_start + match.start()] + replacement + text[body_start + match.end() :]
     expected = {**before, section: {**section_data, key: new}}
     return updated if tomllib.loads(updated) == expected else None
@@ -206,17 +235,20 @@ def _migration_plan(
     warnings: list[str],
     roots: object = None,
 ) -> tuple[list[str] | None, str | None]:
+    if (base := _generated_base(command)) is not None:
+        desired = scope_python(project, base, warnings, roots)
+        if list(command) == desired:
+            return None, None
+        return desired, _generated_warning(command, desired, location)
     if not has_bare_cov(command):
         return None, None
     mode = coverage_mode(project, warnings)
     if mode == "bare":
         return None, None
     if mode == "omit":
-        target = omit_bare_cov(command) if tuple(command) in LEGACY_SUITES else None
-        return target, _omit_cov_warning(location)
-    resolved = python_source_roots(project, explicit=roots)
-    target = scope_pytest_command(command, resolved) if tuple(command) in LEGACY_SUITES else None
-    return target, _bare_cov_warning(location, resolved)
+        return None, _omit_cov_warning(location)
+    flags = " ".join(f"--cov={root}" for root in python_source_roots(project, explicit=roots))
+    return None, _bare_cov_warning(location, flags)
 
 
 def migrate_tasks_toml(

@@ -409,3 +409,143 @@ def test_pytest_config_precedence_uses_first_active_file(tmp_path):
     assert tomllib.loads(changes.contents[TASKS])["python"]["suite"] == omit_bare_cov(
         LEGACY_UV_SUITE
     )
+
+
+def test_pytest_toml_precedence_and_ini_default_isolation(tmp_path):
+    empty_toml = _uv_repo(
+        tmp_path / "empty_pytest_toml",
+        manifest=UV_PYPROJECT + '\n[tool.pytest.ini_options]\naddopts = ["--cov=src"]\n',
+    )
+    (empty_toml / "pytest.toml").write_text("")
+    changes = propose(inspect_project(empty_toml), Options(tasks=True))
+    assert "--cov=src" in tomllib.loads(changes.contents[TASKS])["python"]["suite"]
+
+    no_addopts_toml = _uv_repo(
+        tmp_path / "no_addopts_pytest_toml",
+        manifest=UV_PYPROJECT + '\n[tool.pytest.ini_options]\naddopts = ["--cov=src"]\n',
+    )
+    (no_addopts_toml / "pytest.toml").write_text('[pytest]\nminversion = "9.0"\n')
+    no_addopts_changes = propose(inspect_project(no_addopts_toml), Options(tasks=True))
+    assert "--cov=src" in tomllib.loads(no_addopts_changes.contents[TASKS])["python"]["suite"]
+
+    for label, filename in (("pytest_toml", "pytest.toml"), ("dot_pytest_toml", ".pytest.toml")):
+        repo = _uv_repo(tmp_path / label)
+        (repo / filename).write_text('[pytest]\naddopts = ["--cov=src/pkg"]\n')
+        scoped_changes = propose(inspect_project(repo), Options(tasks=True))
+        assert tomllib.loads(scoped_changes.contents[TASKS])["python"]["suite"] == omit_bare_cov(
+            LEGACY_UV_SUITE
+        )
+
+    bad_toml = _uv_repo(tmp_path / "bad_pytest_toml")
+    (bad_toml / "pytest.toml").write_text("[pytest\naddopts = 1\n")
+    bad_changes = propose(inspect_project(bad_toml), Options(tasks=True))
+    assert tomllib.loads(bad_changes.contents[TASKS])["python"]["suite"] == LEGACY_UV_SUITE
+    assert any("Could not parse pytest.toml" in w for w in bad_changes.warnings)
+
+    non_dict = _uv_repo(tmp_path / "non_dict_pytest_toml")
+    (non_dict / "pytest.toml").write_text('pytest = "bad"\n')
+    non_dict_changes = propose(inspect_project(non_dict), Options(tasks=True))
+    assert tomllib.loads(non_dict_changes.contents[TASKS])["python"]["suite"] == LEGACY_UV_SUITE
+    assert any("Invalid [pytest] in pytest.toml" in w for w in non_dict_changes.warnings)
+
+    default_ini = _uv_repo(tmp_path / "ini_default_not_inherited")
+    (default_ini / "pytest.ini").write_text("[DEFAULT]\naddopts = --cov=src\n\n[pytest]\n")
+    default_changes = propose(inspect_project(default_ini), Options(tasks=True))
+    assert "--cov=src" in tomllib.loads(default_changes.contents[TASKS])["python"]["suite"]
+
+    default_cov = _uv_repo(tmp_path / "coveragerc_default_not_inherited")
+    (default_cov / ".coveragerc").write_text("[DEFAULT]\nsource = src\n\n[run]\nbranch = true\n")
+    default_cov_changes = propose(inspect_project(default_cov), Options(tasks=True))
+    assert tomllib.loads(default_cov_changes.contents[TASKS])["python"]["suite"] == LEGACY_UV_SUITE
+    assert any(
+        "Preserved bare --cov for .coveragerc [run]" in w for w in default_cov_changes.warnings
+    )
+
+
+def test_addopts_effective_pytest_cov_state_transitions(tmp_path):
+    reset_repo = _uv_repo(
+        tmp_path / "cov_reset",
+        manifest=UV_PYPROJECT
+        + '\n[tool.pytest.ini_options]\naddopts = ["--cov=src", "--cov-reset"]\n',
+    )
+    warnings: list[str] = []
+    assert coverage_mode(inspect_project(reset_repo), warnings) == "scoped"
+    assert warnings == []
+
+    reset_then_scope = _uv_repo(
+        tmp_path / "cov_reset_then_scope",
+        manifest=UV_PYPROJECT
+        + '\n[tool.pytest.ini_options]\naddopts = ["--cov", "--cov-reset", "--cov=src"]\n',
+    )
+    warnings = []
+    assert coverage_mode(inspect_project(reset_then_scope), warnings) == "omit"
+    assert warnings == []
+
+    bare_and_scoped = _uv_repo(
+        tmp_path / "bare_and_scoped",
+        manifest=UV_PYPROJECT + '\n[tool.pytest.ini_options]\naddopts = ["--cov", "--cov=src"]\n',
+    )
+    warnings = []
+    assert coverage_mode(inspect_project(bare_and_scoped), warnings) == "scoped"
+    assert any("Pytest addopts sets unscoped --cov" in w for w in warnings)
+
+    empty_eq = _uv_repo(
+        tmp_path / "empty_eq",
+        manifest=UV_PYPROJECT + '\n[tool.pytest.ini_options]\naddopts = ["--cov="]\n',
+    )
+    warnings = []
+    assert coverage_mode(inspect_project(empty_eq), warnings) == "scoped"
+    assert any("Pytest addopts sets unscoped --cov" in w for w in warnings)
+
+    no_cov = _uv_repo(
+        tmp_path / "no_cov",
+        manifest=UV_PYPROJECT
+        + '\n[tool.pytest.ini_options]\naddopts = ["--cov=src", "--no-cov"]\n',
+    )
+    warnings = []
+    assert coverage_mode(inspect_project(no_cov), warnings) == "scoped"
+    assert any("--no-cov" in w for w in warnings)
+
+
+def test_coverage_py_first_active_file_precedence_and_coveragerc_toml(tmp_path):
+    scoped_manifest = UV_PYPROJECT + '\n[tool.coverage.run]\nsource = ["src"]\n'
+
+    for label, content in (
+        ("toml_run", '[run]\nsource = ["app"]\n'),
+        ("toml_tool_run", '[tool.coverage.run]\nsource = ["app"]\n'),
+    ):
+        repo = _uv_repo(tmp_path / label)
+        (repo / ".coveragerc.toml").write_text(content)
+        warnings: list[str] = []
+        assert coverage_mode(inspect_project(repo), warnings) == "bare"
+        assert warnings == []
+
+    unscoped_toml = _uv_repo(tmp_path / "toml_unscoped")
+    (unscoped_toml / ".coveragerc.toml").write_text("[run]\nbranch = true\n")
+    warnings = []
+    assert coverage_mode(inspect_project(unscoped_toml), warnings) == "bare"
+    assert any("Preserved bare --cov for .coveragerc.toml [run]" in w for w in warnings)
+
+    bad_toml = _uv_repo(tmp_path / "toml_bad")
+    (bad_toml / ".coveragerc.toml").write_text("[run\nsource = 1\n")
+    warnings = []
+    assert coverage_mode(inspect_project(bad_toml), warnings) == "bare"
+    assert any("Could not parse .coveragerc.toml" in w for w in warnings)
+
+    non_dict_toml = _uv_repo(tmp_path / "toml_non_dict")
+    (non_dict_toml / ".coveragerc.toml").write_text('run = "bad"\n')
+    warnings = []
+    assert coverage_mode(inspect_project(non_dict_toml), warnings) == "bare"
+    assert any("Invalid [run] in .coveragerc.toml" in w for w in warnings)
+
+    for label, filename, content in (
+        ("toml_report_only", ".coveragerc.toml", "[report]\nshow_missing = true\n"),
+        ("rc_report_only", ".coveragerc", "[report]\nshow_missing = true\n"),
+        ("setup_cfg_report_only", "setup.cfg", "[coverage:report]\nshow_missing = true\n"),
+        ("tox_ini_report_only", "tox.ini", "[coverage:report]\nshow_missing = true\n"),
+    ):
+        repo = _uv_repo(tmp_path / label, manifest=scoped_manifest)
+        (repo / filename).write_text(content)
+        warnings = []
+        assert coverage_mode(inspect_project(repo), warnings) == "scoped"
+        assert warnings == []

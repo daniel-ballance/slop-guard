@@ -537,3 +537,21 @@ def test_end_to_end_subprocess_coverage_regression(tmp_path):
     assert isinstance(details, dict)
     assert details["measured"] == [1, 2, 3]
     assert details["missed"] == []
+
+
+def test_python_source_roots_exclude_paths_replace_defaults_and_normalize(tmp_path):
+    empty_excl = tmp_path / "empty_excl"
+    (empty_excl / "migrations").mkdir(parents=True)
+    (empty_excl / "migrations/__init__.py").write_text("REV = 1\n")
+    (empty_excl / "pyproject.toml").write_text(UV_PYPROJECT)
+    (empty_excl / POLICY).write_text("[python]\nexclude_paths = []\n")
+    assert python_source_roots(inspect_project(empty_excl)) == ("migrations",)
+
+    norm_excl = tmp_path / "norm_excl"
+    (norm_excl / "orders").mkdir(parents=True)
+    (norm_excl / "orders/__init__.py").write_text("X = 1\n")
+    (norm_excl / "legacy").mkdir()
+    (norm_excl / "legacy/__init__.py").write_text("Y = 2\n")
+    (norm_excl / "pyproject.toml").write_text(UV_PYPROJECT)
+    (norm_excl / POLICY).write_text('[python]\nexclude_paths = ["./legacy/"]\n')
+    assert python_source_roots(inspect_project(norm_excl)) == ("orders",)
