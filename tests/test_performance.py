@@ -202,7 +202,9 @@ def test_area_size_counts_untracked_staged_and_deleted_files(tmp_path):
     assert footprint(project, "ts", "HEAD")["lines"]["tests"] == 1
 
 
-def test_failed_runner_replays_only_its_own_partial_timings(tmp_path):
+def test_failed_runner_replays_only_its_own_partial_timings(tmp_path, monkeypatch):
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
+    monkeypatch.delenv("GITHUB_RUN_ATTEMPT", raising=False)
     _git(tmp_path, "init")
     _git(
         tmp_path,
