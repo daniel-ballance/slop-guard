@@ -12,6 +12,7 @@ import {
   loadConfig,
   type SlopGuardConfig,
 } from "./config.ts";
+import { REMOVED_RULES } from "./config-defaults.ts";
 import { diskExclusions } from "./files-visibility.ts";
 import { discoverFilesOnDisk } from "./files.ts";
 import { isGitRepo } from "./git.ts";
@@ -42,6 +43,7 @@ export interface DoctorReport {
   readonly unsupportedFiles: readonly string[];
   readonly uncoveredRoots: readonly string[];
   readonly unscannedCodeFiles: readonly string[];
+  readonly warnings: readonly string[];
   readonly waiverCount: number;
   readonly availableTools: Readonly<Record<string, string | null>>;
 }
@@ -103,6 +105,16 @@ export function uncoveredRoots(config: SlopGuardConfig): string[] {
   );
 }
 
+function removedRuleWarnings(config: SlopGuardConfig): string[] {
+  return [...new Set(config.disabledRules)]
+    .filter((rule) => REMOVED_RULES.has(rule))
+    .toSorted()
+    .map(
+      (rule) =>
+        `Removed rule '${rule}' in disabled_rules; remove this entry. Shim retirement checks still apply.`,
+    );
+}
+
 /**
  * Inspect repository layout, workspaces, roles, uncovered extensions, and local toolchain availability.
  */
@@ -120,6 +132,7 @@ export function runDoctor(root: string): DoctorReport {
   const ancestorPolicyRoot = fs.existsSync(path.join(root, "slop-guard.toml"))
     ? null
     : findAncestorPolicyRoot(root);
+  const warnings = removedRuleWarnings(config);
   const tools: Record<string, string | null> = {};
   for (const tool of INSPECTED_TOOLS) {
     tools[tool] = findExecutable(tool, root);
@@ -155,6 +168,7 @@ export function runDoctor(root: string): DoctorReport {
     unsupportedFiles: discovered.unsupportedFiles,
     uncoveredRoots: uncoveredRoots(config),
     unscannedCodeFiles,
+    warnings,
     waiverCount: config.waivers.length,
     availableTools: tools,
   };

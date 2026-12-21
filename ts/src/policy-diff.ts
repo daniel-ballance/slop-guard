@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { weakenedShimPaths } from "./checks/shim-metadata.ts";
+import { GENERATED_TASK_RUNNER } from "./config-defaults.ts";
 import { diskReader } from "./config-paths.ts";
 import { loadConfig, type LayerRule, type SlopGuardConfig } from "./config.ts";
 import { gitDiffChangedPaths, gitShowOptionalAtCommit, listGitTreeFiles } from "./git.ts";
@@ -153,8 +154,17 @@ function diffVerification(base: Verification, head: Verification): string[] {
     weakenings.push(
       `verification.mutation_score lowered ${String(base.score)} -> ${String(head.score)}`,
     );
-  if (base.runner.length && JSON.stringify(head.runner) !== JSON.stringify(base.runner))
-    weakenings.push(`verification.runner ${head.runner.length ? "changed" : "removed"}`);
+  if (base.runner.length && JSON.stringify(head.runner) !== JSON.stringify(base.runner)) {
+    if (!head.runner.length) {
+      weakenings.push("verification.runner removed");
+    } else if (JSON.stringify(head.runner) === JSON.stringify(GENERATED_TASK_RUNNER)) {
+      weakenings.push(
+        "verification.runner changed (target: verification/run-guard; review launcher and tasks)",
+      );
+    } else {
+      weakenings.push("verification.runner changed");
+    }
+  }
   const headAreas = new Map(head.areas.map((a) => [a.id, a]));
   for (const area of base.areas) {
     const next = headAreas.get(area.id);

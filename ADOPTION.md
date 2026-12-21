@@ -479,6 +479,17 @@ mobile = "The application ships only a desktop web client."
 
 Selectable packages include core, Python, TS, library, API, React, browser, database, worker, CLI, agent, mobile, domain, formal and operations. Use lowercase IDs. Discovery uses files and declared root dependencies. Confirm inferred and unselected packages for each workspace. Scope is advisory and cannot disable any engine check. Critical protocols and algorithms need an explicit owner decision before modelling or proving them.
 
+## Migrate legacy `pyproject.toml` policy
+
+Repositories that still store `[tool.slop-guard]` or `[tool.slop-guard-verification]` in `pyproject.toml` can relocate them cleanly to `slop-guard.toml` without executing project code:
+
+```bash
+guard migrate . --plan
+guard migrate .
+```
+
+`guard migrate` preserves unrelated `pyproject.toml` tables, comments, blank lines, and line endings, keeps existing `[ts]` tables in `slop-guard.toml`, adds `"slop-guard.toml"` only when `allowed_tool_configs` was explicitly declared, and removes retired rules such as `shim-budget-exceeded` from `disabled_rules` with a warning. Pass `--tasks` (`guard migrate . --tasks --plan`) to also convert a compatible locked pytest runner to `verification/run-guard` and `verification/guard-tasks.toml` (setting `always_run_suite = true` to preserve direct-runner behavior on checks-only plans). Opaque custom scripts, missing check/report bindings, and competing policies are rejected with exit 2 and zero writes.
+
 ## Maintain the setup
 
 Use a new reviewed launcher and run `guard upgrade --plan` before `guard upgrade`. The command can refresh the pin and add producer jobs to an unmodified generated workflow. It preserves custom workflows and refuses automatic removal of producer jobs. Review old static-only workflows separately. Re-run the acceptance and rejection cases, require fresh CI evidence and inspect semantic weakening notices.

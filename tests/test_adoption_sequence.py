@@ -9,7 +9,7 @@ import tomllib
 import pytest
 from adoption_fixtures import justify
 
-from slop_guard.adoption import provision, replay, sequence
+from slop_guard.adoption import adapter, provision, replay, sequence
 from slop_guard.adoption.assessment import assess
 from slop_guard.adoption.cli import main
 from slop_guard.adoption.coverage_migrate import includes_tasks
@@ -345,3 +345,15 @@ def test_full_adoption_proves_receipt_and_lock_rejections(tmp_path, capsys):
     scripts = root / "verification/check-local"
     scripts.write_text("pass\n")
     assert "supply" not in _call(capsys, root, "audit")["adoption"]["local_controls"]
+
+
+def test_adapter_always_run_suite_validation_and_step_ordering():
+    with pytest.raises(TypeError, match="always_run_suite"):
+        adapter.prepare_commands({"always_run_suite": "yes"}, "python")
+    settings = {"suite": ["pytest"], "always_run_suite": True, "checks": {"lint": ["ruff"]}}
+    checks_only = {"engine": "python", "reports": ["checks.xml"], "checks": ["lint"]}
+    steps = list(adapter._steps(checks_only, settings))
+    assert [phase for phase, _ in steps] == ["suite", "check.lint"]
+    with_junit = {"engine": "python", "reports": ["junit.xml", "checks.xml"], "checks": ["lint"]}
+    junit_steps = list(adapter._steps(with_junit, settings))
+    assert [phase for phase, _ in junit_steps].count("suite") == 1

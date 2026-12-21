@@ -16,6 +16,7 @@ from slop_guard.defaults import (
     DEFAULT_EXCLUDE_PATHS,
     DEFAULT_PROTECTED_PATHS,
     GLOBAL_EXCLUDED_SEGMENTS,
+    REMOVED_RULES,
 )
 from slop_guard.discovery import (
     Layout,
@@ -35,6 +36,7 @@ __all__ = [
     "DEFAULT_EXCLUDE_PATHS",
     "DEFAULT_PROTECTED_PATHS",
     "GLOBAL_EXCLUDED_SEGMENTS",
+    "REMOVED_RULES",
     "ParseContext",
     "SlopGuardConfig",
     "Waiver",

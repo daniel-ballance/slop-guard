@@ -34,7 +34,7 @@ def valid_argument(value: object) -> bool:
 
 
 def prepare_commands(settings: dict, engine: str) -> list[list[str]]:
-    for flag in ("reuse_preparation", "reuse_checks"):
+    for flag in ("reuse_preparation", "reuse_checks", "always_run_suite"):
         if not isinstance(settings.get(flag, False), bool):
             msg = f"Use true or false for [{engine}] {flag} in {TASKS}."
             raise TypeError(msg)
@@ -158,7 +158,7 @@ def _steps(plan: dict, settings: dict) -> Iterator[tuple[str, object]]:
         yield "setup", settings["setup"]
     early, post, ci_group = _partition_checks(plan, settings)
     yield from early
-    if "junit.xml" in required or "coverage.info" in required:
+    if "junit.xml" in required or "coverage.info" in required or settings.get("always_run_suite"):
         yield "suite", settings.get("suite")
     if "coverage.info" in required and "coverage.info" in settings.get("reports", {}):
         yield "report.coverage.info", settings["reports"]["coverage.info"]

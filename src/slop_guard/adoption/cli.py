@@ -4,12 +4,14 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Never, TypedDict
+from typing import TypedDict
 
 from slop_guard.adoption import SCHEMA_VERSION, audit, performance, rule_runner
-from slop_guard.adoption.assessment import CATALOG, assess
+from slop_guard.adoption.arguments import DAILY, build_parser
+from slop_guard.adoption.assessment import assess
 from slop_guard.adoption.engines import Reports, run, run_profile
 from slop_guard.adoption.inventory import Project, inspect_project
+from slop_guard.adoption.migrate import apply_migration, plan_migration
 from slop_guard.adoption.progress import Progress, next_task, progress, summary, task_lines
 from slop_guard.adoption.replay import probe_receipts
 from slop_guard.adoption.sequence import Sequence, guidance, result
@@ -19,23 +21,7 @@ from slop_guard.cli import resolve_root
 from slop_guard.git import GitTrustError
 from slop_guard.requirements import known_profiles
 
-COMMANDS = {
-    "assess": "Inspect project capabilities and static findings without running project code.",
-    "adopt": "Create policy. Use --full for executable adoption and --plan to preview.",
-    "resume": "Resume full adoption, run project checks and replay in a clean checkout.",
-    "status": "Reconstruct adoption state. Pass --base to replay full receipts.",
-    "next": "Show the next task, acceptance test and negative fixture.",
-    "audit": "Check current policy and independently replay full receipts.",
-    "upgrade": "Update the pin and jobs in an unmodified generated workflow.",
-    "new": "Create a small Python, TypeScript or mixed starter in a new directory.",
-    "check": "Run static checks for every detected engine.",
-    "plan": "Show evidence required for the change.",
-    "verify": "Execute project runners. Use an isolated environment.",
-    "evidence": "Replay receipts without executing the project.",
-    "rules": rule_runner.DESCRIPTION,
-}
 INPUT_ERROR = 2
-DAILY = {"check", "plan", "verify", "evidence"}
 
 
 class Payload(TypedDict, total=False):
@@ -55,69 +41,6 @@ class Payload(TypedDict, total=False):
     stage: str
     milestones: list[str]
     resume: str
-
-
-class Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> Never:
-        raise ValueError(message)
-
-
-def _target(command: argparse.ArgumentParser, name: str) -> None:
-    if name == "new":
-        command.add_argument("path")
-        for flag in ("python", "ts", "api", "postgres"):
-            command.add_argument("--" + flag, action="store_true")
-    else:
-        command.add_argument("path", nargs="?", default=".")
-
-
-def _adopt_options(command: argparse.ArgumentParser, name: str) -> None:
-    command.add_argument("--plan", "--dry-run", action="store_true")
-    command.add_argument("--github", action="store_true")
-    command.add_argument("--agents", action="store_true", help="Create AGENTS.md if absent.")
-    command.add_argument("--tasks", action="store_true", help="Add the named-check runner.")
-    command.add_argument("--owner")
-    command.add_argument("--profile", choices=("strict", "integrity"), default="strict")
-    if name == "adopt":
-        command.add_argument(
-            "--full",
-            action="store_true",
-            help="Run project checks and replay. Use an isolated environment.",
-        )
-
-
-def _parser() -> Parser:
-    parser = Parser(prog="guard", description="Use guard python or guard ts for engine options.")
-    sub = parser.add_subparsers(dest="command", required=True)
-    for name, description in COMMANDS.items():
-        if name == "rules":
-            sub.add_parser(name, help=description, description=description, add_help=False)
-            continue
-        command = sub.add_parser(name, help=description, description=description)
-        _target(command, name)
-        command.add_argument("--json", action="store_true")
-        if name != "new":
-            command.add_argument("--base", help="Git base. Verification defaults to origin/main.")
-        if name in {"verify", "evidence", "status", "audit", "next", "adopt", "resume"}:
-            command.add_argument("--receipts", type=Path, help="Existing external directory.")
-        if name in {"verify", "evidence", "plan"}:
-            command.add_argument("--full", action="store_true")
-            group = command.add_mutually_exclusive_group()
-            group.add_argument(
-                "--nightly", action="store_true", help="Full plus named nightly checks."
-            )
-            group.add_argument("--profile")
-        if name not in DAILY and name != "new":
-            command.add_argument(
-                "--package", action="append", default=[], help="Add a project capability package."
-            )
-        if name in {"adopt", "resume", "upgrade", "new"}:
-            _adopt_options(command, name)
-        if name == "audit":
-            audit.add_options(command)
-        if name == "next":
-            command.add_argument("--after", choices=[item.id for item in CATALOG])
-    return parser
 
 
 def _daily(project: Project, args: argparse.Namespace) -> tuple[int, Reports]:
@@ -228,10 +151,25 @@ def _sequence(project: Project, args: argparse.Namespace) -> tuple[int, Payload]
     )
 
 
+def _migrate(project: Project, args: argparse.Namespace) -> Payload:
+    changes = plan_migration(project, tasks=args.tasks)
+    return {
+        "actions": apply_migration(project.root, changes, preview=args.plan),
+        "warnings": changes.warnings,
+        "preview": args.plan,
+    }
+
+
 def _dispatch(args: argparse.Namespace) -> tuple[int, Payload]:
     if args.command == "new":
         return 0, _new(args)
     project = inspect_project(resolve_root(args.path), tuple(getattr(args, "package", [])))
+    if args.command == "migrate":
+        payload = _migrate(project, args)
+        if payload.get("actions", []) and not args.plan:
+            project = inspect_project(project.root)
+        payload["engines"] = project.engines
+        return 0, payload
     if args.command == "resume" or (args.command == "adopt" and args.full):
         code, payload = _sequence(project, args)
         if payload.get("actions", []) and not args.plan:
@@ -321,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     if args and args[0] == "rules":
         return rule_runner.main(args[1:])
     try:
-        parsed = _parser().parse_args(args)
+        parsed = build_parser().parse_args(args)
         code, data = _dispatch(parsed)
         data.update(schema_version=SCHEMA_VERSION, command=parsed.command, ok=code == 0)
         output = json.dumps(data, indent=2) if parsed.json else _render(data)

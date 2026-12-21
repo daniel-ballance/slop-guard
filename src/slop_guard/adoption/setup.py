@@ -19,8 +19,13 @@ from slop_guard.adoption.interfaces import CONSUMER, Distribution, distributions
 from slop_guard.adoption.inventory import POLICY, WORKFLOW, Project, file_at, read, table
 from slop_guard.adoption.runtime import launcher
 from slop_guard.adoption.stacks import measured
+from slop_guard.adoption.taskfiles import (
+    legacy_migration_hint,
+    render_tasks,
+)
 from slop_guard.adoption.workflow import github, owners
 from slop_guard.defaults import ROOT_TOOL_CONFIGS
+from slop_guard.requirements import GENERATED_TASK_RUNNER
 
 
 @dataclass(frozen=True)
@@ -91,15 +96,7 @@ def _preview(project: Project, engine: str, profile: str, warnings: list[str]) -
 ADAPTER = launchers.ADAPTER
 PREVIOUS_ADAPTER = launchers.PREVIOUS_ADAPTER
 LEGACY_ADAPTER = launchers.LEGACY_ADAPTER
-TASK_RUNNER = ["uv", "run", "--no-project", "--python", "3.12", "python", "-I", ADAPTER]
-
-
-def _task_file(runners: dict[str, list[str]], specs: dict[str, Distribution]) -> str:
-    return "\n".join(
-        f"[{engine}]\nsuite = {json.dumps(suite)}\n\n[{engine}.checks]\n"
-        f"{specs[engine].task() if engine in specs else ''}\n[{engine}.reports]\n"
-        for engine, suite in runners.items()
-    )
+TASK_RUNNER = list(GENERATED_TASK_RUNNER)
 
 
 def generated_adapter(root: Path) -> bool:
@@ -168,8 +165,8 @@ def _tasks(
             project, TASK_RUNNER, changes.contents, changes.warnings, roots
         )
         return runners
-    base_tasks = _task_file(runners, {})
-    proposed = {ADAPTER: launcher("runner"), TASKS: _task_file(runners, specs)}
+    base_tasks = render_tasks(runners, {})
+    proposed = {ADAPTER: launcher("runner"), TASKS: render_tasks(runners, specs)}
     if specs:
         proposed[CONSUMER] = launcher("installed")
     edits = {}
@@ -242,6 +239,8 @@ def _configure(project: Project, options: Options, changes: Changes) -> set[str]
     }
     roots = cov.preview_roots(previews.get("python", ""))
     specs = _compatible(project, original, changes)
+    if hint := legacy_migration_hint(project, specs, tasks=options.tasks, upgrade=options.upgrade):
+        changes.warnings.append(hint)
     runners = _tasks(project, options, changes, specs, roots)
     for engine in project.engines:
         addition = previews[engine]

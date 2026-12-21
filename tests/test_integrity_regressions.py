@@ -6,9 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from slop_guard.adoption import assessment, provision
+from slop_guard.adoption.inventory import active_disabled_rules, inspect_project
+from slop_guard.adoption.setup import TASK_RUNNER
 from slop_guard.checks import check_test_file
 from slop_guard.cli import main
-from slop_guard.config import SlopGuardConfig, parse_config_text
+from slop_guard.config import REMOVED_RULES, SlopGuardConfig, parse_config_text
+from slop_guard.doctor import run_doctor
 from slop_guard.findings import RULE_CATALOG
 from slop_guard.gates import evaluate_junit_xml, evaluate_mutmut_output
 from slop_guard.scan import scan_repository
@@ -280,3 +284,43 @@ def test_junit_result_skipped(tmp_path):
     report = tmp_path / "results.xml"
     report.write_text('<testsuite><testcase name="x" status="run" result="skipped"/></testsuite>')
     assert "junit-skipped-tests" in {v.rule for v in evaluate_junit_xml(report)[1]}
+
+
+def test_removed_rules_invariants_doctor_warning_and_adoption_handling(tmp_path: Path):
+    assert REMOVED_RULES.isdisjoint(RULE_CATALOG)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (tmp_path / "slop-guard.toml").write_text(
+        '[python]\nsource_roots = ["src"]\nmax_function_loc = 60\n'
+        'disabled_rules = ["shim-budget-exceeded"]\n'
+        f"[python-verification]\nrunner = {json.dumps(TASK_RUNNER)}\n",
+        encoding="utf-8",
+    )
+    report = run_doctor(tmp_path)
+    assert (
+        "Removed rule 'shim-budget-exceeded' in disabled_rules; remove this entry. "
+        "Shim retirement checks still apply."
+    ) in report.warnings
+
+    assert not active_disabled_rules({})
+    assert not active_disabled_rules({"disabled_rules": []})
+    assert not active_disabled_rules({"disabled_rules": ["shim-budget-exceeded"]})
+    assert active_disabled_rules({"disabled_rules": ["max-file-loc"]})
+    assert active_disabled_rules({"disabled_rules": ["shim-budget-exceeded", "unknown"]})
+    assert active_disabled_rules({"disabled_rules": "bad"})
+    assert active_disabled_rules({"disabled_rules": [123]})
+
+    project = inspect_project(tmp_path)
+    assert "shape" in assessment._configured(project, "python")
+    policy_text = (tmp_path / "slop-guard.toml").read_text(encoding="utf-8")
+    tasks_text = '[python]\nsuite = ["pytest"]\n[python.checks]\n[python.reports]\n'
+    _, updated_tasks = provision._extend(project, "python", policy_text, tasks_text, [])
+    assert "challenge.static" in updated_tasks
+
+    (tmp_path / "slop-guard.toml").write_text(
+        policy_text.replace("shim-budget-exceeded", "max-file-loc"), encoding="utf-8"
+    )
+    active_project = inspect_project(tmp_path)
+    assert "shape" not in assessment._configured(active_project, "python")
+    active_report = run_doctor(tmp_path)
+    assert not any("Removed rule" in w for w in active_report.warnings)

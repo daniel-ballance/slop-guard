@@ -16,6 +16,7 @@ from slop_guard.adoption.coverage_scope import (
     scope_pytest_command,
 )
 from slop_guard.adoption.inventory import POLICY, Project, read, table
+from slop_guard.adoption.taskfiles import merge_tasks
 
 _TOML_STRING = r"""(?:"(?:\\.|[^"\\\n])*+"|'[^'\n]*+')"""
 _TOML_STRING_ARRAY = rf"\[(?:\s++|#[^\n]*+|{_TOML_STRING}|,)*+\]"
@@ -177,7 +178,10 @@ def reconcile_tasks(
         migrated, proposal.proposed, allow_cov_drift=True
     ):
         return True, migrated if migrated != original else None
-    return False, None
+    ok, merged = merge_tasks(project, migrated, proposal.proposed)
+    if not ok:
+        return False, None
+    return True, merged if merged != original else None
 
 
 def migrate_existing_tasks(

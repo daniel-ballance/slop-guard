@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { GENERATED_TASK_RUNNER } from "../src/config-defaults.ts";
 import { evaluateCheck } from "../src/index.ts";
 import { capture, commit, repo } from "./policy-repo.ts";
 
@@ -236,4 +237,31 @@ it("reports narrowed layer rules, manifest area removals or parse errors, and un
   expect(evaluateCheck(root, undefined, { baseRef: "HEAD" }).policyWeakenings).toEqual([
     "Could not parse base policy for weakening comparison.",
   ]);
+});
+
+it("annotates verification.runner changes targeting generated verification/run-guard only on exact match", () => {
+  const root = setupRepo();
+  const toTaskRunner = BASE_POLICY.replace(
+    'runner = ["vitest"]',
+    `runner = ${JSON.stringify(GENERATED_TASK_RUNNER)}`,
+  );
+  fs.writeFileSync(path.join(root, "slop-guard.toml"), toTaskRunner);
+  expect(evaluateCheck(root, undefined, { baseRef: "HEAD" }).policyWeakenings).toContain(
+    "verification.runner changed (target: verification/run-guard; review launcher and tasks)",
+  );
+
+  const nearMatch = BASE_POLICY.replace(
+    'runner = ["vitest"]',
+    'runner = ["uv", "run", "python", "verification/run-guard"]',
+  );
+  fs.writeFileSync(path.join(root, "slop-guard.toml"), nearMatch);
+  expect(evaluateCheck(root, undefined, { baseRef: "HEAD" }).policyWeakenings).toContain(
+    "verification.runner changed",
+  );
+
+  const removed = BASE_POLICY.replace('runner = ["vitest"]', "runner = []");
+  fs.writeFileSync(path.join(root, "slop-guard.toml"), removed);
+  expect(evaluateCheck(root, undefined, { baseRef: "HEAD" }).policyWeakenings).toContain(
+    "verification.runner removed",
+  );
 });

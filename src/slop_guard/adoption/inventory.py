@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from slop_guard.adoption.catalogue import Args
 from slop_guard.adoption.stacks import Manager, poetry_environment, select
-from slop_guard.defaults import DEFAULT_EXCLUDE_PATHS
+from slop_guard.defaults import DEFAULT_EXCLUDE_PATHS, REMOVED_RULES
 from slop_guard.discovery import disk_files, is_path_excluded, norm_rel
 from slop_guard.requirements import Verification, parse_verification, with_verification
 
@@ -53,6 +53,16 @@ def table(data: object) -> dict[str, object]:
         msg = "Expected a mapping."
         raise TypeError(msg)
     return data
+
+
+def active_disabled_rules(policy: dict[str, object]) -> bool:
+    """Return True if disabled_rules disables an active rule or is malformed."""
+    disabled = policy.get("disabled_rules")
+    if disabled is None:
+        return False
+    if not isinstance(disabled, list) or not all(isinstance(item, str) for item in disabled):
+        return True
+    return any(rule not in REMOVED_RULES for rule in disabled)
 
 
 def _python_names(*groups: object) -> set[str]:

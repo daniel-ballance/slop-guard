@@ -131,6 +131,8 @@ DEFAULT_DOMAIN_ALLOWED_IMPORTS: tuple[str, ...] = (
     "uuid",
 )
 
+REMOVED_RULES: frozenset[str] = frozenset({"shim-budget-exceeded"})
+
 ALLOWED_CONFIG_KEYS: frozenset[str] = frozenset(
     {
         "allowed_tool_configs",

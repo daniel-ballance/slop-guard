@@ -4,6 +4,16 @@ import re
 from dataclasses import dataclass
 
 _PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+GENERATED_TASK_RUNNER: tuple[str, ...] = (
+    "uv",
+    "run",
+    "--no-project",
+    "--python",
+    "3.12",
+    "python",
+    "-I",
+    "verification/run-guard",
+)
 
 
 @dataclass(frozen=True, slots=True)

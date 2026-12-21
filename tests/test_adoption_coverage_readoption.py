@@ -171,8 +171,19 @@ def test_custom_cov_without_new_installed_check_is_not_clobbered(tmp_path):
         UV_PYPROJECT + '\n[project.scripts]\ndemo = "demo:main"\n[build-system]\nrequires = []\n'
     )
     changes = propose(inspect_project(repo), Options(tasks=True))
-    assert TASKS not in changes.contents
-    assert any(f"Preserved custom {TASKS}" in w for w in changes.warnings)
+    merged = tomllib.loads(changes.contents[TASKS])
+    assert "--cov=demo.core" in merged["python"]["suite"]
+    assert "--cov=src" not in merged["python"]["suite"]
+    assert any(k.startswith("installed.python.") for k in merged["python"]["checks"])
+    assert any("custom or outdated coverage flags" in w for w in changes.warnings)
+
+    incompatible = tasks_text.replace(
+        '"--cov=demo.core"', '"tests/test_demo.py", "--cov=demo.core"'
+    )
+    (repo / TASKS).write_text(incompatible)
+    blocked = propose(inspect_project(repo), Options(tasks=True))
+    assert TASKS not in blocked.contents
+    assert any(f"Preserved custom {TASKS}" in w for w in blocked.warnings)
 
 
 def test_unrewritable_suites_malformed_tasks_and_utf8_legacy_migration(tmp_path):

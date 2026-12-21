@@ -7,7 +7,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from slop_guard.config import SlopGuardConfig, load_config
+from slop_guard.config import REMOVED_RULES, SlopGuardConfig, load_config
 from slop_guard.git import is_git_repo
 
 TOOL_CANDIDATES: tuple[str, ...] = (
@@ -94,6 +94,11 @@ def run_doctor(root: Path, config: SlopGuardConfig | None = None) -> DoctorRepor
         f"No verification area covers all of source root {p}. Unmapped new files will fail "
         "plan/verify until added to an area (or a baseline area)."
         for p in uncovered_roots(resolved)
+    )
+    warnings.extend(
+        f"Removed rule {rule!r} in disabled_rules; remove this entry. "
+        "Shim retirement checks still apply."
+        for rule in sorted(set(resolved.disabled_rules) & REMOVED_RULES)
     )
     return DoctorReport(
         nested_projects=resolved.nested_projects,
