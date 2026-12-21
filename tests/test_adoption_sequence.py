@@ -12,7 +12,7 @@ from adoption_fixtures import justify
 from slop_guard.adoption import provision, replay, sequence
 from slop_guard.adoption.assessment import assess
 from slop_guard.adoption.cli import main
-from slop_guard.adoption.coverage_scope import includes_tasks
+from slop_guard.adoption.coverage_migrate import includes_tasks
 from slop_guard.adoption.engines import Reports
 from slop_guard.adoption.inventory import POLICY, inspect_project
 from slop_guard.adoption.progress import EXTERNAL

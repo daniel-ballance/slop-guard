@@ -9,6 +9,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from slop_guard.adoption import coverage_migrate as cov_migrate
 from slop_guard.adoption import coverage_scope as cov
 from slop_guard.adoption import inventory
 from slop_guard.adoption.adapter import TASKS, valid_argument
@@ -144,13 +145,13 @@ def _suites(
 
 
 def _reconcile_file(
-    project: Project, name: str, proposal: cov.TaskProposal, warnings: list[str]
+    project: Project, name: str, proposal: cov_migrate.TaskProposal, warnings: list[str]
 ) -> tuple[bool, str | None]:
     if name not in project.files:
         return True, proposal.proposed
     original = read(project.root, name)
     if name == TASKS:
-        return cov.reconcile_tasks(project, original, proposal, warnings)
+        return cov_migrate.reconcile_tasks(project, original, proposal, warnings)
     if original == proposal.proposed:
         return True, None
     consumer_hash = "f6e0b76f29a1f5716247f9a8d41473778a564d34216463becb2faed79d701e66"
@@ -169,7 +170,9 @@ def _tasks(
 ) -> dict[str, list[str]]:
     runners = _suites(project, options, changes, roots)
     if not options.tasks and not specs:
-        cov.migrate_existing_tasks(project, TASK_RUNNER, changes.contents, changes.warnings, roots)
+        cov_migrate.migrate_existing_tasks(
+            project, TASK_RUNNER, changes.contents, changes.warnings, roots
+        )
         return runners
     base_tasks = _task_file(runners, {})
     proposed = {ADAPTER: launcher("runner"), TASKS: _task_file(runners, specs)}
@@ -178,7 +181,7 @@ def _tasks(
     edits = {}
     for name, data in proposed.items():
         ok, updated = _reconcile_file(
-            project, name, cov.TaskProposal(data, base_tasks, roots), changes.warnings
+            project, name, cov_migrate.TaskProposal(data, base_tasks, roots), changes.warnings
         )
         if not ok:
             changes.warnings.append(f"Preserved custom {name}. Review the proposed bindings.")
@@ -266,7 +269,7 @@ def _configure(project: Project, options: Options, changes: Changes) -> set[str]
             content += ("\n\n" if content else "") + addition.lstrip("\n")
         if engine in specs and engine in ready:
             content += _installed(project, specs[engine], content, changes)
-    content = cov.migrate_inline_runner(project, content, changes.warnings, roots)
+    content = cov_migrate.migrate_inline_runner(project, content, changes.warnings, roots)
     if content != original:
         tomllib.loads(content)
         changes.contents[POLICY] = content

@@ -1,14 +1,10 @@
-"""Scope Python pytest coverage commands to repository roots and migrate legacy runners."""
+"""Scope Python pytest coverage commands to repository roots."""
 
-import json
-import re
 import tomllib
-from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
-from slop_guard.adoption.adapter import TASKS
-from slop_guard.adoption.coverage_config import coverage_mode, warn_once
-from slop_guard.adoption.inventory import POLICY, Project, read, table
+from slop_guard.adoption.coverage_config import coverage_mode
+from slop_guard.adoption.inventory import Project
 from slop_guard.adoption.stacks import MANAGERS, SUITES
 from slop_guard.defaults import DEFAULT_EXCLUDE_PATHS
 from slop_guard.discovery import detect_source_roots, norm_rel
@@ -19,17 +15,6 @@ _GENERATED_SHAPES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = tuple(
     for suite in SUITES["python"]
     if (full := (*manager.prefix, *suite.command))
 )
-
-_TOML_STRING = r"""(?:"(?:\\.|[^"\\\n])*+"|'[^'\n]*+')"""
-_TOML_STRING_ARRAY = rf"\[(?:\s++|#[^\n]*+|{_TOML_STRING}|,)*+\]"
-_NEXT_TABLE_HEADER = r"""(?m)^[ \t]*\[(?:\[)?[^\s"'\]]"""
-
-
-@dataclass(frozen=True)
-class TaskProposal:
-    proposed: str
-    base_tasks: str
-    roots: object = None
 
 
 def _normalize_one(item: object) -> str:
@@ -99,33 +84,28 @@ def python_source_roots(project: Project, explicit: object = None) -> tuple[str,
         and path != "conftest.py"
         and not path.startswith("test_")
     )
-    if scripts:
-        return normalize_roots(scripts)
-    return ("src",)
+    return normalize_roots(scripts) if scripts else ("src",)
 
 
-def has_bare_cov(command: list[str] | tuple[str, ...]) -> bool:
-    return any(
-        arg == "--cov" and (index + 1 == len(command) or command[index + 1].startswith("-"))
-        for index, arg in enumerate(command)
+def _is_bare_cov(command: list[str] | tuple[str, ...], index: int) -> bool:
+    return command[index] == "--cov" and (
+        index + 1 == len(command) or command[index + 1].startswith("-")
     )
 
 
+def has_bare_cov(command: list[str] | tuple[str, ...]) -> bool:
+    return any(_is_bare_cov(command, index) for index in range(len(command)))
+
+
 def omit_bare_cov(command: list[str] | tuple[str, ...]) -> list[str]:
-    return [
-        arg
-        for index, arg in enumerate(command)
-        if not (
-            arg == "--cov" and (index + 1 == len(command) or command[index + 1].startswith("-"))
-        )
-    ]
+    return [arg for index, arg in enumerate(command) if not _is_bare_cov(command, index)]
 
 
 def scope_pytest_command(command: list[str] | tuple[str, ...], roots: tuple[str, ...]) -> list[str]:
     normalized = normalize_roots(roots)
     scoped: list[str] = []
     for index, arg in enumerate(command):
-        if arg == "--cov" and (index + 1 == len(command) or command[index + 1].startswith("-")):
+        if _is_bare_cov(command, index):
             scoped.extend(f"--cov={root}" for root in normalized)
         else:
             scoped.append(arg)
@@ -146,193 +126,29 @@ def scope_python(
     return scope_pytest_command(command, python_source_roots(project, explicit=roots))
 
 
-def includes_tasks(original: str, proposed: str) -> bool:
-    try:
-        actual = tomllib.loads(original)
-    except tomllib.TOMLDecodeError:
-        return False
-    for engine, suite in tomllib.loads(proposed).items():
-        section = table(actual.get(engine, {}))
-        if section.get("suite") != suite["suite"]:
-            return False
-        commands = table(section.get("checks", {}))
-        if any(commands.get(k) != v for k, v in suite["checks"].items()):
-            return False
-    return True
-
-
-def _bare_cov_warning(location: str, flags: str) -> str:
-    return (
-        f"Preserved {location} with bare --cov. Replace --cov with {flags} so subprocess "
-        "tests do not record temporary files."
-    )
-
-
-def _omit_cov_warning(location: str) -> str:
-    return (
-        f"Preserved {location} with bare --cov. Remove bare --cov because pytest addopts "
-        "already scopes coverage."
-    )
-
-
-def _generated_base(command: list[str] | tuple[str, ...]) -> list[str] | None:
+def generated_parts(
+    command: list[str] | tuple[str, ...],
+) -> tuple[list[str], list[str]] | None:
     for head, tail in _GENERATED_SHAPES:
         if len(command) < len(head) + len(tail):
             continue
         tail_start = len(command) - len(tail)
         if tuple(command[: len(head)]) != head or tuple(command[tail_start:]) != tail:
             continue
-        middle = command[len(head) : tail_start]
+        middle = list(command[len(head) : tail_start])
         if (
             not middle
-            or list(middle) == ["--cov"]
+            or middle == ["--cov"]
             or all(arg.startswith("--cov=") and len(arg) > len("--cov=") for arg in middle)
         ):
-            return [*head, "--cov", *tail]
+            return [*head, "--cov", *tail], middle
     return None
 
 
-def _generated_warning(
-    command: list[str] | tuple[str, ...], desired: list[str], location: str
-) -> str:
-    flags = " ".join(arg for arg in desired if arg == "--cov" or arg.startswith("--cov="))
-    if has_bare_cov(command):
-        return _bare_cov_warning(location, flags) if flags else _omit_cov_warning(location)
-    target = flags or "no --cov flag"
-    return f"Preserved {location} with outdated coverage flags. Update it to match {target}."
-
-
-def _replace_toml_array(
-    text: str, section: str, key: str, old: list[str], new: list[str]
-) -> str | None:
-    before = tomllib.loads(text)
-    section_data = before.get(section)
-    if not isinstance(section_data, dict) or section_data.get(key) != old:
-        return None
-    header_pattern = re.compile(rf"(?m)^[ \t]*\[{re.escape(section)}\][ \t]*(?:#[^\n]*)?$")
-    headers = list(header_pattern.finditer(text))
-    if len(headers) != 1:
-        return None
-    body_start = headers[0].end()
-    next_header = re.search(_NEXT_TABLE_HEADER, text[body_start:])
-    body_end = body_start + next_header.start() if next_header else len(text)
-    body = text[body_start:body_end]
-    key_pattern = re.compile(rf"(?m)^([ \t]*{re.escape(key)}[ \t]*=[ \t]*){_TOML_STRING_ARRAY}")
-    matches = list(key_pattern.finditer(body))
-    if len(matches) != 1:
-        return None
-    match = matches[0]
-    replacement = f"{match.group(1)}{json.dumps(new, ensure_ascii=False)}"
-    updated = text[: body_start + match.start()] + replacement + text[body_start + match.end() :]
-    expected = {**before, section: {**section_data, key: new}}
-    return updated if tomllib.loads(updated) == expected else None
-
-
-def _migration_plan(
-    project: Project,
-    command: list[str] | tuple[str, ...],
-    location: str,
-    warnings: list[str],
-    roots: object = None,
-) -> tuple[list[str] | None, str | None]:
-    if (base := _generated_base(command)) is not None:
-        desired = scope_python(project, base, warnings, roots)
-        if list(command) == desired:
-            return None, None
-        return desired, _generated_warning(command, desired, location)
-    if not has_bare_cov(command):
-        return None, None
-    mode = coverage_mode(project, warnings)
-    if mode == "bare":
-        return None, None
-    if mode == "omit":
-        return None, _omit_cov_warning(location)
-    flags = " ".join(f"--cov={root}" for root in python_source_roots(project, explicit=roots))
-    return None, _bare_cov_warning(location, flags)
-
-
-def migrate_tasks_toml(
-    project: Project, original: str, warnings: list[str], roots: object = None
-) -> str:
-    try:
-        parsed = tomllib.loads(original)
-    except tomllib.TOMLDecodeError:
-        warn_once(warnings, f"Could not parse {TASKS}; preserving bare --cov.")
-        return original
-    section = parsed.get("python")
-    if not isinstance(section, dict):
-        return original
-    suite = section.get("suite")
-    if not isinstance(suite, list) or not all(isinstance(arg, str) for arg in suite):
-        return original
-    target, warning = _migration_plan(project, suite, f"[python] suite in {TASKS}", warnings, roots)
-    if target is not None:
-        updated = _replace_toml_array(original, "python", "suite", suite, target)
-        if updated is not None:
-            return updated
-    if warning is not None:
-        warn_once(warnings, warning)
-    return original
-
-
-def reconcile_tasks(
-    project: Project,
-    original: str,
-    proposal: TaskProposal,
-    warnings: list[str],
-) -> tuple[bool, str | None]:
-    migrated = (
-        migrate_tasks_toml(project, original, warnings, proposal.roots)
-        if "python" in project.engines
-        else original
-    )
-    if migrated == proposal.base_tasks and proposal.proposed != migrated:
-        return True, proposal.proposed
-    if migrated == proposal.proposed or includes_tasks(migrated, proposal.proposed):
-        return True, migrated if migrated != original else None
-    return False, None
-
-
-def migrate_existing_tasks(
-    project: Project,
-    task_runner: list[str],
-    contents: dict[str, str],
-    warnings: list[str],
-    roots: object = None,
-) -> None:
-    if (
-        "python" not in project.engines
-        or TASKS not in project.files
-        or project.verification["python"].runner != tuple(task_runner)
-    ):
-        return
-    original = read(project.root, TASKS)
-    migrated = migrate_tasks_toml(project, original, warnings, roots)
-    if migrated != original:
-        contents[TASKS] = migrated
-
-
-def migrate_inline_runner(
-    project: Project, content: str, warnings: list[str], roots: object = None
-) -> str:
-    if "python" not in project.engines:
-        return content
-    runner = project.verification["python"].runner
-    if not runner:
-        return content
-    table_name = (
-        "[python-verification]"
-        if project.python_policy == POLICY
-        else "[tool.slop-guard-verification]"
-    )
-    location = f"{table_name} runner in {project.python_policy}"
-    target, warning = _migration_plan(project, runner, location, warnings, roots)
-    if target is not None and project.python_policy == POLICY:
-        updated = _replace_toml_array(
-            content, "python-verification", "runner", list(runner), target
-        )
-        if updated is not None:
-            return updated
-    if warning is not None:
-        warn_once(warnings, warning)
-    return content
+def same_generated_suite(actual: object, expected: object) -> bool:
+    if not (isinstance(actual, list) and isinstance(expected, list)):
+        return False
+    if not (all(isinstance(a, str) for a in actual) and all(isinstance(a, str) for a in expected)):
+        return False
+    left, right = generated_parts(actual), generated_parts(expected)
+    return left is not None and right is not None and left[0] == right[0]

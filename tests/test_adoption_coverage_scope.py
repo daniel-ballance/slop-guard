@@ -10,14 +10,16 @@ from pathlib import Path
 
 import pytest
 
-from slop_guard.adoption.coverage_scope import (
+from slop_guard.adoption.coverage_migrate import (
     TaskProposal,
-    has_bare_cov,
     migrate_inline_runner,
     migrate_tasks_toml,
+    reconcile_tasks,
+)
+from slop_guard.adoption.coverage_scope import (
+    has_bare_cov,
     normalize_roots,
     python_source_roots,
-    reconcile_tasks,
     scope_pytest_command,
 )
 from slop_guard.adoption.inventory import POLICY, inspect_project
