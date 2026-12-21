@@ -146,18 +146,27 @@ def test_completion_requires_full_replay_and_required_interface(tmp_path, monkey
         }
     }
     rows = assess(project, reports)
-    assert not progress(project, rows, {})["complete"]
-    assert not progress(project, rows, reports)["complete"]
+    missing_replay = progress(project, rows, {})
+    assert not missing_replay["complete"]
+    assert not missing_replay["local_complete"]
+    no_plan = progress(project, rows, reports)
+    assert not no_plan["complete"]
+    assert not no_plan["local_complete"]
     checks.append(shipped)
-    assert set(progress(project, rows, reports)["actionable"]) == {"composition", "custom-rules"}
+    no_rationale = progress(project, rows, reports)
+    assert set(no_rationale["actionable"]) == {"composition", "custom-rules"}
+    assert not no_rationale["local_complete"]
     justify(tmp_path)
     project = inspect_project(tmp_path)
     result = progress(project, rows, reports)
     assert result["complete"]
+    assert result["local_complete"]
     assert "complete for selected" in str(summary(result))
     assert next_task(rows, result, None) is None
     reports["python"]["ok"] = False
-    assert not progress(project, rows, reports)["complete"]
+    failed = progress(project, rows, reports)
+    assert not failed["complete"]
+    assert not failed["local_complete"]
 
 
 def test_node_bins_and_exports_are_required(tmp_path):
@@ -255,3 +264,79 @@ def test_manifest_binding_preserves_custom_installed_command_and_requires_eviden
         "observed": {"checks": {"cases": [spec.check]}},
     }
     assert interfaces(current, {"python": report})[0]["verified"]
+
+
+def _interface_reports(mode: str, checks: list[str], shipped: str) -> Reports:
+    additions = {
+        "unbound": ([shipped], [shipped]),
+        "verified": ([shipped], [shipped]),
+        "mixed_one_unverified": ([shipped], [shipped]),
+        "observed_only": ([], [shipped]),
+        "planned_only": ([shipped], []),
+        "wrong_digest": (["installed.python.000000000000"], ["installed.python.000000000000"]),
+    }
+    plan_extra, case_extra = additions[mode]
+    reports: Reports = {
+        "python": {
+            "ok": True,
+            "plan": {"checks": [*checks, *plan_extra], "tests": []},
+            "observed": {"checks": {"cases": [*checks, *case_extra]}},
+        }
+    }
+    if mode == "mixed_one_unverified":
+        reports["ts"] = {
+            "ok": True,
+            "plan": {"checks": list(checks), "tests": []},
+            "observed": {"checks": {"cases": list(checks)}},
+        }
+    return reports
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("unbound", False),
+        ("observed_only", False),
+        ("planned_only", False),
+        ("wrong_digest", False),
+        ("mixed_one_unverified", False),
+        ("verified", True),
+    ],
+)
+def test_local_complete_requires_every_shipped_interface_verified(
+    tmp_path, monkeypatch, mode, expected
+):
+    monkeypatch.setattr(
+        "slop_guard.adoption.assessment.challenged",
+        lambda *_: dict.fromkeys(("types", "history", "duplication", "ci"), "tested"),
+    )
+    _package(tmp_path)
+    mixed = mode == "mixed_one_unverified"
+    if mode != "unbound":
+        apply(tmp_path, propose(inspect_project(tmp_path), Options()), preview=False)
+    if mixed:
+        (tmp_path / "package.json").write_text(
+            json.dumps(
+                {"name": "@example/parcel", "bin": "bin.mjs", "exports": {".": "./index.js"}}
+            )
+        )
+    justify(tmp_path)
+    if mixed:
+        manifest = tmp_path / "verification/guard-rules.toml"
+        manifest.write_text(
+            manifest.read_text()
+            + "[ts.rationale]\n"
+            + 'composition={source="package.json", evidence="name", '
+            + 'reason="Keep TypeScript entry points separated from dev scripts"}\n'
+            + 'custom-rules={source="package.json", evidence="bin", '
+            + 'reason="Keep the declared CLI bin contract explicit"}\n'
+        )
+    project = inspect_project(tmp_path)
+    checks = ["adoption." + str(row["id"]) for row in assess(project, {}) if row["selected"]]
+    reports = _interface_reports(mode, checks, distributions(project)["python"].check)
+    state = progress(project, assess(project, reports), reports)
+    assert state["replay_passed"] is True
+    assert state["actionable"] == []
+    assert state["rationale_needed"] == {}
+    assert state["local_complete"] is expected
+    assert state["complete"] is expected

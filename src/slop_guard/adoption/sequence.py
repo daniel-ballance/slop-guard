@@ -324,7 +324,7 @@ def guidance(stage: str, resume: str, task: dict[str, object] | None) -> list[st
     if stage == "complete":
         return ["Selected evidence complete. Confirm hosted enforcement separately."]
     if stage == "external":
-        return ["Only external decisions remain. Report each outstanding dependency."]
+        return ["Report each deferred item and identify who can resolve it."]
     lines = [f"Resume  {resume}"]
     if task is not None:
         if task.get("recipe"):

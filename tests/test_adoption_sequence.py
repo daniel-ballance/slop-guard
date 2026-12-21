@@ -296,12 +296,14 @@ def test_terminal_states_require_real_evidence(tmp_path, stage):
     assert task["rationale_needed"]
     assert not task["checks"]
     assert not state["complete"]
+    assert not state["local_complete"]
     justify(tmp_path)
     project = inspect_project(tmp_path)
     workflow.stage = "verified"
     state, task = result(project, workflow)
     assert workflow.stage == stage
     assert state["complete"] is (stage == "complete")
+    assert state["local_complete"] is (stage in {"external", "complete"})
     assert not state["actionable"]
     assert guidance(stage, "guard resume", task)
     assert floors(project, reports) is None
