@@ -1,24 +1,23 @@
-"""Try project-authored check scripts against disabled checks and a neutral rename."""
+"""Require negative scripts to depend on their positive checks before crediting a pair."""
 
-import re
 import subprocess
-import sys
 import tempfile
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from slop_guard.adoption import fresh, preparation, scripts
+from slop_guard.adoption import fresh, scripts
 from slop_guard.adoption.adapter import TASKS
 from slop_guard.adoption.budgets import MANIFEST
-from slop_guard.adoption.inventory import Project, file_at, read, table
-from slop_guard.adoption.local import CheckError, FailureKind, prepare
-from slop_guard.adoption.prepared import checkout, snapshot
-from slop_guard.git import git_top_level
+from slop_guard.adoption.engines import Reports
+from slop_guard.adoption.interfaces import _reported
+from slop_guard.adoption.inventory import Project, file_at
+from slop_guard.adoption.local import CheckError, FailureKind
+from slop_guard.adoption.rules import command, settings_for
+from slop_guard.adoption.scripts import checks_for
 
 KEY = "scripts"
+NAME = "challenge." + KEY
 TIMEOUT = 600
-MAX_SINGLE = 3
 
 
 @dataclass(frozen=True)
@@ -28,13 +27,8 @@ class Pair:
     negative: list[str]
 
 
-def _command(value: object) -> bool:
+def valid(value: object) -> bool:
     return isinstance(value, list) and bool(value) and all(isinstance(a, str) for a in value)
-
-
-def checks_for(project: Project, engine: str) -> dict:
-    tasks = tomllib.loads(read(project.root, TASKS))
-    return table(table(tasks.get(engine, {})).get("checks", {}))
 
 
 def pairs(project: Project, checks: dict) -> list[Pair]:
@@ -46,8 +40,8 @@ def pairs(project: Project, checks: dict) -> list[Pair]:
             and name.endswith(".negative")
             and isinstance(good, list)
             and isinstance(bad, list)
-            and _command(good)
-            and _command(bad)
+            and valid(good)
+            and valid(bad)
             and not scripts.GENERATED.intersection(bad)
             and scripts.files(project, bad)
         ):
@@ -56,15 +50,38 @@ def pairs(project: Project, checks: dict) -> list[Pair]:
     return found
 
 
-def applicable(project: Project, engine: str, checks: dict) -> bool:
-    return bool(pairs(project, checks) or scripts.findings(project, engine, checks))
+def _named(project: Project, engine: str) -> list[scripts.Named]:
+    return scripts.named(project, engine, settings_for(project, engine).get("probe", []))
 
 
-def _run(root: Path, args: list[str]) -> int:
+def bind(project: Project, engine: str, commands: dict, existing: dict) -> None:
+    checks = {**existing, **commands}
+    if (
+        pairs(project, checks)
+        or scripts.findings(project, engine, checks)
+        or _named(project, engine)
+    ):
+        commands[NAME] = command(engine, NAME)
+
+
+def untried(project: Project, reports: Reports) -> set[str]:
+    missing = set()
+    for engine in project.engines if TASKS in project.files else ():
+        checks = checks_for(project, engine)
+        areas = project.verification[engine].areas
+        required = any(NAME in a.checks for a in areas if "." in a.paths)
+        ran = checks.get(NAME) == command(engine, NAME) and _reported(reports.get(engine, {}), NAME)
+        if not (required and ran):
+            missing.update(pair.key for pair in pairs(project, checks))
+            missing.update(row.key for row in _named(project, engine))
+    return missing
+
+
+def passes(root: Path, args: list[str]) -> bool:
     try:
-        return fresh.execute(root, args, TIMEOUT, KEY).returncode
+        return fresh.execute(root, args, TIMEOUT, KEY).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
-        return 1
+        return False
 
 
 def _disabled(project: Project, pair: Pair, checks: dict) -> set[str]:
@@ -94,7 +111,7 @@ def _isolated(project: Project, pair: Pair) -> bool:
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(file_at(project.root, name).read_bytes())
-        return _run(root, pair.negative) == 0
+        return passes(root, pair.negative)
 
 
 def _negative(project: Project, root: Path, pair: Pair, checks: dict) -> str:
@@ -111,7 +128,7 @@ def _negative(project: Project, root: Path, pair: Pair, checks: dict) -> str:
     try:
         for name in originals:
             file_at(root, name).write_bytes(b"")
-        passed = _run(root, pair.negative) == 0
+        passed = passes(root, pair.negative)
     finally:
         for name, content in originals.items():
             file_at(root, name).write_bytes(content)
@@ -123,7 +140,7 @@ def _negative(project: Project, root: Path, pair: Pair, checks: dict) -> str:
     )
 
 
-def _negatives(project: Project, root: Path, found: list[Pair], checks: dict) -> None:
+def negatives(project: Project, root: Path, found: list[Pair], checks: dict) -> None:
     problems = [note for pair in found if (note := _negative(project, root, pair, checks))]
     if problems:
         msg = (
@@ -134,109 +151,3 @@ def _negatives(project: Project, root: Path, found: list[Pair], checks: dict) ->
             f"the pair with a declared check and probe in {MANIFEST}."
         )
         raise CheckError(FailureKind.DISCONNECTED_NEGATIVE, msg)
-
-
-def _affected(project: Project, checks: dict, quoted: list[scripts.Quote]) -> dict[str, list[str]]:
-    flagged = {row.script for row in quoted}
-    result = {}
-    for name, argv in sorted(checks.items()):
-        if not _command(argv) or scripts.GENERATED.intersection(argv):
-            continue
-        named = scripts.files(project, argv)
-        texts = [scripts.text_of(project, item) for item in named]
-        if flagged.intersection(named) or any(
-            scripts.mentions(text, script) for text in texts for script in flagged
-        ):
-            result[name] = list(argv)
-    return result
-
-
-def _renamed(text: str, names: set[str], engine: str) -> str | None:
-    for name in sorted(names):
-        updated = name + ("_renamed" if engine == "python" else "Renamed")
-        if re.search(rf"(?<![\w$]){re.escape(updated)}(?![\w$])", text):
-            return None
-        text = re.sub(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", updated, text)
-    return text
-
-
-def _attempt(
-    root: Path, engine: str, case: dict, edits: dict[str, set[str]], affected: dict
-) -> list[str] | None:
-    originals = {name: file_at(root, name).read_text(encoding="utf-8") for name in edits}
-    try:
-        for name, names in edits.items():
-            updated = _renamed(originals[name], names, engine)
-            if updated is None or updated == originals[name]:
-                return None
-            file_at(root, name).write_text(updated, encoding="utf-8")
-        timeout = case.get("timeout_s", fresh.DEFAULT_TIMEOUT)
-        if fresh.execute(root, case["argv"], timeout, KEY).returncode:
-            return None
-        return [name for name, argv in affected.items() if _run(root, argv)]
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    finally:
-        for name, content in originals.items():
-            file_at(root, name).write_text(content, encoding="utf-8")
-
-
-def _renames(
-    root: Path, engine: str, case: dict, quoted: list[scripts.Quote], affected: dict
-) -> None:
-    edits: dict[str, set[str]] = {}
-    for row in quoted:
-        edits.setdefault(row.source, set()).add(row.name)
-    single = [{src: {name}} for src, names in sorted(edits.items()) for name in sorted(names)]
-    conclusive = False
-    for trial in [edits, *single[:MAX_SINGLE]]:
-        failed = _attempt(root, engine, case, trial, affected)
-        if failed is None:
-            continue
-        conclusive = True
-        broken = [name for name in failed if not _run(root, affected[name])]
-        if broken:
-            names = sorted({name for group in trial.values() for name in group})
-            example = next(row for row in quoted if row.name in names)
-            msg = (
-                f"Brittle check {', '.join(broken)}. After renaming local {names} in "
-                f"{', '.join(sorted(trial))} the project's CI still passed in a disposable "
-                f"copy, but these checks failed. {example.script} quotes {example.literal!r}. "
-                "Match the expression without the local name, capture the name with a "
-                f"pattern, or declare the edit as a probe with {{{{id}}}} in {MANIFEST}. "
-                "Compare the file text before and after each edit."
-            )
-            raise CheckError(FailureKind.BRITTLE_CHECK, msg)
-        if trial is edits:
-            break
-    if not conclusive:
-        sys.stdout.write("Rename trial inconclusive. CI did not pass after a neutral rename.\n")
-
-
-def run(project: Project, engine: str, settings: dict, tip: str) -> None:
-    checks = checks_for(project, engine)
-    found = pairs(project, checks)
-    quoted = scripts.findings(project, engine, checks)
-    case = settings.get(fresh.KEY)
-    affected = _affected(project, checks, quoted) if isinstance(case, dict) else {}
-    top = git_top_level(project.root)
-    if not found and not affected:
-        return
-    if top is None:
-        msg = "Script trials require Git history."
-        raise ValueError(msg)
-    manager = project.manager(engine)
-    steps = preparation.commands(
-        manager if manager and manager.lock in project.files else None,
-        engine,
-        preparation.custom(project.root, engine),
-        startup=False,
-    )
-    with checkout(top, tip, reuse=True) as copy:
-        root = copy / project.root.relative_to(top)
-        with snapshot(copy, steps) as restored:
-            if not restored:
-                prepare(engine, steps, lambda args: fresh.installed(root, args, TIMEOUT))
-        _negatives(project, root, found, checks)
-        if affected and isinstance(case, dict):
-            _renames(root, engine, case, quoted, affected)

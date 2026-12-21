@@ -7,7 +7,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from slop_guard.adoption import fresh, guidance, startup, terminal, trials
+from slop_guard.adoption import fresh, guidance, renames, startup, terminal, trials
 from slop_guard.adoption.challenges import base, challenge
 from slop_guard.adoption.contracts import contracts
 from slop_guard.adoption.inventory import Project, file_at, inspect_project, read, sources
@@ -105,7 +105,7 @@ def _scanner(project: Project, engine: str, key: str, settings: dict) -> bool:
     if key == fresh.KEY and key in settings:
         fresh.run(project, engine, settings, base(project.root))
     elif key == "challenge." + trials.KEY:
-        trials.run(project, engine, settings, base(project.root))
+        renames.run(project, engine, settings, base(project.root))
     elif key == "history":
         history(project.root, settings.get("history", "conventional"))
     elif key == "duplication":

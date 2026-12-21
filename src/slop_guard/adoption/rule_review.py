@@ -3,7 +3,7 @@
 import re
 import tomllib
 
-from slop_guard.adoption import fragments, fresh, scripts, trials
+from slop_guard.adoption import fragments, fresh, scripts
 from slop_guard.adoption.automation import REGRESSIONS, boundary_target
 from slop_guard.adoption.budgets import MANIFEST
 from slop_guard.adoption.inventory import POLICY, Project, file_at, read, table
@@ -134,8 +134,9 @@ def warnings(project: Project, engine: str, settings: dict) -> list[str]:
             (REGRESSIONS, c) for c in tomllib.loads(read(project.root, REGRESSIONS)).get("case", [])
         )
     notes = fresh.advice(settings, engine)
+    hinted = set()
     if fresh.KEY not in settings:
-        checks = trials.checks_for(project, engine)
+        checks = scripts.checks_for(project, engine)
         notes.extend(scripts.advice(scripts.findings(project, engine, checks)))
     imports = [r for r in settings.get("imports", []) if r["capability"] == "composition"]
     if imports and (target := boundary_target(project)) is not None:
@@ -150,13 +151,17 @@ def warnings(project: Project, engine: str, settings: dict) -> list[str]:
                 f"Composition overlaps local.boundaries for {target}. Confirm both boundary "
                 "checks passed before migrating. Preserve additional restrictions. See ADOPTION.md."
             )
-    for name, row in rows:
+    for index, (name, row) in enumerate(rows):
         if isinstance(row, dict) and (hint := _fragility(project, name, row)):
             notes.append(hint)
+            hinted.add(index)
         if isinstance(row, dict) and isinstance(value := row.get("failure"), str) and _weak(value):
             key = row.get("capability", row.get("test"))
             notes.append(
                 f"Generic failure {value!r} for {key} in {name}. An unrelated failure can match. "
                 "Use a distinct assertion message naming the expected behavior."
             )
+    if fresh.KEY not in settings:
+        named = scripts.named(project, engine, settings.get("probe", []))
+        notes.extend(scripts.probe_advice([row for row in named if row.index not in hinted]))
     return notes

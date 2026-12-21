@@ -3,7 +3,7 @@
 import json
 import tomllib
 
-from slop_guard.adoption import adapter, automation, rules, toolchains
+from slop_guard.adoption import adapter, automation, rules, toolchains, trials
 from slop_guard.adoption.assessment import assess
 from slop_guard.adoption.interfaces import distributions
 from slop_guard.adoption.inventory import POLICY, Project, read, table
@@ -119,7 +119,7 @@ def _extend(
     commands = {**_tools(project, engine, existing, warnings), **_pairs(project, engine, warnings)}
     if rules.BRIDGE not in project.files or read(project.root, rules.BRIDGE) == rules.LAUNCH:
         rules.bind(project, engine, commands, existing)
-        rules.bind_trials(project, engine, commands, existing)
+        trials.bind(project, engine, commands, existing)
         config = tomllib.loads(policy).get(engine, {})
         if (
             engine == "python"

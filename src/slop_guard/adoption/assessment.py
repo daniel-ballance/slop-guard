@@ -8,8 +8,9 @@ from slop_guard.adoption import rule_review, toolchains
 from slop_guard.adoption.automation import boundary_target, controls
 from slop_guard.adoption.engines import Reports
 from slop_guard.adoption.inventory import POLICY, WORKFLOW, Project, table
-from slop_guard.adoption.rules import challenged, required_challenges, settings_for, untried
+from slop_guard.adoption.rules import challenged, required_challenges, settings_for
 from slop_guard.adoption.stacks import MANAGERS, SUITES
+from slop_guard.adoption.trials import untried
 
 BLUEPRINT = tomllib.loads(Path(__file__).with_name("blueprint.toml").read_text(encoding="utf-8"))
 PHASES = BLUEPRINT["phases"]
@@ -172,14 +173,16 @@ def assess(project: Project, reports: Reports) -> list[dict[str, object]]:
     configured, successful, enforced = _common(project, reports)
     rows = []
     local = controls(project, reports)
-    probes = challenged(project, reports)
+    active = any(project.verification[eng].runner for eng in project.engines)
+    missing = untried(project, reports) if active else set()
+    probes = {k: v for k, v in challenged(project, reports).items() if k not in missing}
     hints = {}
     if "boundaries" in local and "composition" not in configured:
         hints = _composition(project, probes)
     local.update(probes)
-    if any(project.verification[eng].runner for eng in project.engines):
+    if active:
         successful -= required_challenges(project) - probes.keys()
-        successful -= untried(project, reports)
+        successful -= missing
         enforced &= successful
     for item in CATALOG:
         key = item.id

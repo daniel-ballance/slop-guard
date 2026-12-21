@@ -11,7 +11,6 @@ from slop_guard.adoption import (
     startup,
     terminal,
     toolchains,
-    trials,
 )
 from slop_guard.adoption.budgets import MANIFEST
 from slop_guard.adoption.engines import Reports
@@ -281,24 +280,6 @@ def _bind_challenges(
     for name, key in (("cli", "live"), ("api", "library")):
         if name in settings:
             commands["contract." + key] = command(engine, "contract." + key)
-
-
-def bind_trials(project: Project, engine: str, commands: dict, existing: dict) -> None:
-    name = "challenge." + trials.KEY
-    if trials.applicable(project, engine, {**existing, **commands}):
-        commands[name] = command(engine, name)
-
-
-def untried(project: Project, reports: Reports) -> set[str]:
-    name, missing = "challenge." + trials.KEY, set()
-    for engine in project.engines if TASKS in project.files else ():
-        checks = trials.checks_for(project, engine)
-        areas = project.verification[engine].areas
-        required = any(name in a.checks for a in areas if "." in a.paths)
-        ran = checks.get(name) == command(engine, name) and _reported(reports.get(engine, {}), name)
-        if not (required and ran):
-            missing.update(pair.key for pair in trials.pairs(project, checks))
-    return missing
 
 
 def _confirmed(project: Project, engine: str, report: dict[str, object]) -> set[str]:

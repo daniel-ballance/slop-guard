@@ -33,7 +33,7 @@ guard adopt . --full --base origin/main --json
 guard resume . --base origin/main --json
 ```
 
-After verification, review [test suite performance](TEST_PERFORMANCE.md) under `reports.<engine>.performance`. On failure, inspect `failure.kind` and `tests.failed`. A stale probe needs a reviewed source edit before it can test behavior. A `failed_control` on `adoption.ci` means the project's own CI failed in a fresh checkout. Check the slowest phases and cases, test growth since the base, and repeated commands. Prefer extending an existing example or table for the next behavior. Verify a specific failure before and after consolidation. Keep named regressions and test floors intact.
+After verification, review [test suite performance](TEST_PERFORMANCE.md) under `reports.<engine>.performance`. On failure, inspect `failure.kind` and `tests.failed`. A stale probe needs a reviewed source edit before it can test behavior. On `adoption.ci`, `ci_failed` means the project's own CI fails on this candidate, `failed_control` means it fails only in a fresh checkout, and `missed_defect` means it passed with a changed constant. Check the slowest phases and cases, test growth since the base, and repeated commands. Prefer extending an existing example or table for the next behavior. Verify a specific failure before and after consolidation. Keep named regressions and test floors intact.
 
 The first execution provisions policy, project instructions and the portable runner. It connects the project’s [existing checks](#keep-your-toolchain), checks the selected lock and sets up installed consumers on compatible projects. Install locked dependencies with the project’s own package manager first. Keep custom runner contracts and wire missing checks manually. Preview with `guard resume --plan` at any time.
 
@@ -49,7 +49,7 @@ When a capability needs custom scripts, put the two scripts at the paths in `nex
 
 Both commands must exit successfully. The first must assert a real outcome. The second must show that a specific defect is rejected for the right reason. Use disposable fixtures. Never accept a missing tool, unrelated crash or empty check as evidence.
 
-A negative script must exercise its positive check. Import the positive script's check function, or run the positive command against the defective fixture. Under `-I` load a sibling script with `runpy.run_path` or a subprocess. When the project has script pairs, resume binds `challenge.scripts`. In a disposable prepared copy Slop Guard empties the positive script and each helper it names, then runs the negative script. It must now fail. A negative that compares its own constants or repeats the logic still passes and verification stops with `disconnected_negative`. When the positive check is a plain command with no script, the negative script must at least fail in an empty directory without the project. A script pair earns credit only while `challenge.scripts` stays required and passes with the scanner's own command. Removing that binding reopens every paired task. Prefer a declared check and probe, where the scanner injects the defect into the real command. On resume the CLI binds both commands to required checks for subsequent changes. Inspect the preview and review their assertions and scope at merge. For custom runners use the names in `next.checks` and the [runner contract](skills/slop-guard-adopt/references/runner.md).
+A negative script must exercise its positive check. Import the positive script's check function, or run the positive command against the defective fixture. Under `-I` load a sibling script with `runpy.run_path` or a subprocess. When the project has script pairs, resume binds `challenge.scripts`. In a disposable prepared copy Slop Guard empties the positive script and each helper it names, then runs the negative script. It must now fail. A negative that compares its own constants or repeats the logic still passes and verification stops with `disconnected_negative`. When the positive check is a plain command with no script, the negative script must at least fail in an empty directory without the project. A script pair earns credit only while `challenge.scripts` stays required and passes with the scanner's own command. Removing that binding reopens every paired task and every probe that names a local variable. Prefer a declared check and probe, where the scanner injects the defect into the real command. On resume the CLI binds both commands to required checks for subsequent changes. Inspect the preview and review their assertions and scope at merge. For custom runners use the names in `next.checks` and the [runner contract](skills/slop-guard-adopt/references/runner.md).
 
 Every invocation rebuilds progress from current policy, files and fresh evidence. There is no approval file or writable completion list. Preserve the same base, optional scope and receipt arguments across sessions. If a step fails, repair it without deleting requirements. Complete unblocked tasks before handing off external decisions.
 
@@ -87,6 +87,19 @@ install = ["yarn", "install", "--frozen-lockfile", "--offline", "--ignore-script
 ```
 
 Use `[python.ci]` for Python, for example `argv = ["pdm", "run", "ci"]` with `install = [["pdm", "lock", "--check"], ["pdm", "sync"]]`. Projects on uv, Poetry, pnpm or npm can omit `install`. Resume binds `adoption.ci`. On every full verification Slop Guard copies the candidate into a fresh checkout, including uncommitted files and excluding ignored ones. Build output, caches and installed packages from the working copy are absent. It runs the install steps, then the command. The command must pass. Slop Guard then adds a syntax error to every production source in that copy and requires the same command to fail.
+
+When the command fails in the fresh checkout, Slop Guard runs it once more in the prepared verification copy. A failure in both is an ordinary CI failure and reports `ci_failed` with the command's output. A pass there reports `failed_control`, because only the fresh checkout lacks something.
+
+Slop Guard then changes production numbers one at a time. It adds one to a numeric literal in a `.py`, `.ts`, `.mts` or `.cts` production source, runs the command, and requires a failure. It tries up to 12 numbers per engine, chosen by a stable hash of file, value and occurrence, and stops starting new ones after 120 seconds. A change the command accepts stops verification with `missed_defect` and names the file, line and value. Add a test at a value where that number matters, such as a stay long enough to reach a daily cap. When no behaviour depends on a number, declare it.
+
+```toml
+[[ts.ci.equivalent]]
+source = "src/retry.ts"
+fragment = "backoffMs = 250"
+reason = "Tests use a fake clock and never observe the delay"
+```
+
+The fragment must appear once in the source, on one line, and contain exactly one number. A stale entry reports `stale_probe`. Each entry is a reviewed exception. Slop Guard lists the count as a warning.
 
 Keep `install` to the frozen dependency install. Put builds inside the CI command or its scripts. A build step in `install` hides a checkout that fails for a new clone, and Slop Guard warns about one. A check that imports build output before the build runs fails here even when it passes in a working copy that was built earlier. Set `timeout_s` up to 7200 for a slow pipeline. The default is 900. The command must not start Slop Guard verification itself.
 

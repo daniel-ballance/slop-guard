@@ -75,7 +75,7 @@ packages = ["core"]
 needs = ["junit"]
 action = "Declare the command the project already uses for CI under [python.ci] or [ts.ci] in verification/guard-rules.toml. Keep builds inside that command so a new clone works."
 verify = "Slop Guard installs dependencies in a fresh checkout without build output or caches and runs the command there on every full verification."
-negative = "The same checkout with every production source broken must fail the command."
+negative = "The same checkout with every production source broken must fail the command. So must each sampled production number changed by one."
 owner = "Confirm the hosted job runs the same command with a frozen dependency install."
 
 [capabilities.exceptions]

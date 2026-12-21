@@ -31,6 +31,7 @@ class FailureKind(IntEnum):
     PREPARATION_FAILED = 86
     BRITTLE_CHECK = 87
     DISCONNECTED_NEGATIVE = 88
+    CI_FAILED = 89
 
 
 class CheckError(ValueError):

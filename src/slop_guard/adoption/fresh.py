@@ -4,7 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from slop_guard.adoption import preparation
+from slop_guard.adoption import constants, preparation
 from slop_guard.adoption.budgets import MANIFEST
 from slop_guard.adoption.inventory import Project, file_at, sources
 from slop_guard.adoption.local import CheckError, FailureKind, prepare
@@ -17,8 +17,8 @@ MAX_TIMEOUT = 7200
 BREAK = "\n)(\n"
 BUILDS = {"build", "compile", "tsc", "make", "prepack", "prepare", "generate"}
 DETAIL = (
-    "Project CI passed in a fresh checkout and rejected broken sources. "
-    "Confirm the hosted job runs the same command."
+    "Project CI passed in a fresh checkout and rejected broken sources and sampled "
+    "constant changes. Confirm the hosted job runs the same command."
 )
 
 
@@ -45,7 +45,7 @@ def validate(settings: dict, engine: str) -> None:
     timeout = case.get("timeout_s", DEFAULT_TIMEOUT) if isinstance(case, dict) else 0
     if (
         not isinstance(case, dict)
-        or case.keys() - {"argv", "install", "timeout_s"}
+        or case.keys() - {"argv", "install", "timeout_s", constants.KEY}
         or not _argv(case.get("argv"))
         or type(timeout) is not int
         or not 0 < timeout <= MAX_TIMEOUT
@@ -57,6 +57,7 @@ def validate(settings: dict, engine: str) -> None:
         raise ValueError(msg)
     if "install" in case:
         _steps(case["install"])
+    constants.validate(case, engine)
 
 
 def install(project: Project, engine: str, case: dict) -> list[list[str]]:
@@ -74,17 +75,23 @@ def install(project: Project, engine: str, case: dict) -> list[list[str]]:
 
 def advice(settings: dict, engine: str) -> list[str]:
     case = settings.get(KEY)
-    if not isinstance(case, dict) or "install" not in case:
+    if not isinstance(case, dict):
         return []
-    extra = [step for step in _steps(case["install"]) if BUILDS.intersection(step)]
-    if not extra:
-        return []
-    msg = (
-        f"[{engine}.ci] install runs {extra[0]!r}. Keep install to the frozen dependency "
-        "install. A build step there can hide a checkout that fails for a new clone. "
-        "Put builds inside the CI command."
-    )
-    return [msg]
+    notes = []
+    if waived := case.get(constants.KEY):
+        notes.append(
+            f"[{engine}.ci] declares {len(waived)} constants equivalent. Confirm no "
+            "behaviour depends on each and prefer a test."
+        )
+    steps = _steps(case["install"]) if "install" in case else []
+    extra = [step for step in steps if BUILDS.intersection(step)]
+    if extra:
+        notes.append(
+            f"[{engine}.ci] install runs {extra[0]!r}. Keep install to the frozen dependency "
+            "install. A build step there can hide a checkout that fails for a new clone. "
+            "Put builds inside the CI command."
+        )
+    return notes
 
 
 def recipe(project: Project) -> str:
@@ -95,7 +102,9 @@ def recipe(project: Project) -> str:
         "package manager outside the catalogue add install with the frozen dependency "
         "install only. Slop Guard copies the candidate to a fresh checkout without build "
         "output or caches, installs, runs the command, then breaks every production source "
-        "and requires a failure. Keep builds inside the CI command so a new clone works. "
+        "and requires a failure. It then adds one to sampled production numbers, one at a "
+        "time, and requires a failure for each, so test every pricing or limit constant at "
+        "a value where it matters. Keep builds inside the CI command so a new clone works. "
         "Resume to bind adoption.ci. No script pair or probe is needed. A custom runner "
         "runs the same sequence itself and reports adoption.ci. See ADOPTION.md."
     )
@@ -122,6 +131,32 @@ def installed(root: Path, args: list[str], timeout: int) -> None:
         raise ValueError((result.stdout + result.stderr)[-3000:])
 
 
+def _passes(root: Path, case: dict, timeout: int) -> bool:
+    try:
+        return execute(root, case["argv"], timeout).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def _failure(
+    local: Path, case: dict, timeout: int, control: subprocess.CompletedProcess[str]
+) -> CheckError:
+    output = (control.stdout + control.stderr)[-3000:]
+    start = f"{case['argv']!r} exited {control.returncode} in a fresh checkout"
+    if _passes(local, case, timeout):
+        msg = (
+            f"Clean CI failed. {start} after only the dependency install, yet passes in "
+            "this prepared copy. Build output, caches and ignored files from this copy "
+            "are absent there. Make the command produce what it needs.\n" + output
+        )
+        return CheckError(FailureKind.FAILED_CONTROL, msg)
+    msg = (
+        f"Project CI failed. {start} and fails in this prepared copy as well, so a "
+        "missing build is not the cause. Fix what the command reports.\n" + output
+    )
+    return CheckError(FailureKind.CI_FAILED, msg)
+
+
 def run(project: Project, engine: str, settings: dict, tip: str) -> None:
     if os.environ.get("SLOP_GUARD_CHALLENGE") == KEY:
         msg = "The declared CI command must not start Slop Guard verification itself."
@@ -141,21 +176,18 @@ def run(project: Project, engine: str, settings: dict, tip: str) -> None:
                 prepare(engine, steps, lambda args: installed(root, args, timeout))
         control = execute(root, case["argv"], timeout)
         if control.returncode:
-            msg = (
-                f"Clean CI failed. {case['argv']!r} exited {control.returncode} in a fresh "
-                "checkout after only the dependency install. Build output, caches and "
-                "ignored files from this working copy are absent there. Make the command "
-                "produce what it needs.\n" + (control.stdout + control.stderr)[-3000:]
-            )
-            raise CheckError(FailureKind.FAILED_CONTROL, msg)
+            raise _failure(project.root, case, timeout, control)
+        originals = {name: file_at(root, name).read_bytes() for name in files}
         for name in files:
             with file_at(root, name).open("a", encoding="utf-8") as stream:
                 stream.write(BREAK)
-        broken = execute(root, case["argv"], timeout)
-        if not broken.returncode:
+        if _passes(root, case, timeout):
             msg = (
                 f"Clean CI accepted broken sources. {case['argv']!r} still passed after a "
                 f"syntax error was added to {len(files)} production files. Declare the "
                 "command that builds or tests the product."
             )
             raise CheckError(FailureKind.MISSED_DEFECT, msg)
+        for name, content in originals.items():
+            file_at(root, name).write_bytes(content)
+        constants.run(root, engine, files, case, lambda: not _passes(root, case, timeout))

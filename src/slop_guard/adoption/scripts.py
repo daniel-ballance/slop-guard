@@ -1,13 +1,17 @@
-"""Find project check scripts that quote production code by a local variable name."""
+"""Find project check scripts and probes that depend on a production local variable name."""
 
 import ast
 import re
+import tomllib
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from slop_guard.adoption.adapter import TASKS
 from slop_guard.adoption.budgets import MANIFEST
-from slop_guard.adoption.fragments import NAME
-from slop_guard.adoption.inventory import Project, file_at, sources
+from slop_guard.adoption.fragments import IDENTIFIER, NAME
+from slop_guard.adoption.inventory import Project, file_at, read, sources, table
+from slop_guard.adoption.timing import ONCE
+from slop_guard.discovery import norm_rel
 
 GENERATED = {
     "verification/run-guard",
@@ -31,6 +35,20 @@ class Quote:
     source: str
     name: str
     literal: str
+
+
+@dataclass(frozen=True)
+class Named:
+    index: int
+    key: str
+    source: str
+    field: str
+    name: str
+
+
+def checks_for(project: Project, engine: str) -> dict:
+    tasks = tomllib.loads(read(project.root, TASKS))
+    return table(table(tasks.get(engine, {})).get("checks", {}))
 
 
 def production(project: Project) -> set[str]:
@@ -145,5 +163,41 @@ def advice(rows: list[Quote]) -> list[str]:
             f"the edit as a probe with {{{{id}}}} in {MANIFEST}. Compare the file text before "
             "and after each edit. Declare the project's CI under ci in the same file and "
             "Slop Guard tests a neutral rename for you."
+        )
+    return notes
+
+
+def named(project: Project, engine: str, probes: object) -> list[Named]:
+    files = sources(project, engine)
+    rows: list[Named] = []
+    for index, probe in enumerate(probes if isinstance(probes, list) else []):
+        raw = probe.get("source") if isinstance(probe, dict) else None
+        source = norm_rel(raw) if isinstance(raw, str) and raw.strip() else ""
+        if source not in files:
+            continue
+        names = local_names(engine, text_of(project, source))
+        for field in ("current", "slow", "defect"):
+            value = probe.get(field)
+            if isinstance(value, str):
+                tokens = NAME.findall(value.replace(IDENTIFIER, " ").replace(ONCE, " "))
+                rows.extend(
+                    Named(index, str(probe.get("capability")), source, field, name)
+                    for name in sorted(names.intersection(tokens))
+                )
+    return rows
+
+
+def probe_advice(rows: list[Named]) -> list[str]:
+    notes = []
+    for index in sorted({row.index for row in rows}):
+        own = [row for row in rows if row.index == index]
+        names = ", ".join(sorted({repr(row.name) for row in own}))
+        fields = " and ".join(sorted({row.field for row in own}))
+        notes.append(
+            f"Fragile probe {own[0].key} in {MANIFEST} names local {names} from "
+            f"{own[0].source} in {fields}. A rename leaves it stale or failing for the wrong "
+            "reason. Capture one name with {{id}} in current, shorten current to text without "
+            "local names and keep other locals out of defect. Declare the project's CI under "
+            "ci in the same file and Slop Guard tests a neutral rename for you."
         )
     return notes
