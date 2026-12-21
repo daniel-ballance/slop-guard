@@ -192,17 +192,25 @@ def _configured_excludes(
     return tuple(dict.fromkeys(p for sec in sections for p in exclude_paths(sec, ())))
 
 
+def _policy_roots(policy: dict[str, object], *, tests: bool = False) -> tuple[str, ...]:
+    section, default = ("test_roots", "tests") if tests else ("source_roots", "src")
+    values = policy.get(section, [default])
+    if not isinstance(values, list) or not all(isinstance(r, str) for r in values):
+        msg = f"Expected {section} to be a list of strings."
+        raise TypeError(msg)
+    return tuple(values)
+
+
+def roots(project: Project, engine: str, *, tests: bool = False) -> tuple[str, ...]:
+    return _policy_roots(project.policy.get(engine, {}), tests=tests)
+
+
 def source_files(
     files: set[str], engine: str, policy: dict[str, object], *, tests: bool = False
 ) -> dict[str, str]:
     """Return engine source or test files matching configured roots and exclude_paths."""
-    section, default = ("test_roots", "tests") if tests else ("source_roots", "src")
-    roots = policy.get(section, [default])
-    if not isinstance(roots, list) or not all(isinstance(r, str) for r in roots):
-        msg = f"Expected {section} to be a list of strings."
-        raise TypeError(msg)
     excludes = exclude_paths(policy, DEFAULT_EXCLUDE_PATHS)
-    pairs = [(root, "." if root == "." else norm_rel(root)) for root in roots]
+    pairs = [(root, "." if root == "." else norm_rel(root)) for root in _policy_roots(policy, tests=tests)]
     return {
         name: root
         for root, prefix in pairs

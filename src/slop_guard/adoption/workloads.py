@@ -1,14 +1,41 @@
 """Identify shared work in configured positive checks without running their commands."""
 
 import ast
+import re
 from collections import defaultdict
+from pathlib import PurePosixPath
 
 from slop_guard.adoption import rules
-from slop_guard.adoption.inventory import Project
+from slop_guard.adoption.inventory import Project, sources
+from slop_guard.adoption.inventory import roots as configured_roots
 from slop_guard.adoption.invocations import PYTHON, invocation, script
 from slop_guard.adoption.stacks import SUITES, measured
 
 RUNNERS = {s.command[0] for group in SUITES.values() for s in group}
+NEGATED_FILTER = re.compile(r"\bnot\b")
+PYTEST_SHORT_FLAGS = frozenset("qvxsl")
+PYTEST_OPTIONAL_FLAGS = frozenset({"--cov"})
+PYTEST_VALUE_FLAGS = frozenset(
+    {"-m", "-c", "-o", "-p", "-r", "-W", "-n", "--maxfail", "--tb", "--rootdir"}
+    | {"--basetemp", "--junitxml", "--ignore", "--deselect", "--timeout", "--cov-report"}
+    | {"--durations", "--color", "--capture", "--import-mode", "--confcutdir"}
+    | {"--cov-fail-under", "--cov-config"}
+)
+PYTEST_BOOL_FLAGS = frozenset(
+    {"--quiet", "--verbose", "--exitfirst", "--showlocals", "--no-header", "--no-summary"}
+    | {"--no-cov", "--strict-markers", "--strict-config", "--ff", "--lf", "--disable-warnings"}
+    | {"--doctest-modules", "--sw", "--stepwise", "--nf", "--cache-clear"}
+    | {"--runxfail", "--cov-branch"}
+)
+VITEST_FILTER_FLAGS = frozenset({"-t", "--testNamePattern", "--test-name-pattern"})
+VITEST_VALUE_FLAGS = frozenset(
+    {"-r", "--root", "-c", "--config", "--dir", "--reporter", "--bail"}
+    | {"--environment", "--pool", "--project", "--outputFile"}
+)
+VITEST_BOOL_FLAGS = frozenset(
+    {"--run", "--no-coverage", "--coverage", "--no-file-parallelism", "--isolate"}
+    | {"--no-isolate", "--passWithNoTests", "--globals", "--no-color"}
+)
 
 
 def _delegates(project: Project, args: list[str], path: str) -> bool:
@@ -40,17 +67,160 @@ def _suite(args: list[str]) -> str | None:
     return None
 
 
-def _positive(plan: dict, tasks: dict, settings: dict) -> dict[str, list[str]]:
+def _pytest_filter(tail: list[str], index: int) -> tuple[int, bool] | None:
+    arg = tail[index]
+    if arg == "-k":
+        value = tail[index + 1] if index + 1 < len(tail) else ""
+        next_index = index + 2
+    else:
+        value = arg.removeprefix("-k=") if arg.startswith("-k=") else arg.removeprefix("-k")
+        next_index = index + 1
+    if not value.strip():
+        return None
+    return next_index, not NEGATED_FILTER.search(value)
+
+
+def _standalone_pytest_option(arg: str) -> bool:
+    if arg in PYTEST_BOOL_FLAGS:
+        return True
+    if arg.startswith("--"):
+        return "=" in arg and bool(arg.partition("=")[0].removeprefix("--"))
+    return bool(arg[1:]) and (arg[:2] in PYTEST_VALUE_FLAGS or set(arg[1:]) <= PYTEST_SHORT_FLAGS)
+
+
+def _pytest_option(tail: list[str], index: int) -> tuple[int, bool] | None:
+    arg = tail[index]
+    if arg.startswith("-k"):
+        return _pytest_filter(tail, index)
+    if arg in PYTEST_OPTIONAL_FLAGS:
+        step = 2 if index + 1 < len(tail) and not tail[index + 1].startswith("-") else 1
+        return index + step, False
+    if arg in PYTEST_VALUE_FLAGS:
+        return (index + 2, False) if index + 1 < len(tail) else None
+    return (index + 1, False) if _standalone_pytest_option(arg) else None
+
+
+def _vitest_option(tail: list[str], index: int) -> tuple[int, bool] | None:
+    arg = tail[index]
+    if arg in VITEST_FILTER_FLAGS:
+        value = tail[index + 1] if index + 1 < len(tail) else ""
+        return (index + 2, True) if value.strip() else None
+    if "=" in arg:
+        name, _, value = arg.partition("=")
+        if name in VITEST_FILTER_FLAGS:
+            return (index + 1, True) if value.strip() else None
+        return (index + 1, False) if name.startswith("--") and name.removeprefix("--") else None
+    if arg in VITEST_VALUE_FLAGS:
+        return (index + 2, False) if index + 1 < len(tail) else None
+    return (index + 1, False) if arg in VITEST_BOOL_FLAGS else None
+
+
+def _parse_runner_args(runner: str, tail: list[str]) -> tuple[bool, list[str]] | None:
+    option_parser = {"pytest": _pytest_option, "vitest": _vitest_option}.get(runner)
+    if option_parser is None:
+        return None
+    if runner == "vitest" and tail[:1] == ["run"]:
+        tail = tail[1:]
+    filtered = False
+    positionals: list[str] = []
+    index = 0
+    while index < len(tail):
+        arg = tail[index]
+        if arg == "--":
+            if runner == "pytest":
+                positionals.extend(tail[index + 1 :])
+            break
+        if arg.startswith("-"):
+            parsed = option_parser(tail, index)
+            if parsed is None:
+                return None
+            index, matched = parsed
+            filtered = filtered or matched
+            continue
+        positionals.append(arg)
+        index += 1
+    return filtered, positionals
+
+
+def _normalize_path(raw: str, *, allow_nodeid: bool) -> str | None:
+    path_part = raw
+    if allow_nodeid and "::" in raw:
+        path_part, _, nodeid = raw.partition("::")
+        if not path_part or not nodeid:
+            return None
+    if not path_part or path_part.startswith(("/", "\\")):
+        return None
+    parsed = PurePosixPath(path_part)
+    if ".." in parsed.parts:
+        return None
+    return parsed.as_posix()
+
+
+def _is_narrow_target(
+    raw: str, roots: set[str], test_files: set[str], *, allow_nodeid: bool
+) -> bool:
+    has_nodeid = allow_nodeid and "::" in raw
+    norm = _normalize_path(raw, allow_nodeid=allow_nodeid)
+    if norm is None or norm in roots:
+        return False
+    if norm in test_files:
+        return True
+    if has_nodeid:
+        return False
+    below_root = "." in roots or any(norm.startswith(root + "/") for root in roots)
+    return below_root and any(path.startswith(norm + "/") for path in test_files)
+
+
+def _is_valid_filtered_target(
+    raw: str, roots: set[str], test_files: set[str], *, allow_nodeid: bool
+) -> bool:
+    norm = _normalize_path(raw, allow_nodeid=allow_nodeid)
+    return norm is not None and (
+        norm in roots
+        or norm == "."
+        or _is_narrow_target(raw, roots, test_files, allow_nodeid=allow_nodeid)
+    )
+
+
+def _targeted(project: Project, engine: str, args: list[str]) -> bool:
+    parsed = _parse_runner_args(args[0], args[1:]) if args else None
+    if parsed is None:
+        return False
+    filtered, positionals = parsed
+    test_files = set(sources(project, engine, tests=True))
+    roots = {
+        PurePosixPath(root).as_posix() for root in configured_roots(project, engine, tests=True)
+    }
+    allow_nodeid = args[0] == "pytest"
+    if filtered:
+        return all(
+            _is_valid_filtered_target(item, roots, test_files, allow_nodeid=allow_nodeid)
+            for item in positionals
+        )
+    return bool(positionals) and all(
+        _is_narrow_target(item, roots, test_files, allow_nodeid=allow_nodeid)
+        for item in positionals
+    )
+
+
+def _positive(plan: dict, tasks: dict, settings: dict) -> tuple[dict[str, list[str]], set[str]]:
     commands = {}
+    probed = set()
+    probes = {probe["capability"] for probe in settings.get("probe", [])}
     for key in plan["checks"]:
         if key.startswith("challenge.") or key.endswith(".negative"):
             continue
         args = tasks.get("checks", {}).get(key)
-        if args == rules.command(plan["engine"], key.removeprefix("adoption.")):
-            args = settings.get("checks", {}).get(key.removeprefix("adoption."))
+        cap = key.removeprefix("adoption.")
+        managed = args == rules.command(plan["engine"], cap)
+        if managed:
+            args = settings.get("checks", {}).get(cap)
         if isinstance(args, list) and all(isinstance(a, str) for a in args):
-            commands["check." + key] = invocation(args)
-    return commands
+            phase = "check." + key
+            commands[phase] = invocation(args)
+            if managed and key.startswith("adoption.") and cap in probes:
+                probed.add(phase)
+    return commands, probed
 
 
 def _reports(
@@ -71,7 +241,7 @@ def _reports(
 
 
 def review(project: Project, plan: dict, tasks: dict, settings: dict, times: dict) -> list[dict]:
-    checks = _positive(plan, tasks, settings)
+    checks, probed = _positive(plan, tasks, settings)
     groups: dict[tuple[str, ...], list[str]] = defaultdict(list)
     overlaps = []
     suite = tasks.get("suite", [])
@@ -90,14 +260,19 @@ def review(project: Project, plan: dict, tasks: dict, settings: dict, times: dic
     for phase, args in checks.items():
         if args:
             groups[tuple(args)].append(phase)
-        if runner is not None and args[:1] == [runner] and "suite" in times:
+        if (
+            runner is not None
+            and args[:1] == [runner]
+            and "suite" in times
+            and not (phase in probed and _targeted(project, engine, args))
+        ):
             overlaps.append(("same test runner as full suite", ["suite", phase]))
     overlaps.extend(_reports(project, plan, tasks, checks))
     for names in groups.values():
         original = {tuple(tasks["checks"][key.removeprefix("check.")]) for key in names}
         if len(original) > 1:
             overlaps.append(("same positive command", names))
-    overlaps.sort(key=lambda row: -sum(times.get(n, 0) for n in row[1] if n != "suite"))
+    overlaps.sort(key=lambda row: -sum(times.get(n) or 0 for n in row[1] if n != "suite"))
     return [
         {"reason": reason, "phases": names, "seconds": [times.get(n) for n in names]}
         for reason, names in overlaps
