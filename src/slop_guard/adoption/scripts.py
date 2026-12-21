@@ -28,6 +28,10 @@ GENERATED = {
     "verification/check-installed",
 }
 CODE = {"", ".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", ".sh"}
+ENGINE_SUFFIXES: dict[str, frozenset[str]] = {
+    "python": frozenset({".py"}),
+    "ts": frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx"}),
+}
 MAX_SCRIPT = 200_000
 MAX_FINDINGS = 40
 MIN_QUOTE = 5
@@ -70,14 +74,14 @@ def files(project: Project, argv: object) -> list[str]:
     return [name for name in names if name in project.files]
 
 
-def _test_scopes(project: Project) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
-    scopes: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+def _test_scopes(project: Project) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
+    scopes: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
     for engine in project.engines:
         policy = project.policy.get(engine, {})
         declared = policy.get("test_roots", ["tests"])
         if isinstance(declared, list):
             roots = tuple(norm_rel(str(r)) for r in declared)
-            scopes.append((roots, exclude_paths(policy, DEFAULT_EXCLUDE_PATHS)))
+            scopes[engine] = (roots, exclude_paths(policy, DEFAULT_EXCLUDE_PATHS))
     return scopes
 
 
@@ -85,7 +89,35 @@ def _matches_root(name: str, root: str) -> bool:
     return name == root or name.startswith(root + "/")
 
 
-def candidates(project: Project, checks: dict) -> list[str]:
+def _file_engine(name: str) -> str | None:
+    suffix = PurePosixPath(name).suffix
+    for engine, suffixes in ENGINE_SUFFIXES.items():
+        if suffix in suffixes:
+            return engine
+    return None
+
+
+def _in_any_scope(name: str, scopes: list[tuple[tuple[str, ...], tuple[str, ...]]]) -> bool:
+    matched = [ex for roots, ex in scopes if any(_matches_root(name, r) for r in roots)]
+    return bool(matched) and all(not is_path_excluded(name, ex) for ex in matched)
+
+
+def _in_test_scope(
+    name: str,
+    scopes: dict[str, tuple[tuple[str, ...], tuple[str, ...]]],
+    engine: str | None,
+) -> bool:
+    owner = _file_engine(name)
+    if engine is not None:
+        if owner in scopes and is_path_excluded(name, scopes[owner][1]):
+            return False
+        selected = [scopes[engine]] if engine in scopes else []
+        return _in_any_scope(name, selected)
+    selected = [scopes[owner]] if owner in scopes else list(scopes.values())
+    return _in_any_scope(name, selected)
+
+
+def candidates(project: Project, checks: dict, engine: str | None = None) -> list[str]:
     base_roots = ("verification", "scripts")
     scopes = _test_scopes(project)
     named = {name for argv in checks.values() for name in files(project, argv)}
@@ -98,11 +130,7 @@ def candidates(project: Project, checks: dict) -> list[str]:
         and (
             name in named
             or any(name.startswith(root + "/") for root in base_roots)
-            or any(
-                any(_matches_root(name, root) for root in roots)
-                and not is_path_excluded(name, excludes)
-                for roots, excludes in scopes
-            )
+            or _in_test_scope(name, scopes, engine)
         )
     ]
 
@@ -163,7 +191,7 @@ def _quoted(script: str, source: str, names: set[str]) -> dict[str, str]:
 
 def findings(project: Project, engine: str, checks: dict) -> list[Quote]:
     rows: list[Quote] = []
-    pool = {name: text_of(project, name) for name in candidates(project, checks)}
+    pool = {name: text_of(project, name) for name in candidates(project, checks, engine=engine)}
     for source in sources(project, engine):
         text = text_of(project, source)
         names = local_names(engine, text)

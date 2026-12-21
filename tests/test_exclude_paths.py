@@ -278,3 +278,62 @@ def test_provision_omits_challenge_static_when_files_exist_only_under_exclude_pa
     tasks_text = changes.contents.get(TASKS, (tmp_path / TASKS).read_text(encoding="utf-8"))
     checks = tomllib.loads(tasks_text)["python"]["checks"]
     assert "challenge.static" not in checks
+
+
+def test_scripts_candidates_and_findings_respect_mixed_engine_excludes(tmp_path: Path):
+    _write(tmp_path, "pyproject.toml", '[project]\nname = "demo"\nversion = "1.0"\n')
+    _write(tmp_path, "package.json", '{"name": "demo", "version": "1.0.0"}\n')
+    _write(
+        tmp_path,
+        "src/app.py",
+        "def compute() -> int:\n    secret_token = 42\n    return secret_token\n",
+    )
+    _write(
+        tmp_path,
+        "web/app.ts",
+        "export function compute(): number {\n"
+        "  const tsSecretToken = 42;\n"
+        "  return tsSecretToken;\n"
+        "}\n",
+    )
+    _write(tmp_path, "tests/test_ok.py", "def test_ok() -> None:\n    assert True\n")
+    _write(tmp_path, "tests/fixtures/ignore.py", 'RAW = "secret_token = 42"\n')
+    _write(tmp_path, "tests/fixtures/keep.ts", "export const ok = true;\n")
+    _write(
+        tmp_path,
+        "tests/ts-fixtures/ignore.ts",
+        'export const raw = "secret_token = 42";\nexport const ts = "tsSecretToken = 42";\n',
+    )
+    _write(tmp_path, "tests/fixtures/helper.sh", "echo ok\n")
+    _write(tmp_path, "tests/run.sh", "echo ok\n")
+    _write(
+        tmp_path,
+        POLICY,
+        '[python]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'exclude_paths = ["tests/fixtures"]\n\n'
+        '[ts]\nsource_roots = ["web"]\ntest_roots = ["tests"]\n'
+        'exclude_paths = ["tests/ts-fixtures"]\n',
+    )
+
+    project = inspect_project(tmp_path)
+    assert project.engines == ("python", "ts")
+
+    all_candidates = scripts.candidates(project, {})
+    assert "tests/test_ok.py" in all_candidates
+    assert "tests/fixtures/keep.ts" in all_candidates
+    assert "tests/run.sh" in all_candidates
+    assert "tests/fixtures/ignore.py" not in all_candidates
+    assert "tests/ts-fixtures/ignore.ts" not in all_candidates
+    assert "tests/fixtures/helper.sh" not in all_candidates
+
+    py_candidates = scripts.candidates(project, {}, engine="python")
+    assert "tests/test_ok.py" in py_candidates
+    assert "tests/run.sh" in py_candidates
+    assert "tests/fixtures/ignore.py" not in py_candidates
+    assert "tests/ts-fixtures/ignore.ts" not in py_candidates
+    assert "tests/fixtures/helper.sh" not in py_candidates
+
+    assert scripts.findings(project, "python", {}) == []
+    assert scripts.findings(project, "ts", {}) == []
+    named = scripts.findings(project, "python", {"custom": ["python", "tests/fixtures/ignore.py"]})
+    assert [row.script for row in named] == ["tests/fixtures/ignore.py"]

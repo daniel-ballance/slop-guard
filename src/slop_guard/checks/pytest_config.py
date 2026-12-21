@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 
 from slop_guard.config import SlopGuardConfig
 
-_PYTEST_CONFIGS: tuple[str, ...] = (
+PYTEST_CONFIGS: tuple[str, ...] = (
     "pytest.toml",
     ".pytest.toml",
     "pytest.ini",
@@ -44,7 +44,6 @@ _SAFE_LONG_VALUE_FLAGS = frozenset(
         "--show-capture",
         "--assert",
         "--import-mode",
-        "--cov",
         "--cov-report",
         "--cov-fail-under",
         "--junitxml",
@@ -148,7 +147,7 @@ def _load_ini_section(path: Path, name: str) -> tuple[bool, dict[str, object] | 
 
 def find_active_pytest_section(root: Path, config: SlopGuardConfig) -> dict[str, object] | None:
     """Return the active cross-version root pytest config table, or None to fail closed."""
-    for name in _PYTEST_CONFIGS:
+    for name in PYTEST_CONFIGS:
         path = root / name
         if path.is_symlink():
             return None
@@ -188,16 +187,20 @@ def _short_flag_is_unsafe(arg: str) -> bool:
     return False
 
 
+def _has_value_arg(addopts: tuple[str, ...], idx: int) -> bool:
+    return idx + 1 < len(addopts) and not addopts[idx + 1].startswith("-")
+
+
 def _advance_option(addopts: tuple[str, ...], idx: int) -> int | None:
     arg = addopts[idx]
     if arg.startswith("--"):
         if arg in _SAFE_LONG_VALUE_FLAGS:
-            return idx + 2 if idx + 1 < len(addopts) else None
+            return idx + 2 if _has_value_arg(addopts, idx) else None
         return idx + 1
     if len(arg) == 1 or _short_flag_is_unsafe(arg):
         return None
     if arg in _SAFE_SHORT_VALUE_FLAGS:
-        return idx + 2 if idx + 1 < len(addopts) else None
+        return idx + 2 if _has_value_arg(addopts, idx) else None
     return idx + 1
 
 

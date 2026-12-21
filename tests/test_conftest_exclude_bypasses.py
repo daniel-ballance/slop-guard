@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from slop_guard.adoption import cli as adoption_cli
+from slop_guard.checks import pytest_scope
+from slop_guard.config import load_config
 from slop_guard.ratchet import evaluate_check
 from slop_guard.verification.verdict import render
 
@@ -282,3 +285,203 @@ def test_verdict_render_surfaces_skipped_conftests_notice():
     )
     assert "Notice  Skipped excluded norecursedirs conftest.py (review in PR):" in rendered
     assert "  - tests/fixtures/conftest.py" in rendered
+
+
+@pytest.mark.parametrize(
+    "addopts",
+    [
+        ["--cov", "-onorecursedirs=nothing"],
+        ["--cov", "--override-ini=norecursedirs=nothing"],
+        ["--cov", "-pconftest"],
+        ["--cov", "-cevil.ini"],
+        ["--timeout", "-onorecursedirs=nothing"],
+        ["-m", "-pconftest"],
+    ],
+)
+def test_r1_b1_cov_and_dash_prefixed_option_values_fail_closed(tmp_path: Path, addopts: list[str]):
+    _setup(
+        tmp_path,
+        cfg_text=(
+            '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+            f'norecursedirs = ["fixtures"]\naddopts = {json.dumps(addopts)}\n'
+        ),
+    )
+    _assert_blocked(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "addopts",
+    [
+        ["--cov", "--cov-report=term"],
+        ["--cov=src"],
+    ],
+)
+def test_r1_b1_bare_cov_and_equals_cov_still_skip_safely(tmp_path: Path, addopts: list[str]):
+    _setup(
+        tmp_path,
+        cfg_text=(
+            '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+            f'norecursedirs = ["fixtures"]\naddopts = {json.dumps(addopts)}\n'
+        ),
+    )
+    result = evaluate_check(tmp_path)
+    assert result.ok
+    assert result.skipped_conftests == ("tests/fixtures/conftest.py",)
+
+
+@pytest.mark.parametrize(
+    "hook",
+    [
+        "pytest_ignore_collect",
+        "pytest_collect_directory",
+        "pytest_collect_file",
+        "pytest_configure",
+        "pytest_load_initial_conftests",
+        "pytest_cmdline_preparse",
+        "pytest_cmdline_main",
+        "pluginmanager",
+        "pluginmanager.register",
+        "builtins.exec",
+        "builtins.eval",
+        "import.star",
+    ],
+)
+def test_r1_b2_non_default_allowed_pytest_hooks_fail_closed(tmp_path: Path, hook: str):
+    _setup(
+        tmp_path,
+        cfg_text='[tool.pytest.ini_options]\ntestpaths = ["tests"]\nnorecursedirs = ["fixtures"]\n',
+    )
+    _write(
+        tmp_path,
+        "slop-guard.toml",
+        '[python]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'exclude_paths = ["tests/fixtures"]\n'
+        'allowed_tool_configs = ["slop-guard.toml", "pyproject.toml"]\n'
+        f"allowed_pytest_hooks = {json.dumps([hook])}\n",
+    )
+    _assert_blocked(tmp_path)
+
+
+def test_r1_b2_ignore_collect_conftest_bypass_fails_closed(tmp_path: Path):
+    _setup(
+        tmp_path,
+        cfg_text='[tool.pytest.ini_options]\ntestpaths = ["tests"]\nnorecursedirs = ["fixtures"]\n',
+    )
+    _write(
+        tmp_path,
+        "tests/conftest.py",
+        "def pytest_ignore_collect(collection_path, config):\n    return False\n",
+    )
+    _write(
+        tmp_path,
+        "slop-guard.toml",
+        '[python]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'exclude_paths = ["tests/fixtures"]\n'
+        'allowed_tool_configs = ["slop-guard.toml", "pyproject.toml"]\n'
+        'allowed_pytest_hooks = ["pytest_ignore_collect"]\n',
+    )
+    _assert_blocked(tmp_path)
+
+
+def test_r1_b2_default_hook_subset_still_skips_fixture_conftest(tmp_path: Path):
+    _setup(
+        tmp_path,
+        cfg_text='[tool.pytest.ini_options]\ntestpaths = ["tests"]\nnorecursedirs = ["fixtures"]\n',
+    )
+    _write(
+        tmp_path,
+        "slop-guard.toml",
+        '[python]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'exclude_paths = ["tests/fixtures"]\n'
+        'allowed_tool_configs = ["slop-guard.toml", "pyproject.toml"]\n'
+        'allowed_pytest_hooks = ["pytest_addoption"]\n',
+    )
+    result = evaluate_check(tmp_path)
+    assert result.ok
+    assert result.skipped_conftests == ("tests/fixtures/conftest.py",)
+
+
+@pytest.mark.parametrize(
+    ("manifest_name", "conftest_rel"),
+    [
+        ("pyproject.toml", "packages/a/tests/conftest.py"),
+        ("pyproject.toml", "packages/a/conftest.py"),
+        ("pytest.ini", "packages/a/tests/conftest.py"),
+        (".pytest.ini", "packages/a/tests/conftest.py"),
+        ("tox.ini", "packages/a/tests/conftest.py"),
+        ("setup.cfg", "packages/a/tests/conftest.py"),
+        ("pytest.toml", "packages/a/tests/conftest.py"),
+        (".pytest.toml", "packages/a/tests/conftest.py"),
+    ],
+)
+def test_r1_b3_excluded_nested_project_conftest_still_blocks(
+    tmp_path: Path, manifest_name: str, conftest_rel: str
+):
+    _setup(
+        tmp_path,
+        cfg_text='[tool.pytest.ini_options]\ntestpaths = ["tests"]\nnorecursedirs = ["a"]\n',
+        exclude_paths=["packages/a"],
+        conftest_rel=conftest_rel,
+    )
+    _write(tmp_path, f"packages/a/{manifest_name}", "[pytest]\n")
+    allowed = ["slop-guard.toml", "pyproject.toml", f"packages/a/{manifest_name}"]
+    _write(
+        tmp_path,
+        "slop-guard.toml",
+        '[python]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'exclude_paths = ["packages/a"]\n'
+        f"allowed_tool_configs = {json.dumps(allowed)}\n",
+    )
+    assert load_config(tmp_path).nested_projects == ()
+    _assert_blocked(tmp_path)
+
+
+def test_r1_adoption_cli_report_renders_skipped_conftests():
+    lines = adoption_cli._report(
+        "python",
+        {"ok": True, "skipped_conftests": ["tests/fixtures/conftest.py"]},
+    )
+    assert "  skipped_conftests  tests/fixtures/conftest.py" in lines
+
+
+def test_r1_pytest_scope_oserror_in_scandir_glob_and_manifest_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _setup(
+        tmp_path,
+        cfg_text=(
+            '[tool.pytest.ini_options]\ntestpaths = ["tests*"]\nnorecursedirs = ["fixtures"]\n'
+        ),
+    )
+    config = load_config(tmp_path)
+    conftest = tmp_path / "tests/fixtures/conftest.py"
+
+    def _deny(*_args: object, **_kwargs: object) -> object:
+        msg = "denied"
+        raise PermissionError(msg)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "glob", _deny)
+        kept, skipped = pytest_scope.filter_conftests(tmp_path, config, [conftest])
+        assert kept == [conftest]
+        assert skipped == ()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pytest_scope.os, "scandir", _deny)
+        kept, skipped = pytest_scope.filter_conftests(tmp_path, config, [conftest])
+        assert kept == [conftest]
+        assert skipped == ()
+
+    real_is_file = Path.is_file
+
+    def _deny_fixture_manifest(self: Path) -> bool:
+        if self.parent.name == "fixtures" and self.name == "pyproject.toml":
+            msg = "denied"
+            raise PermissionError(msg)
+        return real_is_file(self)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "is_file", _deny_fixture_manifest)
+        kept, skipped = pytest_scope.filter_conftests(tmp_path, config, [conftest])
+        assert kept == [conftest]
+        assert skipped == ()
