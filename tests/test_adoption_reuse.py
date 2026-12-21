@@ -26,7 +26,7 @@ LOAD = "import runpy; fee = runpy.run_path('src/rates.py')['fee']; "
 UPWARD = [*GOOD[:-1], LOAD + "assert (fee(1440), fee(900), fee(901)) == (1200, 900, 900)"]
 CAPPED = [*GOOD[:-1], LOAD + "assert (fee(1440), fee(1439)) == (1200, 900), 'wrong fee'"]
 COUNTED = [*GOOD[:-1], LOAD + "assert (fee(2), fee(0)) == (10, 0), 'wrong fee'"]
-WHOLE = "CI rejected 8 of 8 single changes, one up and one down for each of 4 numbers"
+WHOLE = "CI rejected 8 of 8 single changes, up and down by one, to 4 numbers"
 PACKAGE = (
     '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
     '[project]\nname = "parcel"\nversion = "1.0"\n'

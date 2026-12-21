@@ -166,7 +166,7 @@ def test_a_surviving_constant_on_a_long_line_is_reported_with_a_short_excerpt(tm
     assert "'zone03'" not in str(weak.value)
     assert "['make', 'ci'] still passed after 2 of 2 single changes" in str(weak.value)
     assert path.read_text() == text
-    assert "CI rejected 0 of 2 single changes, one up and one down" in capsys.readouterr().out
+    assert "CI rejected 0 of 2 single changes, up and down by one" in capsys.readouterr().out
 
 
 def test_the_constant_trial_stops_at_its_time_budget_and_restores_sources(
