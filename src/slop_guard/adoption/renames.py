@@ -187,6 +187,7 @@ def run(project: Project, engine: str, settings: dict, tip: str) -> None:
         with snapshot(copy, steps) as restored:
             if not restored:
                 prepare(engine, steps, lambda args: fresh.installed(root, args, trials.TIMEOUT))
+        trials.clean(root, found)
         trials.negatives(project, root, found, checks)
         target = Copy(root, engine, settings.get(fresh.KEY, {}))
         if affected:

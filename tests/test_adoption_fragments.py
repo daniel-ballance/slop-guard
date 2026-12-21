@@ -149,13 +149,13 @@ def test_a_surviving_constant_on_a_long_line_is_reported_with_a_short_excerpt(tm
     path.write_text(text)
     seen = []
 
-    def accepts() -> bool:
-        seen.append(path.read_text())
+    def accepts(root) -> bool:
+        seen.append((root / "src/rates.py").read_text())
         return False
 
     case = {"argv": ["make", "ci"]}
     with pytest.raises(CheckError, match="accepted changed constants") as weak:
-        constants.run(tmp_path, "python", ["src/rates.py"], case, accepts)
+        constants.run([tmp_path], "python", ["src/rates.py"], case, accepts)
     assert weak.value.kind == FailureKind.MISSED_DEFECT
     assert seen == [text.replace("CAP = 900", f"CAP = {cap}") for cap in (901, 899)]
     assert (
@@ -178,7 +178,7 @@ def test_the_constant_trial_stops_at_its_time_budget_and_restores_sources(
     before = int(path.stat().st_mtime)
     monkeypatch.setattr(constants, "BUDGET", -1)
     case = {"argv": ["ci"]}
-    assert constants.run(tmp_path, "python", ["src/rates.py"], case, lambda: True) == ""
+    assert constants.run([tmp_path], "python", ["src/rates.py"], case, lambda _: True) == ""
     assert "CI rejected 1 of 1 single changes" in capsys.readouterr().out
     assert path.read_text() == "LOW = 3\nHIGH = 9\n"
     assert int(path.stat().st_mtime) == before + 2

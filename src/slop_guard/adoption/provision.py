@@ -12,6 +12,8 @@ from slop_guard.adoption.runtime import launcher
 from slop_guard.adoption.setup import ADAPTER, TASK_RUNNER, TASKS, Changes, generated_adapter
 from slop_guard.requirements import parse_verification
 
+SUFFIXES = {"python": (".py",), "ts": (".ts", ".tsx", ".mts", ".cts")}
+
 type Commands = dict[str, list[str]]
 
 
@@ -122,9 +124,8 @@ def _extend(
         trials.bind(project, engine, commands, existing)
         config = tomllib.loads(policy).get(engine, {})
         if (
-            engine == "python"
-            and not config.get("disabled_rules")
-            and any(name.endswith(".py") for name in project.files)
+            not config.get("disabled_rules")
+            and any(name.endswith(SUFFIXES[engine]) for name in project.files)
             and "max_function_loc" in config
         ):
             commands["challenge.static"] = rules.command(engine, "challenge.static")

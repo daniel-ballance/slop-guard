@@ -256,6 +256,33 @@ def test_negative_checks_must_fail_when_their_positive_check_is_disabled(tmp_pat
     rule_runner.execute(update(tmp_path), "python", "challenge.scripts")
 
 
+def test_a_pair_that_reads_ignored_build_output_fails_in_a_clean_checkout(tmp_path, monkeypatch):
+    _start(tmp_path, monkeypatch)
+    folder = tmp_path / "verification/adoption"
+    folder.mkdir()
+    (tmp_path / ".gitignore").write_text("dist/\n")
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist/rates.txt").write_text("42\n")
+    read = "from pathlib import Path\nbuilt = Path('dist/rates.txt').read_text().strip()\n"
+    (folder / "library.py").write_text(read + "assert built == '42', 'wrong build'\n")
+    (folder / "library.negative.py").write_text(
+        read + "import runpy\nrunpy.run_path('verification/adoption/library.py')\n"
+    )
+    pair = {
+        "adoption.library": [*SCRIPT, "verification/adoption/library.py"],
+        "adoption.library.negative": [*SCRIPT, "verification/adoption/library.negative.py"],
+    }
+    _tasks(tmp_path, pair)
+    candidate = update(tmp_path)
+    for name, argv in pair.items():
+        assert trials.passes(tmp_path, argv), name
+    with pytest.raises(CheckError, match=r"clean checkout\. adoption\.library \[") as missing:
+        rule_runner.execute(candidate, "python", "challenge.scripts")
+    assert missing.value.kind == FailureKind.FAILED_CONTROL
+    assert "dist/rates.txt" in str(missing.value)
+    assert (tmp_path / "dist/rates.txt").read_text() == "42\n"
+
+
 def test_a_negative_for_a_plain_command_cannot_pass_without_the_project(tmp_path, monkeypatch):
     _start(tmp_path, monkeypatch)
     folder = tmp_path / "verification/adoption"

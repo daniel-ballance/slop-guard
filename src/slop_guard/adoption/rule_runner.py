@@ -130,7 +130,7 @@ def execute(project: Project, engine: str, key: str) -> None:
         _builtin(project, engine, key, settings)
     elif _scanner(project, engine, key, settings):
         return
-    elif key == "challenge.static" and engine == "python":
+    elif key == "challenge.static":
         challenge(project, engine, "static", [], settings)
     elif key.startswith("challenge."):
         _challenge(project, engine, key, settings)

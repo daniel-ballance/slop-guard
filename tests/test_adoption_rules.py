@@ -8,7 +8,7 @@ import tomllib
 import pytest
 from adoption_fixtures import CHECK, GOOD, PROBE, project, update
 
-from slop_guard.adoption import challenges, provision, replay, rule_runner, rules
+from slop_guard.adoption import challenges, provision, replay, rule_runner, rules, static
 from slop_guard.adoption.assessment import assess
 from slop_guard.adoption.inventory import inspect_project, sources
 from slop_guard.adoption.sequence import _recipe
@@ -241,22 +241,83 @@ def test_simulated_ts_and_unrelated_static_failures(tmp_path, monkeypatch):
     assert "TS2345" in str(seen)
     assert "--offline" in str(seen)
     assert "export function" in challenges.block("ts", "alpha", 8, 1)
-    monkeypatch.setattr(challenges, "invoke", lambda *_: (1, {}))
+    monkeypatch.setattr(static, "invoke", lambda *_: (1, {}))
     with pytest.raises(ValueError, match="passing control"):
-        challenges.static_challenge(tmp_path, current, "main")
-    monkeypatch.setattr(challenges, "invoke", lambda *_: (0, {}))
+        static.static_challenge(tmp_path, current, "main")
+    monkeypatch.setattr(static, "invoke", lambda *_: (0, {}))
     current.policy["python"]["max_function_loc"] = 10001
     with pytest.raises(ValueError, match="function size"):
-        challenges.static_challenge(tmp_path, current, "main")
+        static.static_challenge(tmp_path, current, "main")
     current.policy["python"]["source_roots"] = []
     with pytest.raises(ValueError, match="No Python"):
-        challenges.static_challenge(tmp_path, current, "main")
+        static.static_challenge(tmp_path, current, "main")
     current.policy["python"].update(source_roots=["src"], max_function_loc=60)
     with pytest.raises(ValueError, match="did not reject"):
-        challenges.static_challenge(tmp_path, current, "main")
+        static.static_challenge(tmp_path, current, "main")
     probe = replay._gate_probes({"reports": {"mutation.txt": "check: killed"}})
     assert probe[-1][1] == "[mutmut-score-below-threshold]"
     assert "survived" in probe[-1][0]["reports"]["mutation.txt"]
+
+
+def test_typescript_static_challenge_injects_a_suppression_and_an_expired_waiver(
+    tmp_path, monkeypatch
+):
+    project(tmp_path)
+    (tmp_path / "src/types.d.ts").write_text("export type Minutes = number;\n")
+    (tmp_path / "src/price.ts").write_text("export const price = 1;\n")
+    current = inspect_project(tmp_path)
+    current.policy["ts"] = {"source_roots": ["src"], "max_function_loc": 5}
+    calls = []
+
+    def check(engine, root, *args):
+        calls.append(engine)
+        if len(calls) == 1:
+            return 0, {}
+        rows = [("waivers.toml", "waiver-expired"), ("src/price.ts", "max-function-loc")]
+        rows.append(("src/price.ts", "no-inline-suppression"))
+        return 1, {"violations": [{"path": path, "rule": rule} for path, rule in rows]}
+
+    monkeypatch.setattr(static, "invoke", check)
+    static.static_challenge(tmp_path, current, "main", "ts")
+    assert calls == ["ts", "ts"]
+    text = (tmp_path / "src/price.ts").read_text()
+    assert "@ts-expect-error" in text
+    assert text.count("total = total + 1;") == 5
+    assert 'rule = "no-inline-suppression"' in (tmp_path / "waivers.toml").read_text()
+    assert (tmp_path / "src/types.d.ts").read_text() == "export type Minutes = number;\n"
+    calls.clear()
+    monkeypatch.setattr(static, "invoke", lambda *_: (len(calls.append(1) or calls) - 1, {}))
+    with pytest.raises(ValueError, match="did not reject"):
+        static.static_challenge(tmp_path, current, "main", "ts")
+    current.policy["ts"]["source_roots"] = []
+    monkeypatch.setattr(static, "invoke", lambda *_: (0, {}))
+    with pytest.raises(ValueError, match="No TypeScript production file"):
+        static.static_challenge(tmp_path, current, "main", "ts")
+
+
+def test_typescript_projects_get_the_static_challenge_instead_of_script_pairs(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    project(tmp_path)
+    (tmp_path / "src/price.ts").write_text("export const price = 1;\n")
+    policy = tmp_path / "slop-guard.toml"
+    (tmp_path / "package.json").write_text('{"name": "parcel", "private": true}\n')
+    runner = policy.read_text().split("runner=", 1)[1].split("\n", 1)[0]
+    policy.write_text(
+        policy.read_text()
+        + f"[ts-verification]\nrunner={runner}\n"
+        + '[ts]\nsource_roots=["src"]\nmax_function_loc=60\n'
+    )
+    tasks = tmp_path / TASKS
+    tasks.write_text(tasks.read_text() + "[ts]\n[ts.checks]\n")
+    candidate = update(tmp_path)
+    checks = tomllib.loads((tmp_path / TASKS).read_text())
+    assert checks["ts"]["checks"]["challenge.static"] == rules.command("ts", "challenge.static")
+    assert checks["python"]["checks"]["challenge.static"] == rules.command(
+        "python", "challenge.static"
+    )
+    assert "ts" in candidate.engines
 
 
 def test_deadline_challenge_requires_both_sides_of_budget(tmp_path):

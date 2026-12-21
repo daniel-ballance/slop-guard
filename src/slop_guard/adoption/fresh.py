@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from slop_guard.adoption import constants, preparation
+from slop_guard.adoption import constants, preparation, workers
 from slop_guard.adoption.budgets import MANIFEST
 from slop_guard.adoption.inventory import Project, file_at, sources
 from slop_guard.adoption.local import CheckError, FailureKind, prepare
@@ -54,14 +54,16 @@ def validate(settings: dict, engine: str) -> None:
     timeout = case.get("timeout_s", DEFAULT_TIMEOUT) if isinstance(case, dict) else 0
     if (
         not isinstance(case, dict)
-        or case.keys() - {"argv", "install", "timeout_s", constants.KEY}
+        or case.keys() - {"argv", "install", "timeout_s", workers.KEY, constants.KEY}
         or not _argv(case.get("argv"))
         or type(timeout) is not int
         or not 0 < timeout <= MAX_TIMEOUT
+        or not workers.valid(case.get(workers.KEY, 1))
     ):
         msg = (
             f"Use [{engine}.ci] in {MANIFEST} with argv (the project's own CI command), "
-            f"optional install and integer timeout_s up to {MAX_TIMEOUT}."
+            f"optional install, integer timeout_s up to {MAX_TIMEOUT} and integer "
+            f"{workers.KEY} up to {workers.MAX}."
         )
         raise ValueError(msg)
     if "install" in case:
@@ -176,7 +178,8 @@ def _failure(
     return CheckError(FailureKind.CI_FAILED, msg)
 
 
-def _trial(root: Path, engine: str, files: list[str], case: dict, limit: int) -> str:
+def _trial(roots: list[Path], engine: str, files: list[str], case: dict, limit: int) -> str:
+    root = roots[0]
     originals = {name: file_at(root, name).read_bytes() for name in files}
     for name in files:
         with file_at(root, name).open("a", encoding="utf-8") as stream:
@@ -190,7 +193,7 @@ def _trial(root: Path, engine: str, files: list[str], case: dict, limit: int) ->
         raise CheckError(FailureKind.MISSED_DEFECT, msg)
     for name, content in originals.items():
         file_at(root, name).write_bytes(content)
-    return constants.run(root, engine, files, case, lambda: not _passes(root, case, limit))
+    return constants.run(roots, engine, files, case, lambda copy: not _passes(copy, case, limit))
 
 
 def run(project: Project, engine: str, settings: dict, tip: str) -> None:
@@ -219,4 +222,13 @@ def run(project: Project, engine: str, settings: dict, tip: str) -> None:
             sys.stdout.write(REUSED + summary)
             return
         limit = min(timeout, SLACK + FACTOR * math.ceil(time.monotonic() - start))
-        remember(note, _trial(root, engine, files, case, limit))
+        source = workers.Source(top, tip, project.root.relative_to(top), engine)
+
+        def ready(other: Path) -> None:
+            for args in steps:
+                installed(other, args, timeout)
+
+        with workers.spares(
+            source, root, workers.jobs(case), ready, lambda other: _passes(other, case, limit)
+        ) as extra:
+            remember(note, _trial([root, *extra], engine, files, case, limit))
