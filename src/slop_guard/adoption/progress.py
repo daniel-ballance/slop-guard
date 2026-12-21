@@ -22,6 +22,7 @@ EXTERNAL = {
 
 class Progress(TypedDict):
     complete: bool
+    local_complete: bool
     replay_passed: bool
     local_controls: dict[str, str]
     challenged: list[str]
@@ -53,8 +54,12 @@ def progress(project: Project, rows: list[dict[str, object]], reports: Reports) 
     if "conformance" in pending and "model" in blocked:
         blocked["conformance"] = "Waiting for the owner-approved model"
     shipped = interfaces(project, reports)
+    actionable = [key for key in pending if key not in blocked]
+    rationale = {key: needed[key] for key in pending if key in needed}
+    interfaces_verified = all(item["verified"] for item in shipped)
     return {
-        "complete": replay and not pending and all(i["verified"] for i in shipped),
+        "complete": replay and not pending and interfaces_verified,
+        "local_complete": replay and not actionable and not rationale and interfaces_verified,
         "replay_passed": replay,
         "local_controls": verified,
         "challenged": [str(r["id"]) for r in rows if r["challenged"]],
@@ -63,9 +68,9 @@ def progress(project: Project, rows: list[dict[str, object]], reports: Reports) 
             for r in rows
             if r["selected"] and r["state"] == "enforced" and not r["challenged"]
         ],
-        "rationale_needed": {key: needed[key] for key in pending if key in needed},
+        "rationale_needed": rationale,
         "pending": pending,
-        "actionable": [key for key in pending if key not in blocked],
+        "actionable": actionable,
         "blocked": blocked,
         "interfaces": shipped,
     }
@@ -76,6 +81,39 @@ def next_task(
 ) -> dict[str, object] | None:
     start = 0 if after is None else 1 + next(i for i, r in enumerate(rows) if r["id"] == after)
     return next((row for row in rows[start:] if row["id"] in state["actionable"]), None)
+
+
+def _completion_lines(state: Progress) -> list[str]:
+    if state["local_complete"]:
+        return [
+            "Local adoption complete (0 actionable tasks remaining).",
+            "Full adoption  incomplete",
+        ]
+    if pending_count := len(state["pending"]):
+        noun = "capability" if pending_count == 1 else "capabilities"
+        heading = f"Full adoption  incomplete  ·  {pending_count} {noun} pending"
+    else:
+        heading = "Full adoption  incomplete"
+    if not state["replay_passed"]:
+        detail = "Local adoption unconfirmed. Full replay is required."
+    elif state["actionable"] or state["rationale_needed"]:
+        detail = "Configured checks passed. Continue the remaining adoption work."
+    else:
+        detail = "Configured checks passed. Verify the remaining shipped interfaces."
+    return [heading, detail]
+
+
+def _deferred_lines(blocked: dict[str, str]) -> list[str]:
+    external = sum(key in EXTERNAL for key in blocked)
+    waiting = len(blocked) - external
+    noun = "control" if external == 1 else "controls"
+    suffix = f" ({waiting} waiting on owner approval)" if waiting else ""
+    return [
+        "Deferred  " + ", ".join(blocked),
+        f"  {external} external/owner {noun} cannot be verified from repository files{suffix}.",
+        "  There is no in-repo approval file. Confirm out of band; see ADOPTION.md.",
+        *(f"  {key}  {reason}" for key, reason in blocked.items()),
+    ]
 
 
 def summary(state: Progress) -> list[str]:
@@ -95,9 +133,7 @@ def summary(state: Progress) -> list[str]:
             *lines,
             "Full adoption  complete for selected local evidence. Confirm hosted controls.",
         ]
-    lines.append(f"Full adoption  incomplete  ·  {len(state['pending'])} capabilities pending")
-    if state["replay_passed"]:
-        lines.append("Configured checks passed. Continue the remaining adoption work.")
+    lines.extend(_completion_lines(state))
     for surface in state["interfaces"]:
         status = "verified" if surface["verified"] else "configured"
         if not surface["required"]:
@@ -108,8 +144,7 @@ def summary(state: Progress) -> list[str]:
     if state["actionable"]:
         lines.append("Local work  " + ", ".join(state["actionable"]))
     if state["blocked"]:
-        lines.append("Deferred  " + ", ".join(state["blocked"]))
-        lines.extend(f"  {key}  {reason}" for key, reason in state["blocked"].items())
+        lines.extend(_deferred_lines(state["blocked"]))
     return lines
 
 

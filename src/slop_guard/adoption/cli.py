@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Never, TypedDict
 
-from slop_guard.adoption import SCHEMA_VERSION, performance
+from slop_guard.adoption import SCHEMA_VERSION, audit, performance
 from slop_guard.adoption.assessment import CATALOG, assess
 from slop_guard.adoption.engines import Reports, run, run_profile
 from slop_guard.adoption.inventory import Project, inspect_project
@@ -110,11 +110,7 @@ def _parser() -> Parser:
         if name in {"adopt", "resume", "upgrade", "new"}:
             _adopt_options(command, name)
         if name == "audit":
-            command.add_argument(
-                "--require-complete",
-                action="store_true",
-                help="Also fail for selected capabilities or shipped interfaces without evidence.",
-            )
+            audit.add_options(command)
         if name == "next":
             command.add_argument("--after", choices=[item.id for item in CATALOG])
     return parser
@@ -218,8 +214,7 @@ def _adoption(project: Project, args: argparse.Namespace) -> tuple[int, Payload]
         adoption=state,
         next=next_task(rows, state, getattr(args, "after", None)),
     )
-    if getattr(args, "require_complete", False) and not state["complete"]:
-        code = max(code, 1)
+    code = audit.exit_code(args, state, code)
     return code, payload
 
 
