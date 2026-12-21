@@ -188,6 +188,13 @@ def test_a_python_library_gets_recipes_that_need_no_command(tmp_path):
     assert "add [python.startup] with argv, output and budget_ms" in startup
     assert '"python", "-c", "import parcel; print(parcel.FUNCTION(ARGUMENTS))"]' in startup
     assert "slow_ms" not in startup
+    assert "own run command" not in startup
+    (tmp_path / "pdm.lock").write_text("")
+    unmanaged = _recipe(inspect_project(tmp_path), "performance")
+    assert (
+        'argv = ["python", "-c", "import parcel; print(parcel.FUNCTION(ARGUMENTS))"].' in unmanaged
+    )
+    assert "Put this project's own run command first. No probe" in unmanaged
     assert "python.api" in _recipe(candidate, "library")
     assert libraries.recipe(candidate, "examples") == ""
 

@@ -5,7 +5,6 @@ import json
 from slop_guard.adoption.budgets import MANIFEST
 from slop_guard.adoption.interfaces import Distribution, distributions
 from slop_guard.adoption.inventory import Project
-from slop_guard.adoption.stacks import DEFAULTS
 
 LIVE = "Installed library journeys checked. Confirm the full journey inventory."
 INSTALLS = {
@@ -29,11 +28,12 @@ def _startup(spec: Distribution) -> str:
             "new Node process and prints one documented result. A short script under "
             "verification/ can run both steps."
         )
-    prefix = (spec.manager or DEFAULTS["python"]).prefix
+    prefix = spec.manager.prefix if spec.manager else ()
     argv = [*prefix, "python", "-c", f"import {name}; print({name}.FUNCTION(ARGUMENTS))"]
+    first = "" if spec.manager else " Put this project's own run command first."
     return (
         f"Import {name} in a new interpreter and print one documented result, for example "
-        f"argv = {json.dumps(argv)}."
+        f"argv = {json.dumps(argv)}.{first}"
     )
 
 
@@ -42,7 +42,7 @@ def _one(spec: Distribution, key: str) -> str:
     if key == "performance":
         return (
             f"In {MANIFEST} add [{engine}.startup] with argv, output and budget_ms. "
-            f"{_startup(spec)} No script, probe or command-line program is needed."
+            f"{_startup(spec)} No probe or command-line program is needed."
         )
     return (
         f"In {MANIFEST} set {key} under [{engine}.checks] to a command that "
