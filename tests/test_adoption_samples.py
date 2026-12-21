@@ -21,6 +21,7 @@ RATES = (
 LOAD = "import runpy; fee = runpy.run_path('src/rates.py')['fee']; "
 DAY = [*GOOD[:-1], LOAD + "assert fee(1440) == 1200, 'wrong fee'"]
 CAPPED = [*GOOD[:-1], LOAD + "assert (fee(1440), fee(1439)) == (1200, 900), 'wrong fee'"]
+LOOSE = [*GOOD[:-1], LOAD + "assert fee(1440) == 1200 and fee(1439) < 1200, 'wrong fee'"]
 
 
 def _start(tmp_path, monkeypatch, source: str) -> None:
@@ -55,15 +56,21 @@ def test_ci_must_reject_each_sampled_constant_change(tmp_path, monkeypatch, caps
         rule_runner.execute(update(tmp_path), "python", "ci")
     assert weak.value.kind == FailureKind.MISSED_DEFECT
     assert "src/rates.py:3 900 to 901 at 'return days * 1200 + min([900], " in str(weak.value)
-    assert "1200 to 1201" not in str(weak.value)
+    assert "src/rates.py:3 900 to 899 at " in str(weak.value)
+    assert "src/rates.py:2 1440 to 1439 at 'days = minutes // [1440]'" in str(weak.value)
+    assert "1440 to 1441" not in str(weak.value)
+    assert "1200 to" not in str(weak.value)
     assert "[[python.ci.equivalent]]" in str(weak.value)
     assert (tmp_path / "src/rates.py").read_text() == RATES
-    assert "1 of 4 single changes" in str(weak.value)
+    assert "3 of 8 single changes" in str(weak.value)
     capsys.readouterr()
     _rules(tmp_path, CAPPED)
     rule_runner.execute(update(tmp_path), "python", "ci")
-    assert "CI rejected 4 of 4 single changes sampled from 4 numbers" in capsys.readouterr().out
-    assert "adds one to sampled production numbers" in _recipe(update(tmp_path), "ci")
+    assert (
+        "CI rejected 8 of 8 single changes, one up and one down for each of 4 numbers "
+        "sampled from 4. 0 declared equivalent."
+    ) in capsys.readouterr().out
+    assert "raises and lowers sampled production numbers by one" in _recipe(update(tmp_path), "ci")
 
 
 def test_an_equivalent_constant_needs_one_number_and_a_reason(tmp_path, monkeypatch, capsys):
@@ -72,13 +79,13 @@ def test_an_equivalent_constant_needs_one_number_and_a_reason(tmp_path, monkeypa
         '\n[[python.ci.equivalent]]\nsource = "src/rates.py"\nfragment = "min(900,"\n'
         'reason = "The cap is covered by a hosted contract test"\n'
     )
-    _rules(tmp_path, DAY, entry)
+    _rules(tmp_path, LOOSE, entry)
     candidate = update(tmp_path)
     settings = rules.settings_for(candidate, "python")
     notes = rule_review.warnings(candidate, "python", settings)
     assert any("declares 1 constants equivalent" in note for note in notes)
     rule_runner.execute(candidate, "python", "ci")
-    assert "rejected 3 of 3 single changes sampled from 4 numbers. 1 declared" in (
+    assert "rejected 6 of 6 single changes, one up and one down for each of 3 numbers" in (
         capsys.readouterr().out
     )
     for stale in ("min(901,", "days * 1200 + min(900,", "return"):
@@ -100,9 +107,12 @@ def test_an_equivalent_constant_needs_one_number_and_a_reason(tmp_path, monkeypa
 def test_constants_skip_text_comments_and_unusual_literals():
     python = '"""Tier 3."""\nLIMIT = 1_000 + 0x10 + 2.5\nFLAG = True\nNOTE = "9 items"\n'
     assert [(row.old, row.new) for row in constants.found("a.py", python)] == [
-        ("1_000", "1001"),
-        ("0x10", "17"),
-        ("2.5", "3.5"),
+        ("1_000", ("1001", "999")),
+        ("0x10", ("17", "15")),
+        ("2.5", ("3.5", "1.5")),
+    ]
+    assert [row.new for row in constants.found("a.py", "LOW = 0\nHUGE = 1e300\n")] == [
+        ("1", "(-1)")
     ]
     assert constants.found("a.py", "def broken(:\n") == []
     ts = (
@@ -111,14 +121,18 @@ def test_constants_skip_text_comments_and_unusual_literals():
         "export const cap = Math.min(1200, blocks[0] * 125)\n"
     )
     assert [(row.old, row.new) for row in constants.found("a.ts", ts)] == [
-        ("0.8", "1.8"),
-        ("1_000", "1001"),
-        ("0x10", "17"),
-        ("1e3", "1001.0"),
-        ("10n", "11n"),
-        ("1200", "1201"),
-        ("0", "1"),
-        ("125", "126"),
+        ("0.8", ("1.8", "(-0.19999999999999996)")),
+        ("1_000", ("1001", "999")),
+        ("0x10", ("17", "15")),
+        ("1e3", ("1001.0", "999.0")),
+        ("10n", ("11n", "9n")),
+        ("1200", ("1201", "1199")),
+        ("0", ("1", "(-1)")),
+        ("125", ("126", "124")),
+    ]
+    assert [row.new for row in constants.found("a.ts", "x = 0x0 - 0n + 1e300\n")] == [
+        ("1", "(-1)"),
+        ("1n", "(-1n)"),
     ]
     many = "".join(f"V{i} = {i + 2}\n" for i in range(40)) + "W = 3\nX = 3\n"
     chosen = constants.sample(constants.found("a.py", many))

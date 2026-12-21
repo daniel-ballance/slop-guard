@@ -118,9 +118,9 @@ def test_advice_is_silent_when_the_shorter_expression_is_ambiguous():
 
 def test_constants_are_skipped_when_their_text_cannot_be_located(monkeypatch):
     found = constants.found("a.py", "A = 1\rB = 2\n")
-    assert [(row.old, row.new, row.start) for row in found] == [("1", "2", 4)]
+    assert [(row.old, row.new, row.start) for row in found] == [("1", ("2", "0"), 4)]
     assert constants.found("a.ts", "const mask = 0x_ + 3\n") == [
-        constants.Constant("a.ts", 19, 20, "3", "4")
+        constants.Constant("a.ts", 19, 20, "3", ("4", "2"))
     ]
     unplaced = ast.Module(body=[ast.Expr(ast.Constant(5))], type_ignores=[])
     with monkeypatch.context() as patch:
@@ -137,7 +137,7 @@ def test_collect_reads_only_small_utf8_sources_with_known_suffixes(tmp_path):
     (tmp_path / "src/large.py").write_text("LIMIT = 7\n" + " " * constants.MAX_SOURCE)
     names = [f"src/{name}" for name in ("rates.py", "notes.txt", "latin.py", "large.py", "gone.py")]
     rows, texts = constants.collect(tmp_path, names)
-    assert rows == [constants.Constant("src/rates.py", 8, 10, "42", "43")]
+    assert rows == [constants.Constant("src/rates.py", 8, 10, "42", ("43", "41"))]
     assert texts == {"src/rates.py": "PRICE = 42\n"}
 
 
@@ -157,16 +157,16 @@ def test_a_surviving_constant_on_a_long_line_is_reported_with_a_short_excerpt(tm
     with pytest.raises(CheckError, match="accepted changed constants") as weak:
         constants.run(tmp_path, "python", ["src/rates.py"], case, accepts)
     assert weak.value.kind == FailureKind.MISSED_DEFECT
-    assert seen == [text.replace("CAP = 900", "CAP = 901")]
+    assert seen == [text.replace("CAP = 900", f"CAP = {cap}") for cap in (901, 899)]
     assert (
         "src/rates.py:1 900 to 901 at \"', 'zone17', 'zone18', 'zone19']; CAP = [900]; "
-        "NAMES = ['zone00', 'zone01', 'zone02',\"."
+        "NAMES = ['zone00', 'zone01', 'zone02',\"; src/rates.py:1 900 to 899 at "
     ) in str(weak.value)
     assert "'zone16'" not in str(weak.value)
     assert "'zone03'" not in str(weak.value)
-    assert "['make', 'ci'] still passed after 1 of 1 single changes" in str(weak.value)
+    assert "['make', 'ci'] still passed after 2 of 2 single changes" in str(weak.value)
     assert path.read_text() == text
-    assert "CI rejected 0 of 1 single changes sampled from 1 numbers" in capsys.readouterr().out
+    assert "CI rejected 0 of 2 single changes, one up and one down" in capsys.readouterr().out
 
 
 def test_the_constant_trial_stops_at_its_time_budget_and_restores_sources(
@@ -177,8 +177,9 @@ def test_the_constant_trial_stops_at_its_time_budget_and_restores_sources(
     path.write_text("LOW = 3\nHIGH = 9\n")
     before = int(path.stat().st_mtime)
     monkeypatch.setattr(constants, "BUDGET", -1)
-    constants.run(tmp_path, "python", ["src/rates.py"], {"argv": ["ci"]}, lambda: True)
-    assert "CI rejected 1 of 1 single changes sampled from 2 numbers" in capsys.readouterr().out
+    case = {"argv": ["ci"]}
+    assert constants.run(tmp_path, "python", ["src/rates.py"], case, lambda: True) == ""
+    assert "CI rejected 1 of 1 single changes" in capsys.readouterr().out
     assert path.read_text() == "LOW = 3\nHIGH = 9\n"
     assert int(path.stat().st_mtime) == before + 2
 

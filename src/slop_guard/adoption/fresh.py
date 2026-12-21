@@ -1,24 +1,33 @@
 """Run the project's own CI in a fresh checkout and require it to notice broken sources."""
 
+import contextlib
+import math
 import os
+import signal
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 from slop_guard.adoption import constants, preparation
 from slop_guard.adoption.budgets import MANIFEST
 from slop_guard.adoption.inventory import Project, file_at, sources
 from slop_guard.adoption.local import CheckError, FailureKind, prepare
-from slop_guard.adoption.prepared import checkout, snapshot
+from slop_guard.adoption.prepared import checkout, record, remember, remembered, snapshot
 from slop_guard.git import git_top_level
 
 KEY = "ci"
 DEFAULT_TIMEOUT = 900
 MAX_TIMEOUT = 7200
 BREAK = "\n)(\n"
+REVISION = 2
+SLACK = 30
+FACTOR = 10
+REUSED = "Reused for identical files. "
 BUILDS = {"build", "compile", "tsc", "make", "prepack", "prepare", "generate"}
 DETAIL = (
     "Project CI passed in a fresh checkout and rejected broken sources and sampled "
-    "constant changes. Confirm the hosted job runs the same command."
+    "constants moved up and down. Confirm the hosted job runs the same command."
 )
 
 
@@ -102,9 +111,10 @@ def recipe(project: Project) -> str:
         "package manager outside the catalogue add install with the frozen dependency "
         "install only. Slop Guard copies the candidate to a fresh checkout without build "
         "output or caches, installs, runs the command, then breaks every production source "
-        "and requires a failure. It then adds one to sampled production numbers, one at a "
-        "time, and requires a failure for each, so test every pricing or limit constant at "
-        "a value where it matters. Keep builds inside the CI command so a new clone works. "
+        "and requires a failure. It then raises and lowers sampled production numbers by "
+        "one, one change at a time, and requires a failure for each. Test every pricing or "
+        "limit constant on both sides of the value where it changes a result. Keep builds "
+        "inside the CI command so a new clone works. "
         "Resume to bind adoption.ci. No script pair or probe is needed. A custom runner "
         "runs the same sequence itself and reports adoption.ci. See ADOPTION.md."
     )
@@ -113,16 +123,23 @@ def recipe(project: Project) -> str:
 def execute(
     root: Path, args: list[str], timeout: int, key: str = KEY
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    with subprocess.Popen(
         args,
         cwd=root,
-        check=False,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         env=preparation.environment(key),
         stdin=subprocess.DEVNULL,
-        timeout=timeout,
-    )
+        start_new_session=True,
+    ) as process:
+        try:
+            out, err = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            raise
+    return subprocess.CompletedProcess(args, process.returncode, out, err)
 
 
 def installed(root: Path, args: list[str], timeout: int) -> None:
@@ -159,12 +176,29 @@ def _failure(
     return CheckError(FailureKind.CI_FAILED, msg)
 
 
+def _trial(root: Path, engine: str, files: list[str], case: dict, limit: int) -> str:
+    originals = {name: file_at(root, name).read_bytes() for name in files}
+    for name in files:
+        with file_at(root, name).open("a", encoding="utf-8") as stream:
+            stream.write(BREAK)
+    if _passes(root, case, limit):
+        msg = (
+            f"Clean CI accepted broken sources. {case['argv']!r} still passed after a "
+            f"syntax error was added to {len(files)} production files. Declare the "
+            "command that builds or tests the product."
+        )
+        raise CheckError(FailureKind.MISSED_DEFECT, msg)
+    for name, content in originals.items():
+        file_at(root, name).write_bytes(content)
+    return constants.run(root, engine, files, case, lambda: not _passes(root, case, limit))
+
+
 def run(project: Project, engine: str, settings: dict, tip: str) -> None:
     if os.environ.get("SLOP_GUARD_CHALLENGE") == KEY:
         msg = "The declared CI command must not start Slop Guard verification itself."
         raise ValueError(msg)
     top = git_top_level(project.root)
-    files = sources(project, engine)
+    files = sorted(sources(project, engine))
     if top is None or not files:
         msg = "Clean CI needs Git history and production sources. Review source_roots."
         raise ValueError(msg)
@@ -173,23 +207,16 @@ def run(project: Project, engine: str, settings: dict, tip: str) -> None:
     steps = install(project, engine, case)
     with checkout(top, tip, reuse=True) as copy:
         root = copy / project.root.relative_to(top)
+        note = record(copy, [REVISION, engine, case, steps, files])
         with snapshot(copy, steps) as restored:
             if not restored:
                 prepare(engine, steps, lambda args: installed(root, args, timeout))
+        start = time.monotonic()
         control = execute(root, case["argv"], timeout)
         if control.returncode:
             raise _failure(project.root, case, timeout, control)
-        originals = {name: file_at(root, name).read_bytes() for name in files}
-        for name in files:
-            with file_at(root, name).open("a", encoding="utf-8") as stream:
-                stream.write(BREAK)
-        if _passes(root, case, timeout):
-            msg = (
-                f"Clean CI accepted broken sources. {case['argv']!r} still passed after a "
-                f"syntax error was added to {len(files)} production files. Declare the "
-                "command that builds or tests the product."
-            )
-            raise CheckError(FailureKind.MISSED_DEFECT, msg)
-        for name, content in originals.items():
-            file_at(root, name).write_bytes(content)
-        constants.run(root, engine, files, case, lambda: not _passes(root, case, timeout))
+        if summary := remembered(note):
+            sys.stdout.write(REUSED + summary)
+            return
+        limit = min(timeout, SLACK + FACTOR * math.ceil(time.monotonic() - start))
+        remember(note, _trial(root, engine, files, case, limit))
