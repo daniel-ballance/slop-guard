@@ -167,3 +167,16 @@ export const DEFAULT_MAGIC_COMMENTS: readonly string[] = [
   "@__NO_SIDE_EFFECTS__",
   "@vite-ignore",
 ];
+
+export const REMOVED_RULES: ReadonlySet<string> = new Set(["shim-budget-exceeded"]);
+
+export const GENERATED_TASK_RUNNER: readonly string[] = [
+  "uv",
+  "run",
+  "--no-project",
+  "--python",
+  "3.12",
+  "python",
+  "-I",
+  "verification/run-guard",
+];

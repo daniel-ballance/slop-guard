@@ -89,20 +89,7 @@ export function renderDoctorText(report: DoctorReport, version: string): void {
   console.log(
     `files:           ts=${String(counts.tsFiles)} ${jsSummary} tests=${String(counts.testFiles)} unsupported=${String(counts.unsupportedFiles)} unscanned=${String(counts.unscannedCodeFiles)}`,
   );
-  if (report.unsupportedFiles.length > 0) {
-    console.log(`uncovered:       ${report.unsupportedFiles.slice(0, 10).join(", ")}`);
-  }
-  for (const root of report.uncoveredRoots)
-    console.log(
-      `verification:    No verification area covers all of source root ${root}. Unmapped new files will fail plan/verify until added to an area (or a baseline area).`,
-    );
-  if (report.unscannedCodeFiles.length > 0) {
-    const extra =
-      report.unscannedCodeFiles.length > 10
-        ? ` (+${String(report.unscannedCodeFiles.length - 10)} more)`
-        : "";
-    console.log(`unscanned:       ${report.unscannedCodeFiles.slice(0, 10).join(", ")}${extra}`);
-  }
+  renderDoctorDiagnostics(report);
   for (const [role, paths] of Object.entries(report.optionalRoles)) {
     console.log(`${`${role}:`.padEnd(17)}${paths.join(", ") || "<disabled>"}`);
   }
@@ -111,6 +98,27 @@ export function renderDoctorText(report: DoctorReport, version: string): void {
     .filter(([, loc]) => loc !== null)
     .map(([name]) => name);
   console.log(`tools found:     ${present.join(", ")}`);
+}
+
+function renderDoctorDiagnostics(report: DoctorReport): void {
+  if (report.unsupportedFiles.length > 0) {
+    console.log(`uncovered:       ${report.unsupportedFiles.slice(0, 10).join(", ")}`);
+  }
+  for (const root of report.uncoveredRoots) {
+    console.log(
+      `verification:    No verification area covers all of source root ${root}. Unmapped new files will fail plan/verify until added to an area (or a baseline area).`,
+    );
+  }
+  for (const warning of report.warnings) {
+    console.log(`warning:         ${warning}`);
+  }
+  if (report.unscannedCodeFiles.length > 0) {
+    const extra =
+      report.unscannedCodeFiles.length > 10
+        ? ` (+${String(report.unscannedCodeFiles.length - 10)} more)`
+        : "";
+    console.log(`unscanned:       ${report.unscannedCodeFiles.slice(0, 10).join(", ")}${extra}`);
+  }
 }
 
 function printFindings(items: readonly Finding[]) {

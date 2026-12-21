@@ -6,13 +6,21 @@ import tomllib
 from slop_guard.adoption import adapter, automation, rules, toolchains, trials
 from slop_guard.adoption.assessment import assess
 from slop_guard.adoption.interfaces import distributions
-from slop_guard.adoption.inventory import POLICY, Project, read, source_files, table
+from slop_guard.adoption.inventory import (
+    POLICY,
+    Project,
+    active_disabled_rules,
+    read,
+    source_files,
+    table,
+)
 from slop_guard.adoption.progress import EXTERNAL
 from slop_guard.adoption.runtime import launcher
 from slop_guard.adoption.setup import ADAPTER, TASK_RUNNER, TASKS, Changes, generated_adapter
+from slop_guard.adoption.taskfiles import Commands, bind_checks
 from slop_guard.requirements import parse_verification
 
-type Commands = dict[str, list[str]]
+_bind = bind_checks
 
 
 def pair(engine: str, key: str) -> tuple[str, str]:
@@ -56,23 +64,6 @@ def _pairs(project: Project, engine: str, warnings: list[str]) -> Commands:
         commands[f"adoption.{key}"] = [*prefix, good]
         commands[f"adoption.{key}.negative"] = [*prefix, bad]
     return commands
-
-
-def _bind(tasks: str, engine: str, commands: Commands) -> str:
-    header = f"[{engine}.checks]\n"
-    if tasks.count(header) != 1:
-        msg = f"Expected one {header.strip()} section in {TASKS}. Merge named tasks manually."
-        raise ValueError(msg)
-    content = "".join(
-        f'"{key}" = {json.dumps(command)}\n' for key, command in sorted(commands.items())
-    )
-    updated = tasks.replace(header, header + content, 1)
-    expected = tomllib.loads(tasks)
-    expected[engine]["checks"].update(commands)
-    if tomllib.loads(updated) != expected:
-        msg = f"Cannot safely extend custom {TASKS}."
-        raise ValueError(msg)
-    return updated
 
 
 def _manifest_area(project: Project, engine: str, section: dict, existing: dict) -> str:
@@ -122,7 +113,7 @@ def _extend(
         trials.bind(project, engine, commands, existing)
         config = table(tomllib.loads(policy).get(engine, {}))
         if (
-            not config.get("disabled_rules")
+            not active_disabled_rules(config)
             and source_files(project.files, engine, config)
             and "max_function_loc" in config
         ):
@@ -144,7 +135,7 @@ def _extend(
                 f'paths = ["."]\nchecks = ["{key}"]\n'
             )
     if additions:
-        tasks = _bind(tasks, engine, additions)
+        tasks = _bind(tasks, engine, additions, allow_create=True)
     return policy, tasks
 
 

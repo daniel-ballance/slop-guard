@@ -7,7 +7,7 @@ from pathlib import Path
 from slop_guard.adoption import rule_review, toolchains
 from slop_guard.adoption.automation import boundary_target, controls
 from slop_guard.adoption.engines import Reports
-from slop_guard.adoption.inventory import POLICY, WORKFLOW, Project, table
+from slop_guard.adoption.inventory import POLICY, WORKFLOW, Project, active_disabled_rules, table
 from slop_guard.adoption.rules import challenged, required_challenges, settings_for
 from slop_guard.adoption.stacks import MANAGERS, SUITES
 from slop_guard.adoption.trials import untried
@@ -66,7 +66,7 @@ def _configured(project: Project, engine: str) -> set[str]:
     result = set()
     if engine in project.policy:
         result.add("ratchet")
-        if not policy.get("disabled_rules"):
+        if not active_disabled_rules(policy):
             result.add("shape")
     for field, practice in (
         ("domain_paths", "boundaries"),

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from slop_guard.config import SlopGuardConfig, load_config
 from slop_guard.git import GitTrustError, git_show_optional_at_commit
-from slop_guard.requirements import Area, Verification
+from slop_guard.requirements import GENERATED_TASK_RUNNER, Area, Verification
 
 _CEILING_FIELDS: tuple[str, ...] = (
     "max_file_loc",
@@ -37,6 +37,28 @@ _SHRINK_FIELDS: tuple[str, ...] = (
 _MANIFEST_PATH = "verification/manifest.json"
 
 
+def _format_expanded(
+    name: str, added: list[str], base: SlopGuardConfig, head: SlopGuardConfig
+) -> list[str]:
+    if (
+        name == "allowed_tool_configs"
+        and base.policy_path == "pyproject.toml"
+        and head.policy_path == "slop-guard.toml"
+        and "slop-guard.toml" in added
+    ):
+        entries = [
+            (
+                "allowed_tool_configs expanded: slop-guard.toml "
+                "(Python policy moved from pyproject.toml)"
+            )
+        ]
+        others = [item for item in added if item != "slop-guard.toml"]
+        if others:
+            entries.append(f"{name} expanded: {', '.join(others)}")
+        return entries
+    return [f"{name} expanded: {', '.join(added)}"]
+
+
 def _diff_config_fields(base: SlopGuardConfig, head: SlopGuardConfig) -> list[str]:
     weakenings: list[str] = []
     for name in _CEILING_FIELDS:
@@ -47,7 +69,7 @@ def _diff_config_fields(base: SlopGuardConfig, head: SlopGuardConfig) -> list[st
     for name in _EXPAND_FIELDS:
         added = sorted(set(getattr(head, name)) - set(getattr(base, name)))
         if added:
-            weakenings.append(f"{name} expanded: {', '.join(added)}")
+            weakenings.extend(_format_expanded(name, added, base, head))
     for name in _SHRINK_FIELDS:
         removed = sorted(set(getattr(base, name)) - set(getattr(head, name)))
         if removed:
@@ -101,8 +123,15 @@ def _diff_verification(base: Verification, head: Verification) -> list[str]:
             f"verification.mutation_score lowered {base.mutation_score} -> {head.mutation_score}"
         )
     if base.runner and head.runner != base.runner:
-        action = "removed" if not head.runner else "changed"
-        weakenings.append(f"verification.runner {action}")
+        if not head.runner:
+            weakenings.append("verification.runner removed")
+        elif head.runner == GENERATED_TASK_RUNNER:
+            weakenings.append(
+                "verification.runner changed "
+                "(target: verification/run-guard; review launcher and tasks)"
+            )
+        else:
+            weakenings.append("verification.runner changed")
     head_areas = {area.id: area for area in head.areas}
     for area in base.areas:
         other = head_areas.get(area.id)

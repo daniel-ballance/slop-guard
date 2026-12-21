@@ -1,6 +1,6 @@
 # Connect a project runner
 
-Use `guard adopt --tasks --plan` first. With a fresh policy and supported test dependencies the CLI connects the adapter. For an existing runner either integrate the new commands there or copy the existing suite command into the correct section of `verification/guard-tasks.toml` and select the adapter in the policy. Never make a runner recursively call `guard verify`.
+Use `guard adopt --tasks --plan` first (or `guard migrate --tasks --plan` when relocating legacy `[tool.slop-guard]` policy or converting a compatible locked pytest runner). With a fresh policy and supported test dependencies the CLI connects the adapter; custom `suite` commands with compatible locked pytest or Vitest flags are preserved when merging bindings, and `always_run_suite = true` keeps `suite` running on checks-only plans. For an existing runner either integrate the new commands there or copy the existing suite command into the correct section of `verification/guard-tasks.toml` and select the adapter in the policy. Never make a runner recursively call `guard verify`.
 
 Keep the project lock. Slop Guard recognizes pytest with pytest-cov under uv or Poetry and Vitest with V8 coverage under pnpm or npm. Review scoped type checks and confirm that they cover both source and test roots. For another toolchain, use the example below with the project’s own argument arrays and report flags.
 

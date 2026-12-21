@@ -10,7 +10,7 @@ from pathlib import Path
 
 from packaging.specifiers import SpecifierSet
 
-from slop_guard.config import SlopGuardConfig, load_config
+from slop_guard.config import SlopGuardConfig, load_config, parse_config_text
 from slop_guard.defaults import ROOT_TOOL_CONFIGS
 from slop_guard.git import index_files, is_git_repo
 from slop_guard.scan import existing_controls
@@ -284,6 +284,11 @@ def apply_init(
         with target.open(mode, encoding="utf-8") as stream:
             stream.write(action.content)
     return actions
+
+
+def validate_policy_pair(pyproject_text: str, slop_guard_text: str) -> SlopGuardConfig:
+    """Validate a candidate pyproject.toml and slop-guard.toml policy pair."""
+    return parse_config_text(pyproject_text, slop_guard_toml_text=slop_guard_text)
 
 
 def adoption_notes(root: Path, actions: list[PlannedAction]) -> list[str]:

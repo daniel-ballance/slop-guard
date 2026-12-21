@@ -3,7 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyInit, loadConfig, main, runDoctor, scanWorkingTree } from "../src/index.ts";
+import { REMOVED_RULES } from "../src/config-defaults.ts";
+import {
+  applyInit,
+  loadConfig,
+  main,
+  RULE_CATALOG,
+  runDoctor,
+  scanWorkingTree,
+} from "../src/index.ts";
 
 const tempDirs: string[] = [];
 
@@ -290,4 +298,42 @@ it("initializes exact shipped sources, tracked tool configs and compiler-exclude
   );
   fs.writeFileSync(path.join(root, "src/a.ts"), 'import "./editor/assets/index.d.ts";');
   expect(scanWorkingTree(root, config).findings.map((f) => f.rule)).toContain("syntax-error");
+});
+
+it("warns in doctor for removed rules in disabled_rules and keeps REMOVED_RULES disjoint from RULE_CATALOG", () => {
+  for (const rule of REMOVED_RULES) {
+    expect(rule in RULE_CATALOG).toBe(false);
+  }
+  const withRemoved = makeTempRepo({
+    "package.json": '{"name":"demo"}',
+    "src/index.ts": "export const x = 1;\n",
+    "slop-guard.toml":
+      '[ts]\nsource_roots = ["src"]\ndisabled_rules = ["shim-budget-exceeded", "max-file-loc"]\n',
+  });
+  const report = runDoctor(withRemoved);
+  expect(report.warnings).toEqual([
+    "Removed rule 'shim-budget-exceeded' in disabled_rules; remove this entry. Shim retirement checks still apply.",
+  ]);
+  const lines: string[] = [];
+  const spy = vi.spyOn(console, "log").mockImplementation((msg: unknown) => {
+    lines.push(String(msg));
+  });
+  try {
+    expect(main(["doctor", withRemoved])).toBe(0);
+    expect(lines.join("\n")).toContain(
+      "warning:         Removed rule 'shim-budget-exceeded' in disabled_rules; remove this entry. Shim retirement checks still apply.",
+    );
+    lines.length = 0;
+    expect(main(["doctor", withRemoved, "--json"])).toBe(0);
+    const parsed: unknown = JSON.parse(lines.join("\n"));
+    expect(parsed).toMatchObject({ warnings: report.warnings });
+  } finally {
+    spy.mockRestore();
+  }
+  const clean = makeTempRepo({
+    "package.json": '{"name":"demo"}',
+    "src/index.ts": "export const x = 1;\n",
+    "slop-guard.toml": '[ts]\nsource_roots = ["src"]\ndisabled_rules = ["max-file-loc"]\n',
+  });
+  expect(runDoctor(clean).warnings).toEqual([]);
 });

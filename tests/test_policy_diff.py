@@ -6,6 +6,7 @@ from pathlib import Path
 
 from slop_guard.cli import main
 from slop_guard.ratchet import evaluate_check
+from slop_guard.requirements import GENERATED_TASK_RUNNER
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -204,3 +205,70 @@ def test_manifest_edge_cases_and_unparseable_base_policy(tmp_path: Path):
     (repo / "slop-guard.toml").write_text(BASE_POLICY, encoding="utf-8")
     bad_base = evaluate_check(repo, base_ref="main")
     assert "Could not parse base policy for weakening comparison." in bad_base.policy_weakenings
+
+
+def test_relocation_and_task_runner_policy_diff_annotations(tmp_path: Path):
+    repo = tmp_path / "reloc"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src/app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests/test_app.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[tool.slop-guard]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'allowed_tool_configs = ["pyproject.toml"]\n'
+        '[tool.slop-guard-verification]\nrunner = ["pytest"]\n',
+        encoding="utf-8",
+    )
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "dev@example.com")
+    _git(repo, "config", "user.name", "Dev")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "legacy")
+
+    (repo / "pyproject.toml").write_text('[project]\nname = "demo"\n', encoding="utf-8")
+    (repo / "slop-guard.toml").write_text(
+        '[python]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'allowed_tool_configs = ["pyproject.toml", "slop-guard.toml", "ruff.toml"]\n'
+        f"[python-verification]\nrunner = {json.dumps(list(GENERATED_TASK_RUNNER))}\n",
+        encoding="utf-8",
+    )
+    res = evaluate_check(repo, base_ref="main")
+    assert res.ok
+    assert (
+        "allowed_tool_configs expanded: slop-guard.toml (Python policy moved from pyproject.toml)"
+        in res.policy_weakenings
+    )
+    assert "allowed_tool_configs expanded: ruff.toml" in res.policy_weakenings
+    assert (
+        "verification.runner changed (target: verification/run-guard; review launcher and tasks)"
+        in res.policy_weakenings
+    )
+
+    (repo / "slop-guard.toml").write_text(
+        '[python]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'allowed_tool_configs = ["pyproject.toml", "pkg/slop-guard.toml"]\n'
+        '[python-verification]\nrunner = ["uv", "run", "python", "verification/run-guard"]\n',
+        encoding="utf-8",
+    )
+    nested = evaluate_check(repo, base_ref="main")
+    assert "allowed_tool_configs expanded: pkg/slop-guard.toml" in nested.policy_weakenings
+    assert "verification.runner changed" in nested.policy_weakenings
+
+    (repo / "slop-guard.toml").write_text(
+        '[python]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'allowed_tool_configs = ["pyproject.toml"]\n'
+        "[python-verification]\nrunner = []\n",
+        encoding="utf-8",
+    )
+    removed = evaluate_check(repo, base_ref="main")
+    assert "verification.runner removed" in removed.policy_weakenings
+
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "already slop-guard")
+    (repo / "slop-guard.toml").write_text(
+        '[python]\nsource_roots = ["src"]\ntest_roots = ["tests"]\n'
+        'allowed_tool_configs = ["pyproject.toml", "slop-guard.toml"]\n',
+        encoding="utf-8",
+    )
+    same_path = evaluate_check(repo, base_ref="main")
+    assert "allowed_tool_configs expanded: slop-guard.toml" in same_path.policy_weakenings
