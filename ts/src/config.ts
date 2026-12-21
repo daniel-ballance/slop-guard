@@ -124,7 +124,6 @@ function buildNumericAndFlagConfig(ts: Record<string, unknown>) {
     maxFunctionLoc: asPosInt(ts["max_function_loc"], 60, "max_function_loc"),
     maxNestingDepth: asPosInt(ts["max_nesting_depth"], 4, "max_nesting_depth"),
     maxPublicMethods: asPosInt(ts["max_public_methods"], 12, "max_public_methods"),
-    maxShimFiles: asPosInt(ts["max_shim_files"], 3, "max_shim_files"),
     maxHooksFiles: asPosInt(ts["max_hooks_files"], 5, "max_hooks_files"),
     cloneWindowLines: asPosInt(ts["clone_window_lines"], 10, "clone_window_lines"),
     minCloneLineLength: asPosInt(ts["min_clone_line_length"], 12, "min_clone_line_length"),

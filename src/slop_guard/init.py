@@ -11,6 +11,8 @@ from pathlib import Path
 from packaging.specifiers import SpecifierSet
 
 from slop_guard.config import SlopGuardConfig, load_config
+from slop_guard.defaults import ROOT_TOOL_CONFIGS
+from slop_guard.git import index_files, is_git_repo
 from slop_guard.scan import existing_controls
 
 MIN_MINOR = 12
@@ -59,6 +61,16 @@ def _detect_roles(
 
 def _toml_list(items: list[str] | tuple[str, ...]) -> str:
     return json.dumps(items, ensure_ascii=False)
+
+
+def _tracked_tools(root: Path) -> list[str]:
+    if not is_git_repo(root):
+        return []
+    return sorted(
+        name
+        for name in index_files(root) & ROOT_TOOL_CONFIGS
+        if not (root / name).is_symlink() and (root / name).is_file()
+    )
 
 
 def _baseline_area(paths: list[str], *, shared: bool) -> list[str]:
@@ -111,7 +123,9 @@ def _render_section(
         for name in config.allowed_tool_configs
         if name in {"slop-guard.toml", "waivers.toml"} or (root / name).is_file()
     ]
-    lines.append(f"allowed_tool_configs = {_toml_list([*allowed, *projects])}")
+    lines.append(
+        f"allowed_tool_configs = {_toml_list([*allowed, *projects, *_tracked_tools(root)])}"
+    )
     if domain_paths:
         lines.append(f"domain_paths = {_toml_list(domain_paths)}")
     if shim_paths:

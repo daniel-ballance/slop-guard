@@ -65,10 +65,14 @@ it("requires the union of transitive checks, validates new reports and binds rep
   const result = run(args(root, "verify"));
   expect(result).toMatchObject({
     code: 0,
-    json: { observed: { coverage: { "src/a.ts": { measured: [1], missed: [] } } } },
+    json: {
+      runner_seconds: expect.any(Number),
+      observed: { coverage: { "src/a.ts": { measured: [1], missed: [] } } },
+    },
   });
   expect(run(args(root, "evidence")).code).toBe(0);
   expect(run(["evidence", root, "--base", "HEAD"]).stdout).toContain("PASS");
+  expect(run(["verify", root, "--base", "HEAD"]).stdout).toMatch(/Runner {2}\d+\.\d{3}s/);
   fs.writeFileSync(path.join(root, "src/a.ts"), "export const a=3;\n");
   expect(run(args(root, "evidence")).stdout).toContain("Stale evidence");
 });
@@ -96,12 +100,14 @@ it.each([
 it("fails when the project changes while running or exits unsuccessfully", () => {
   const run = capture();
   const root = project(
-    runner + '\nfs.writeFileSync("src/a.ts","export const a=9;");process.exitCode=3;',
+    runner +
+      '\nemit("failure.json","{}");fs.writeFileSync("src/a.ts","export const a=9;");process.exitCode=3;',
   );
   const out = run(args(root, "verify"));
   expect(out.code).toBe(1);
   expect(out.stdout).toContain("Candidate changed");
   expect(out.stdout).toContain("exit 3");
+  expect(out.json).toMatchObject({ report_sha256: { "failure.json": expect.any(String) } });
 });
 
 it("uses the working-tree policy and surfaces verification weakenings on policy removal", () => {
@@ -267,7 +273,10 @@ it("replays full verification against an unchanged tree and refuses altered repo
   const flags = ["--full", "--receipt", receipt];
   expect(run([...args(root, "verify"), ...flags])).toMatchObject({
     code: 0,
-    json: { plan: { full: true, changed: [] } },
+    json: {
+      plan: { full: true, changed: [], lines: {} },
+      observed: { coverage: { "src/a.ts": { measured: [1] } } },
+    },
   });
   expect(run([...args(root, "evidence"), ...flags]).code).toBe(0);
   fs.writeFileSync(
@@ -277,6 +286,14 @@ it("replays full verification against an unchanged tree and refuses altered repo
       .replace('"junit.xml":"<testsuite>', '"junit.xml":"<testsuite >'),
   );
   expect(run([...args(root, "evidence"), ...flags]).stdout).toContain("digest mismatch");
+});
+
+it("requires real production coverage before the first source edit", () => {
+  const root = project(runner.replace("DA:1,1", "DA:999,1"));
+  fs.writeFileSync(path.join(root, "src/a.ts"), "export const a = 1;");
+  const result = capture()([...args(root, "verify"), "--full"]);
+  expect(result.code).toBe(1);
+  expect(result.stdout).toContain("First-edit coverage");
 });
 
 it("previews standalone TS scripts and flags missing roots on empty projects", () => {

@@ -4,6 +4,7 @@ Minimal operating rules for `slop-guard` itself.
 
 ## Layout
 
+- `bin/guard` and `src/slop_guard/adoption/` — pinned launcher, capability catalogue, project setup and verification coordination. See `ADOPTION.md`.
 - `src/slop_guard/` — Python 3.12+ guardrail engine, differential ratchet, test gates, initializer, doctor, and CLI (dogfooded against its own 350-LOC & zero-`#`-comment rules).
 - `tests/` — Python unit, bypass-probe, git-ratchet, CLI, and self-dogfood suites.
 - `ts/` — TypeScript + optional React 19 + Svelte `<script lang="ts">` guardrail engine (`oxc-parser`), differential ratchet, JUnit/Stryker gates, and CLI (dogfooded against its own 350-LOC & zero-comment rules).
@@ -21,7 +22,7 @@ uv run --locked ruff check . && uv run --locked ruff format --check .
 uv run --locked ty check && uv run --locked tach check && uv run --locked tach check-external
 uv run --locked slop-guard check .
 uv run --locked vulture src --min-confidence 85
-uv run --locked rumdl check README.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
+uv run --locked rumdl check README.md ADOPTION.md ADAPTERS.md VERIFICATION.md skills/slop-guard-adopt/references/*.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
 uv run --locked pytest
 
 # TypeScript engine

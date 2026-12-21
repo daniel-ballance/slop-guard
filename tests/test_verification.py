@@ -121,6 +121,16 @@ def test_failed_run_cannot_reuse_reports(project, capsys):
     assert "exit 3" in str(result["missing"])
     assert "Missing junit.xml" in str(result["missing"])
     assert _run(capsys, project, "evidence", 1)["report_sha256"] == {}
+    (project / "exercise.py").write_text(
+        RUNNER + '\nout.joinpath("failure.json").write_text("{}")\nraise SystemExit(3)\n'
+    )
+    failed = _run(capsys, project, "verify", 1)
+    assert "failure.json" in failed["report_sha256"]
+    path = Path(failed["receipt"])
+    receipt = json.loads(path.read_text())
+    receipt["reports"]["failure.json"] = "changed"
+    path.write_text(json.dumps(receipt))
+    assert "digest mismatch" in str(_run(capsys, project, "evidence", 1)["missing"])
 
 
 def test_removing_verification_requirements_emits_weakening_notice(project, capsys):
@@ -237,9 +247,18 @@ def test_full_replay_and_ci_attempt_binding(project, capsys, monkeypatch):
     args = ["--full", "--receipt", str(file)]
     result = _run(capsys, project, "verify", 0, *args)
     assert result["plan"]["full"]
+    assert result["plan"]["lines"] == {}
+    assert result["observed"]["coverage"]["src/orders.py"]["measured"] == [1]
     assert _run(capsys, project, "evidence", 0, *args)["observed"]["junit"]["cases"] == ["filter"]
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
     assert "another CI" in str(_run(capsys, project, "evidence", 1, *args)["missing"])
+
+
+@pytest.mark.parametrize("record", ["", "DA:1,0", "DA:999,1"])
+def test_setup_only_change_needs_a_real_production_hit(project, capsys, record):
+    (project / "src/orders.py").write_text("TOTAL = 1\n")
+    (project / "exercise.py").write_text(RUNNER.replace("DA:1,3", record))
+    assert "First-edit coverage" in str(_run(capsys, project, "verify", 1, "--full")["missing"])
 
 
 def test_runner_mutating_candidate_invalidates_receipt(project, capsys):

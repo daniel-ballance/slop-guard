@@ -1,0 +1,34 @@
+version = 1
+capability = "format"
+
+[python.black]
+command = ["black", "--check", "."]
+diagnostics = ["would reformat"]
+
+[python.ruff]
+command = ["ruff", "format", "--check", "."]
+format_section = "format"
+diagnostics = ["would reformat", "would be reformatted"]
+
+[ts."@biomejs/biome"]
+command = ["biome", "check", "."]
+configs = ["biome.json", "biome.jsonc"]
+modes = ["check", "ci", "format"]
+combined = ["check", "ci"]
+lint_mode = "lint"
+enabled = "formatter.enabled"
+flags = ["--error-on-warnings"]
+diagnostics = ["formatter would have printed", "file content differs from formatting output"]
+
+[ts.prettier]
+command = ["prettier", "--check", "."]
+configs = [".prettierrc*", "prettier.config.*"]
+section = "prettier"
+check_flags = ["--check", "-c"]
+diagnostics = ["code style issues"]
+
+[ts.oxfmt]
+command = ["oxfmt", "--check", "."]
+configs = [".oxfmtrc*"]
+check_flags = ["--check"]
+diagnostics = ["format issues found"]

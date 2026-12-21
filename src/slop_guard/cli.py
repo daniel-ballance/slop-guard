@@ -64,7 +64,7 @@ def _is_disallowed_symlink(
     return not points_to_allowed_target or parent_resolved.is_relative_to(boundary)
 
 
-def _root(path: str, *, allow_repo_symlink: bool = False) -> Path:
+def resolve_root(path: str, *, allow_repo_symlink: bool = False) -> Path:
     cwd = Path.cwd()
     logical = Path(os.environ.get("PWD", ""))
     if logical.is_absolute() and logical.is_dir() and logical.samefile(cwd):
@@ -86,7 +86,7 @@ def _root(path: str, *, allow_repo_symlink: bool = False) -> Path:
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
-    root = _root(args.path, allow_repo_symlink=True)
+    root = resolve_root(args.path, allow_repo_symlink=True)
     gate_config = validate_gate_args(
         [str(root / path) for path in args.junit],
         args.min_tests,
@@ -117,7 +117,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
-    root = _root(args.path)
+    root = resolve_root(args.path)
     actions = apply_init(
         root,
         include_github=args.github,
@@ -242,7 +242,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             msg = "Select at most one --profile for verification."
             raise ValueError(msg)
         payload = verify_change(
-            _root(args.path),
+            resolve_root(args.path),
             args.command,
             args.base[0],
             getattr(args, "receipt", None),
@@ -255,7 +255,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2) if args.as_json else render(payload))
         return 0 if payload["ok"] else 1
     if args.command == "doctor":
-        return doctor(args, _root(args.path))
+        return doctor(args, resolve_root(args.path))
     handlers = {
         "check": _cmd_check,
         "init": _cmd_init,

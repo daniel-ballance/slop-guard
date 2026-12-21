@@ -1,0 +1,16 @@
+version = 1
+capability = "junit"
+
+[python.pytest]
+coverage = ["pytest-cov"]
+command = ["pytest", "--cov", "--cov-report=lcov:{evidence}/coverage.info", "--junitxml={evidence}/junit.xml"]
+
+[ts.vitest]
+script = ["vitest", "run"]
+coverage_alias = "--coverage"
+coverage = ["@vitest/coverage-v8"]
+command = [
+  "vitest", "run", "--coverage.enabled", "--coverage.reporter=lcov",
+  "--coverage.reportsDirectory={evidence}", "--reporter=default", "--reporter=junit",
+  "--outputFile.junit={evidence}/junit.xml",
+]

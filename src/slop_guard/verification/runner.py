@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
 
 from slop_guard.verification.plan import Plan, git
@@ -29,7 +31,7 @@ def _save(path: Path, data: dict[str, object]) -> None:
     Path(stream.name).replace(path)
 
 
-def collect(root: Path, path: Path, plan: Plan) -> None:
+def collect(root: Path, path: Path, plan: Plan) -> float:
     if path.exists():
         if not path.is_file() or path.is_symlink():
             msg = "Invalid receipt destination"
@@ -41,6 +43,8 @@ def collect(root: Path, path: Path, plan: Plan) -> None:
         _save(path, {"plan": plan, "reports": {}, "exit_code": None})
     with tempfile.TemporaryDirectory(prefix="slop-guard-run-") as folder:
         env = {**os.environ, "SLOP_GUARD_EVIDENCE": folder, "SLOP_GUARD_PLAN": json.dumps(plan)}
+        env["SLOP_GUARD_SCANNER_PYTHON"] = sys.executable
+        start = time.monotonic()
         result = subprocess.run(
             [arg.replace("{evidence}", folder) for arg in plan["runner"]],
             cwd=root,
@@ -49,8 +53,11 @@ def collect(root: Path, path: Path, plan: Plan) -> None:
             stdin=subprocess.DEVNULL,
             check=False,
         )
+        elapsed = round(time.monotonic() - start, 6)
         reports = {}
-        for name in plan["reports"]:
+        extra = "failure.json" if result.returncode else "timings.json"
+        names = [*plan["reports"], extra]
+        for name in names:
             file = Path(folder) / name
             if file.is_file() and not file.is_symlink():
                 reports[name] = file.read_text(encoding="utf-8")
@@ -63,10 +70,12 @@ def collect(root: Path, path: Path, plan: Plan) -> None:
                 name: hashlib.sha256(raw.encode()).hexdigest() for name, raw in reports.items()
             },
             "exit_code": result.returncode,
+            "runner_seconds": elapsed,
             "run_id": os.getenv("GITHUB_RUN_ID"),
             "attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
         },
     )
+    return elapsed
 
 
 def replay(path: Path, plan: Plan, folder: Path) -> tuple[list[str], dict[str, str]]:
@@ -84,10 +93,19 @@ def replay(path: Path, plan: Plan, folder: Path) -> tuple[list[str], dict[str, s
         errors.append(f"Project checks failed (exit {code!r}).")
     reports = receipt.get("reports")
     digests = {}
-    for name in plan["reports"]:
+    names = list(plan["reports"])
+    extra = "failure.json" if code else "timings.json"
+    if isinstance(reports, dict) and extra in reports:
+        names.append(extra)
+    for name in names:
         raw = reports.get(name) if isinstance(reports, dict) else None
         if not isinstance(raw, str):
-            errors.append(f"Missing {name}. Have the runner emit it in SLOP_GUARD_EVIDENCE.")
+            hint = (
+                "Emit LCOV with project-relative SF and DA records even on a clean full run."
+                if name == "coverage.info"
+                else "Have the runner emit it in SLOP_GUARD_EVIDENCE."
+            )
+            errors.append(f"Missing {name}. {hint}")
             continue
         (folder / name).write_text(raw, encoding="utf-8")
         digests[name] = hashlib.sha256(raw.encode()).hexdigest()

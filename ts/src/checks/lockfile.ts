@@ -122,7 +122,7 @@ function parseNpmLock(text: string, importerPrefix: string): LockfileSnapshot {
 interface LockfileInputs {
   readonly pnpmLockText: string | null;
   readonly packageLockText: string | null;
-  readonly unsupportedLockName: string | null;
+  readonly unsupportedLockNames: readonly string[];
   readonly importerPrefix?: string;
   readonly authoritativeLockfile?: AuthoritativeLockfile | null;
 }
@@ -132,12 +132,13 @@ function parseExplicitAuthoritativeLock(
   inputs: LockfileInputs,
   importerPrefix: string,
 ): LockfileSnapshot {
-  if (inputs.unsupportedLockName !== null) {
+  const [unsupported] = inputs.unsupportedLockNames;
+  if (unsupported !== undefined) {
     return makeSnapshot(
       "conflict",
-      inputs.unsupportedLockName,
+      unsupported,
       importerPrefix,
-      `Unrecognized lockfile '${inputs.unsupportedLockName}' conflicts with authoritative_lockfile '${authoritative}'.`,
+      `Unrecognized lockfile '${unsupported}' conflicts with authoritative_lockfile '${authoritative}'.`,
     );
   }
   const text = authoritative === "pnpm-lock.yaml" ? inputs.pnpmLockText : inputs.packageLockText;
@@ -173,16 +174,19 @@ function detectImplicitConflict(
       'Conflicting lockfiles found (`pnpm-lock.yaml` and `package-lock.json`). Keep a single lockfile, or declare `authoritative_lockfile = "pnpm-lock.yaml"` (or `"package-lock.json"`) in base `slop-guard.toml`.',
     );
   }
-  if (
-    inputs.unsupportedLockName !== null &&
-    (inputs.pnpmLockText !== null || inputs.packageLockText !== null)
-  ) {
-    const existing = inputs.pnpmLockText !== null ? "pnpm-lock.yaml" : "package-lock.json";
+  const [unsupported, other] = inputs.unsupportedLockNames;
+  const existing =
+    inputs.pnpmLockText !== null
+      ? "pnpm-lock.yaml"
+      : inputs.packageLockText !== null
+        ? "package-lock.json"
+        : other;
+  if (unsupported !== undefined && existing !== undefined) {
     return makeSnapshot(
       "conflict",
-      inputs.unsupportedLockName,
+      unsupported,
       importerPrefix,
-      `Conflicting lockfiles found ('${inputs.unsupportedLockName}' alongside '${existing}').`,
+      `Conflicting lockfiles found ('${unsupported}' alongside '${existing}').`,
     );
   }
   return null;
@@ -206,14 +210,9 @@ export function parseLockfileSnapshot(inputs: LockfileInputs): LockfileSnapshot 
   if (inputs.packageLockText !== null) {
     return parseNpmLock(inputs.packageLockText, importerPrefix);
   }
-  if (inputs.unsupportedLockName !== null) {
-    return makeSnapshot(
-      "unsupported",
-      inputs.unsupportedLockName,
-      importerPrefix,
-      `Unsupported lockfile '${inputs.unsupportedLockName}'. Only pnpm-lock.yaml and package-lock.json are supported for semver shim retirement.`,
-    );
-  }
+  const [unsupported] = inputs.unsupportedLockNames;
+  if (unsupported !== undefined)
+    return makeSnapshot("unsupported", unsupported, importerPrefix, null);
   return makeSnapshot("none", null, importerPrefix, null);
 }
 
@@ -291,6 +290,12 @@ export function resolveInstalledPackageVersion(
 ): VersionLookupResult {
   if (snapshot.parseError !== null) {
     return { status: "error", reason: snapshot.parseError };
+  }
+  if (snapshot.kind === "unsupported") {
+    return {
+      status: "error",
+      reason: `Cannot verify '${pkgName}' for semver shim retirement with '${snapshot.filePath}'. Use a supported resolver or a dated review.`,
+    };
   }
   if (snapshot.kind === "none") {
     return {

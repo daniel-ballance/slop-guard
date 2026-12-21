@@ -97,11 +97,38 @@ function statements(file: string, added: (n: number) => boolean, hits: Map<numbe
   return { unmeasured: [...missing], statement_lines: [...mapped] };
 }
 
-export function changedCoverage(root: string, report: string, plan: Plan, errors: string[]) {
+function coverageLines(
+  root: string,
+  sources: Map<string, string[]>,
+  plan: Plan,
+  production?: ReadonlySet<string>,
+) {
+  if (!plan.full || Object.keys(plan.lines).length || !production?.size) return plan.lines;
+  const candidates = [...sources].filter(([name]) => production.has(name));
+  for (const [name, data] of candidates.toSorted(([a], [b]) => a.localeCompare(b))) {
+    const { hits, decisions } = record(data);
+    if (plan.gates.includes("branches") && !decisions.size) continue;
+    const lines = fs.readFileSync(path.join(root, name), "utf8").split(/\r?\n/);
+    for (const [n, executions] of hits)
+      if (executions && lines[n - 1]?.trim()) return { [name]: [[n, n] as [number, number]] };
+  }
+  throw new Error(
+    "First-edit coverage needs a positive LCOV counter on a production line. Emit relative SF paths, DA counts and any required BRDA data even on a clean diff.",
+  );
+}
+
+export function changedCoverage(
+  root: string,
+  report: string,
+  plan: Plan,
+  errors: string[],
+  production?: ReadonlySet<string>,
+) {
   const sources = files(root, report);
   const summary: Record<string, unknown> = {};
   const branches = plan.gates.includes("branches");
-  for (const [name, spans] of Object.entries(plan.lines)) {
+  const lines = coverageLines(root, sources, plan, production);
+  for (const [name, spans] of Object.entries(lines)) {
     const { hits, decisions } = record(sources.get(name) ?? []);
     const added = (n: number) => spans.some(([start, end]) => n >= start && n <= end);
     const { unmeasured, statement_lines } = statements(path.join(root, name), added, hits);

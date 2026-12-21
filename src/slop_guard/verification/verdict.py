@@ -10,6 +10,7 @@ from slop_guard.gates import GateConfig, run_optional_gates
 from slop_guard.git import rev_parse_commit
 from slop_guard.junit_gate import evaluate_junit_xml
 from slop_guard.ratchet import RatchetResult, evaluate_check
+from slop_guard.scan import _collect_source_files
 from slop_guard.verification.coverage import check_coverage
 from slop_guard.verification.plan import Plan, PlanOptions, build_plan
 from slop_guard.verification.runner import collect, receipt_path, replay
@@ -34,7 +35,9 @@ def _regressions(plan: Plan, raw: str) -> list[str]:
     return errors
 
 
-def _evaluate(root: Path, folder: Path, plan: Plan) -> tuple[list[str], dict[str, object]]:
+def _evaluate(
+    root: Path, folder: Path, plan: Plan, sample: set[str]
+) -> tuple[list[str], dict[str, object]]:
     errors: list[str] = []
     observed: dict[str, object] = {}
     for key, names, minimum in (
@@ -58,6 +61,7 @@ def _evaluate(root: Path, folder: Path, plan: Plan) -> tuple[list[str], dict[str
             root,
             coverage.read_text(),
             plan["lines"],
+            sample=sample,
             branches="branches" in plan["gates"],
         )
         errors.extend(issues)
@@ -86,16 +90,22 @@ SKIPPED = (
 
 def _resolve(
     root: Path, tip: str, opts: PlanOptions
-) -> tuple[RatchetResult, SlopGuardConfig, Plan]:
+) -> tuple[RatchetResult, SlopGuardConfig, Plan, set[str]]:
     result = evaluate_check(root, base_ref=tip)
     config = load_config(root)
     plan = build_plan(root, config, tip, result.base_sha or tip, opts)
-    return result, config, plan
+    sample = set()
+    if opts.full and opts.profile is None and not plan["lines"]:
+        _, files = _collect_source_files(root, config)
+        sample = {p.relative_to(root).as_posix() for p in files if p.suffix == ".py"}
+        if sample:
+            plan["reports"] = sorted([*plan["reports"], "coverage.info"])
+    return result, config, plan, sample
 
 
 def _unchanged(root: Path, tip: str, opts: PlanOptions, before: tuple[RatchetResult, Plan]) -> bool:
     """Recheck static checks and plan after the runner, which may have edited the tree."""
-    result, _, plan = _resolve(root, tip, opts)
+    result, _, plan, _ = _resolve(root, tip, opts)
     return (result.to_dict(), plan) == (before[0].to_dict(), before[1])
 
 
@@ -121,7 +131,7 @@ def verify_change(
 ) -> dict[str, object]:
     opts = options or PlanOptions()
     tip = rev_parse_commit(root, base)
-    result, config, plan = _resolve(root, tip, opts)
+    result, config, plan, sample = _resolve(root, tip, opts)
     payload = result.to_dict()
     payload.update(schema_version=1, command=command, plan=plan)
     errors = _unmapped_errors(config, plan)
@@ -135,7 +145,7 @@ def verify_change(
         path = receipt_path(root, receipt, plan)
         payload["receipt"] = str(path)
         if command == "verify":
-            collect(root, path, plan)
+            payload["runner_seconds"] = collect(root, path, plan)
             if not _unchanged(root, tip, opts, (result, plan)):
                 errors.append("Candidate changed during verification. Rerun verify.")
         with tempfile.TemporaryDirectory() as raw:
@@ -143,7 +153,7 @@ def verify_change(
             problems, digests = replay(path, plan, folder)
             errors.extend(problems)
             try:
-                issues, observed = _evaluate(root, folder, plan)
+                issues, observed = _evaluate(root, folder, plan, sample)
             except (ValueError, SyntaxError) as exc:
                 issues, observed = [f"Invalid verification report or source. {exc}"], {}
             errors.extend(issues)
@@ -190,14 +200,7 @@ def render(payload: dict[str, object]) -> str:
     if isinstance(weakenings, list) and weakenings:
         rows.append("Notice  Policy weakened vs base (review in PR):")
         rows.extend(f"  - {item}" for item in weakenings)
-    observed = payload.get("observed")
-    if isinstance(observed, dict):
-        for name in ("junit", "checks"):
-            summary = observed.get(name)
-            if isinstance(summary, dict):
-                rows.append(
-                    f"{name}  {summary['executed']} executed · {summary['skipped']} skipped"
-                )
+    rows.extend(_observations(payload))
     if not plan["reports"]:
         rows.append("Static checks only. No report requirements matched.")
     for name, spans in plan["lines"].items():
@@ -212,3 +215,18 @@ def render(payload: dict[str, object]) -> str:
                 for item in issues
             )
     return "\n".join(rows)
+
+
+def _observations(payload: dict[str, object]) -> list[str]:
+    rows = []
+    observed = payload.get("observed")
+    if "runner_seconds" in payload:
+        rows.append(f"Runner  {payload['runner_seconds']}s")
+    if isinstance(observed, dict):
+        for name in ("junit", "checks"):
+            summary = observed.get(name)
+            if isinstance(summary, dict):
+                rows.append(
+                    f"{name}  {summary['executed']} executed · {summary['skipped']} skipped"
+                )
+    return rows

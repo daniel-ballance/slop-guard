@@ -1,6 +1,10 @@
 # Owner review at PR merge time for guardrail engine, CI workflows, policy, verification scripts, and shims.
 /.github/ @daniel-ballance
 /action.yml @daniel-ballance
+/bin/ @daniel-ballance
+/skills/ @daniel-ballance
+/pyproject.toml @daniel-ballance
+/tests/adoption.sh @daniel-ballance
 /src/ @daniel-ballance
 /ts/ @daniel-ballance
 /tach.toml @daniel-ballance

@@ -232,7 +232,6 @@ max_file_loc = 350
 max_function_loc = 60
 max_nesting_depth = 4
 max_public_methods = 12
-max_shim_files = 3
 
 [tool.slop-guard-verification]
 runner = ["uv", "run", "--locked", "python", "scripts/check.py", "--planned"]

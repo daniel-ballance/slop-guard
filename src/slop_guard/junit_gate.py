@@ -68,7 +68,7 @@ def _junit_finding(rule: str, xml_name: str, message: str, metric: int | None = 
     )
 
 
-def _classify_testcase(elem: ET.Element) -> tuple[bool, int, bool]:
+def classify_testcase(elem: ET.Element) -> tuple[bool, int, bool]:
     skipped = False
     failed = 0
     errored = False
@@ -122,7 +122,7 @@ def _tally_direct_testcases(
                     )
                 )
             seen_ids.add(identity)
-        skipped, failed, errored = _classify_testcase(child)
+        skipped, failed, errored = classify_testcase(child)
         counts.skipped += int(skipped)
         counts.failures += failed
         counts.errors += int(errored)
@@ -225,10 +225,14 @@ class _ReportBuilder(ET.TreeBuilder):
         raise ET.ParseError(msg)
 
 
+def parse_junit(xml_text: str) -> ET.Element:
+    return ET.fromstring(xml_text, parser=ET.XMLParser(target=_ReportBuilder()))
+
+
 def _load_junit_root(junit_path: Path) -> tuple[ET.Element | None, list[Finding]]:
     xml_text = junit_path.read_text(encoding="utf-8")
     try:
-        root = ET.fromstring(xml_text, parser=ET.XMLParser(target=_ReportBuilder()))
+        root = parse_junit(xml_text)
     except ET.ParseError as exc:
         return None, [
             _junit_finding(
@@ -310,7 +314,7 @@ def evaluate_junit_xml(
         failed = [
             tc.get("name", "?")
             for tc in root.iter()
-            if _local_tag(tc.tag) == "testcase" and any(_classify_testcase(tc))
+            if _local_tag(tc.tag) == "testcase" and any(classify_testcase(tc))
         ]
         if failed:
             findings = [

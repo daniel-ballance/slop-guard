@@ -54,7 +54,6 @@ export interface SlopGuardConfig {
   readonly maxFunctionLoc: number;
   readonly maxNestingDepth: number;
   readonly maxPublicMethods: number;
-  readonly maxShimFiles: number;
   readonly maxHooksFiles: number;
   readonly cloneWindowLines: number;
   readonly minCloneLineLength: number;

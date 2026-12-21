@@ -114,7 +114,7 @@ def test_barrel_cannot_import_outside_shims(tmp_path, name, stmt):
     directory = tmp_path / SHIM
     directory.mkdir(parents=True)
     (directory / name).write_text(f"{stmt}\n__all__=['Any', 'cast']")
-    config = SlopGuardConfig(source_roots=("src",), shim_paths=(SHIM,), max_shim_files=0)
+    config = SlopGuardConfig(source_roots=("src",), shim_paths=(SHIM,))
     assert [v.rule for v in scan_repository(tmp_path, config)] == ["shim-init-exports-only"]
 
 

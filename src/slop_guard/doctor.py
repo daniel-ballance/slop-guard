@@ -13,6 +13,11 @@ from slop_guard.git import is_git_repo
 TOOL_CANDIDATES: tuple[str, ...] = (
     "uv",
     "ruff",
+    "black",
+    "flake8",
+    "isort",
+    "mypy",
+    "pyright",
     "ty",
     "tach",
     "ast-grep",

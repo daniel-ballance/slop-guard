@@ -54,7 +54,6 @@ function withTarget(f: Finding, c: SlopGuardConfig): Finding {
     "max-test-file-loc": c.maxTestFileLoc,
     "max-nesting-depth": c.maxNestingDepth,
     "max-class-methods": c.maxPublicMethods,
-    "shim-budget-exceeded": c.maxShimFiles,
     "hooks-budget-exceeded": c.maxHooksFiles,
   };
   const target = thresholds[f.rule];

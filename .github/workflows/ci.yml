@@ -36,7 +36,7 @@ jobs:
           uv run --locked tach check-external
           uv run --locked slop-guard check .
           uv run --locked vulture src --min-confidence 85
-          uv run --locked rumdl check README.md VERIFICATION.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
+          uv run --locked rumdl check README.md ADOPTION.md ADAPTERS.md skills/slop-guard-adopt/references/*.md VERIFICATION.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
           if git cat-file -e "$BASE_SHA:src/slop_guard/verification/verdict.py"; then
             mkdir -p "$RUNNER_TEMP/python-proof"
             uv run --locked slop-guard verify --base "$BASE_SHA" --full --receipt "$RUNNER_TEMP/python-proof/engine.json"
@@ -189,6 +189,12 @@ jobs:
           else
             pnpm run check
           fi
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.15"
+          enable-cache: false
+      - name: Exercise the pinned launcher against a new mixed application
+        run: bash tests/adoption.sh
       - name: Install reference-ts and Chromium browser
         working-directory: reference-ts
         run: |
@@ -259,6 +265,10 @@ jobs:
           GUARD_ROOT="$GITHUB_WORKSPACE/trusted"
           if test ! -f trusted/src/slop_guard/policy_diff.py; then
             echo "::notice::Transition from legacy approval-gated base; reconciling evidence with candidate engine for this change."
+            GUARD_ROOT="$GITHUB_WORKSPACE/candidate"
+          fi
+          if ! grep -q 'plan\["reports"\] = sorted' trusted/src/slop_guard/verification/verdict.py; then
+            echo "::notice::Transition to first-edit coverage. The base scanner cannot recompute a plan that requires coverage.info on a change without source lines; reconciling evidence with the candidate engine for this change."
             GUARD_ROOT="$GITHUB_WORKSPACE/candidate"
           fi
           (cd "$GUARD_ROOT/ts" && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)

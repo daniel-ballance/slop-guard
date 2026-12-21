@@ -79,7 +79,7 @@ function loadAncestorPnpmLockFromDisk(root: string): LockfileSnapshot | null {
       return parseLockfileSnapshot({
         pnpmLockText: pnpmLock,
         packageLockText: null,
-        unsupportedLockName: null,
+        unsupportedLockNames: [],
         importerPrefix: memberPrefix,
       });
     }
@@ -98,13 +98,12 @@ export function loadLockfileFromDisk(
 ): LockfileSnapshot {
   const pnpmLockText = readOptionalFile(path.join(root, "pnpm-lock.yaml"));
   const packageLockText = readOptionalFile(path.join(root, "package-lock.json"));
-  const unsupported =
-    UNSUPPORTED_LOCKS.find((name) => fs.existsSync(path.join(root, name))) ?? null;
+  const unsupported = UNSUPPORTED_LOCKS.filter((name) => fs.existsSync(path.join(root, name)));
   if (
     authoritativeLockfile === null &&
     pnpmLockText === null &&
     packageLockText === null &&
-    unsupported === null
+    unsupported.length === 0
   ) {
     const ancestor = loadAncestorPnpmLockFromDisk(root);
     if (ancestor !== null) {
@@ -114,21 +113,12 @@ export function loadLockfileFromDisk(
   return parseLockfileSnapshot({
     pnpmLockText,
     packageLockText,
-    unsupportedLockName: unsupported,
+    unsupportedLockNames: unsupported,
     authoritativeLockfile,
   });
 }
 
 const UNSUPPORTED_LOCKS = ["npm-shrinkwrap.json", "yarn.lock", "bun.lock", "bun.lockb"];
-
-function detectUnsupportedLockInSet(pathSet: ReadonlySet<string>): string | null {
-  for (const name of UNSUPPORTED_LOCKS) {
-    if (pathSet.has(name)) {
-      return name;
-    }
-  }
-  return null;
-}
 
 function loadAncestorPnpmLockFromCommit(root: string, commitSha: string): LockfileSnapshot | null {
   const prefix = getGitPrefix(root);
@@ -143,7 +133,7 @@ function loadAncestorPnpmLockFromCommit(root: string, commitSha: string): Lockfi
   return parseLockfileSnapshot({
     pnpmLockText: rootLock,
     packageLockText: null,
-    unsupportedLockName: null,
+    unsupportedLockNames: [],
     importerPrefix: prefix,
   });
 }
@@ -161,12 +151,12 @@ function loadLockfileFromCommit(
   const packageLockText = pathSet.has("package-lock.json")
     ? gitShowOptionalAtCommit(root, commitSha, "package-lock.json")
     : null;
-  const unsupported = detectUnsupportedLockInSet(pathSet);
+  const unsupported = UNSUPPORTED_LOCKS.filter((name) => pathSet.has(name));
   if (
     authoritativeLockfile === null &&
     pnpmLockText === null &&
     packageLockText === null &&
-    unsupported === null
+    unsupported.length === 0
   ) {
     const ancestor = loadAncestorPnpmLockFromCommit(root, commitSha);
     if (ancestor !== null) {
@@ -176,7 +166,7 @@ function loadLockfileFromCommit(
   return parseLockfileSnapshot({
     pnpmLockText,
     packageLockText,
-    unsupportedLockName: unsupported,
+    unsupportedLockNames: unsupported,
     authoritativeLockfile,
   });
 }
