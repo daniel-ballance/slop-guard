@@ -21,7 +21,7 @@ Keep a baseline area over all production roots. Reuse the existing table and cho
 
 ```toml
 [python]
-suite = ["uv", "run", "--locked", "pytest", "--cov", "--cov-report=lcov:{evidence}/coverage.info", "--junitxml={evidence}/junit.xml"]
+suite = ["uv", "run", "--locked", "pytest", "--cov=src", "--cov-report=lcov:{evidence}/coverage.info", "--junitxml={evidence}/junit.xml"]
 
 [python.checks]
 "adoption.live" = ["uv", "run", "--locked", "python", "scripts/orders_live.py"]

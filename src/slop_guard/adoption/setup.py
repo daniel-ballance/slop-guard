@@ -9,10 +9,12 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from slop_guard.adoption import coverage_scope as cov
 from slop_guard.adoption import inventory
 from slop_guard.adoption.adapter import TASKS, valid_argument
 from slop_guard.adoption.cli_coverage import subprocess_coverage
 from slop_guard.adoption.engines import invoke
+from slop_guard.adoption.guidance import agents_instructions
 from slop_guard.adoption.interfaces import CONSUMER, Distribution, distributions
 from slop_guard.adoption.inventory import POLICY, WORKFLOW, Project, file_at, read, table
 from slop_guard.adoption.runtime import launcher
@@ -39,12 +41,20 @@ class Changes:
     warnings: list[str] = field(default_factory=list)
 
 
-def _runner(project: Project, engine: str, *, starter: bool) -> list[str]:
+def _runner(
+    project: Project,
+    engine: str,
+    *,
+    starter: bool,
+    warnings: list[str] | None = None,
+    roots: object = None,
+) -> list[str]:
     manager = project.manager(engine)
     suite = measured(engine, project.available[engine])
     if not manager or not suite or (not starter and manager.lock not in project.files):
         return []
-    return suite.run(manager, table(project.manifests[engine].get("scripts", {})))
+    command = suite.run(manager, table(project.manifests[engine].get("scripts", {})))
+    return cov.scope_python(project, command, warnings, roots) if engine == "python" else command
 
 
 def _preview(project: Project, engine: str, profile: str, warnings: list[str]) -> str:
@@ -85,26 +95,11 @@ TASK_RUNNER = ["uv", "run", "--no-project", "--python", "3.12", "python", "-I", 
 
 
 def _task_file(runners: dict[str, list[str]], specs: dict[str, Distribution]) -> str:
-    sections = []
-    for engine, suite in runners.items():
-        task = specs[engine].task() if engine in specs else ""
-        sections.append(
-            f"[{engine}]\nsuite = {json.dumps(suite)}\n\n[{engine}.checks]\n"
-            f"{task}\n[{engine}.reports]\n"
-        )
-    return "\n".join(sections)
-
-
-def _includes_tasks(original: str, proposed: str) -> bool:
-    actual = tomllib.loads(original)
-    for engine, suite in tomllib.loads(proposed).items():
-        section = table(actual.get(engine, {}))
-        if section.get("suite") != suite["suite"]:
-            return False
-        commands = table(section.get("checks", {}))
-        if any(commands.get(k) != v for k, v in suite["checks"].items()):
-            return False
-    return True
+    return "\n".join(
+        f"[{engine}]\nsuite = {json.dumps(suite)}\n\n[{engine}.checks]\n"
+        f"{specs[engine].task() if engine in specs else ''}\n[{engine}.reports]\n"
+        for engine, suite in runners.items()
+    )
 
 
 def generated_adapter(root: Path) -> bool:
@@ -119,8 +114,13 @@ def generated_adapter(root: Path) -> bool:
     }
 
 
-def _suites(project: Project, options: Options, changes: Changes) -> dict[str, list[str]]:
-    runners = {e: _runner(project, e, starter=options.starter) for e in project.engines}
+def _suites(
+    project: Project, options: Options, changes: Changes, roots: object = None
+) -> dict[str, list[str]]:
+    runners = {
+        e: _runner(project, e, starter=options.starter, warnings=changes.warnings, roots=roots)
+        for e in project.engines
+    }
     for engine, suite in runners.items():
         if project.verification[engine].runner:
             continue
@@ -143,35 +143,49 @@ def _suites(project: Project, options: Options, changes: Changes) -> dict[str, l
     return runners
 
 
+def _reconcile_file(
+    project: Project, name: str, proposal: cov.TaskProposal, warnings: list[str]
+) -> tuple[bool, str | None]:
+    if name not in project.files:
+        return True, proposal.proposed
+    original = read(project.root, name)
+    if name == TASKS:
+        return cov.reconcile_tasks(project, original, proposal, warnings)
+    if original == proposal.proposed:
+        return True, None
+    consumer_hash = "f6e0b76f29a1f5716247f9a8d41473778a564d34216463becb2faed79d701e66"
+    replaceable = (name == ADAPTER and generated_adapter(project.root)) or (
+        name == CONSUMER and hashlib.sha256(original.encode()).hexdigest() == consumer_hash
+    )
+    return (True, proposal.proposed) if replaceable else (False, None)
+
+
 def _tasks(
-    project: Project, options: Options, changes: Changes, specs: dict[str, Distribution]
+    project: Project,
+    options: Options,
+    changes: Changes,
+    specs: dict[str, Distribution],
+    roots: object = None,
 ) -> dict[str, list[str]]:
-    runners = _suites(project, options, changes)
+    runners = _suites(project, options, changes, roots)
     if not options.tasks and not specs:
+        cov.migrate_existing_tasks(project, TASK_RUNNER, changes.contents, changes.warnings, roots)
         return runners
+    base_tasks = _task_file(runners, {})
     proposed = {ADAPTER: launcher("runner"), TASKS: _task_file(runners, specs)}
     if specs:
         proposed[CONSUMER] = launcher("installed")
     edits = {}
     for name, data in proposed.items():
-        if name not in project.files:
-            edits[name] = data
-        elif (original := read(project.root, name)) != data:
-            if (name == ADAPTER and generated_adapter(project.root)) or (
-                name == CONSUMER
-                and hashlib.sha256(original.encode()).hexdigest()
-                == "f6e0b76f29a1f5716247f9a8d41473778a564d34216463becb2faed79d701e66"
-            ):
-                edits[name] = data
-                continue
-            if name == TASKS and original == _task_file(runners, {}):
-                edits[name] = data
-                continue
-            if name == TASKS and _includes_tasks(original, data):
-                continue
+        ok, updated = _reconcile_file(
+            project, name, cov.TaskProposal(data, base_tasks, roots), changes.warnings
+        )
+        if not ok:
             changes.warnings.append(f"Preserved custom {name}. Review the proposed bindings.")
             specs.clear()
             return {engine: [] for engine in project.engines}
+        if updated is not None:
+            edits[name] = updated
     changes.contents.update(edits)
     if edits:
         changes.warnings.append(
@@ -225,10 +239,15 @@ def _installed(project: Project, spec: Distribution, content: str, changes: Chan
 def _configure(project: Project, options: Options, changes: Changes) -> set[str]:
     ready = set()
     original = content = read(project.root, POLICY)
+    previews = {
+        engine: _preview(project, engine, options.profile, changes.warnings)
+        for engine in project.engines
+    }
+    roots = cov.preview_roots(previews.get("python", ""))
     specs = _compatible(project, original, changes)
-    runners = _tasks(project, options, changes, specs)
+    runners = _tasks(project, options, changes, specs, roots)
     for engine in project.engines:
-        addition = _preview(project, engine, options.profile, changes.warnings)
+        addition = previews[engine]
         runner = runners[engine]
         connect = bool(runner) and (bool(addition) or _can_extend(project, engine, original))
         if connect:
@@ -247,58 +266,11 @@ def _configure(project: Project, options: Options, changes: Changes) -> set[str]
             content += ("\n\n" if content else "") + addition.lstrip("\n")
         if engine in specs and engine in ready:
             content += _installed(project, specs[engine], content, changes)
+    content = cov.migrate_inline_runner(project, content, changes.warnings, roots)
     if content != original:
         tomllib.loads(content)
         changes.contents[POLICY] = content
     return ready
-
-
-def instructions(ref: str, *, complete: bool) -> str:
-    base = shlex.quote(ref)
-    commands = [f"guard check . --base {base}"]
-    if complete:
-        commands.extend(f"guard {step} . --base {base}" for step in ("plan", "verify", "evidence"))
-    return (
-        "# Project verification\n\n"
-        "Confirm the intended outcome and edge cases. Use the actual target branch below. "
-        "Run project code in an isolated environment. Treat external input as untrusted.\n\n"
-        "```bash\n" + "\n".join(commands) + "\n```\n\n"
-        "During full adoption run `guard resume` against the same base in isolation. "
-        f"Keep existing tools. Set suite in {TASKS}. For automatic challenges keep the exact "
-        f"launcher in the verification section, `runner = {json.dumps(TASK_RUNNER)}`. "
-        "Prefer verification/guard-rules.toml for commands and installed examples. "
-        "Use [python.instructions] or [ts.instructions] with required phrases from AGENTS.md. "
-        'For a verified Python library-to-CLI boundary add reuse = "local.boundaries" '
-        "inside the composition rationale when it covers the risk. Skip duplicate checks. "
-        "For other Python import limits use [[python.imports]] with capability (composition or "
-        "custom-rules), source and forbid. Justify composition and custom-rules under "
-        "[python.rationale] or [ts.rationale] with source, evidence (literal excerpt) and "
-        "reason (distinct project risk). Preserve domain rules. Use prepare for frozen installs "
-        "in clean copies. For deterministic installs enable reuse_preparation = true and "
-        "for identical read-only positive tasks use reuse_checks = true. See ADAPTERS.md. "
-        "Emit JUnit and LCOV on clean diffs. Review fragile probe warnings. Use short expressions "
-        "or {{id}} in current and defect. Report the first counterexample per property. "
-        "Require a passing control and the intended diagnostic. Reject unrelated crashes. "
-        "Prove stale locks fail. Check PDM before sync. For Yarn change a cached range. "
-        "Declare the existing CI under [python.ci] or [ts.ci]. It must pass in a fresh checkout "
-        "and fail when a number changes by one. Negatives call their positive check. Keep local "
-        "names out of scripts, current and defect. Repeat until only external decisions remain. "
-        "Prefer [[python.terminal]] or [[ts.terminal]] for tmux. Set probe_delay_ms "
-        "and budget_ms together on one successful case. Omit timeout_ms on that case for "
-        "an automatic deadline with measured tmux overhead and real slow and hang controls. "
-        "Try replacing ordinary cases with both valid endpoints. Choose inputs that expose "
-        "rounding on a non-integral result and fees beyond the first boundary. "
-        "Compare installed, terminal and suite examples. Exercise CLI output and errors "
-        "under suite coverage too. Review missed lines before adding more examples. "
-        "Add budget_ms to one successful terminal case for automatic startup verification "
-        "without a script or probe. Allow terminal overhead. "
-        "Keep the measured command and startup budget fixed during optimization. "
-        "Review total test and verification size and time. Extend examples before adding "
-        "cases, preserve named regressions and avoid repeated builds or timeout waits. "
-        "Report remaining gaps and show the evidence for changed behaviour. "
-        "Require owner review for CI, policy, scripts, shims, dependencies and high-risk "
-        "changes. Escalate before expanding permissions or deploying.\n"
-    )
 
 
 def propose(project: Project, options: Options) -> Changes:
@@ -308,8 +280,8 @@ def propose(project: Project, options: Options) -> Changes:
     changes = Changes(warnings=inventory.excluded_engine_notes(project))
     ready = _configure(project, options, changes)
     if options.agents and "AGENTS.md" not in project.files:
-        changes.contents["AGENTS.md"] = instructions(
-            options.base, complete=ready == set(project.engines)
+        changes.contents["AGENTS.md"] = agents_instructions(
+            options.base, TASK_RUNNER, complete=ready == set(project.engines)
         )
     if options.github or (options.upgrade and WORKFLOW in project.files):
         pin = os.environ.get("SLOP_GUARD_PIN", "")

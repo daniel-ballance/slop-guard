@@ -63,7 +63,16 @@ def main():
     parser = argparse.ArgumentParser(prog="parcel")
     parser.parse_args()
 PY
-printf 'def test_example():\n    assert 2 + 2 == 4\n' > tests/test_example.py
+cat > tests/test_example.py <<'PY'
+import subprocess
+import sys
+
+
+def test_example(tmp_path):
+    script = tmp_path / "pool_cleanup.py"
+    script.write_text("assert 2 + 2 == 4\n")
+    subprocess.run([sys.executable, str(script)], check=True)
+PY
 printf '.venv/\n__pycache__/\n.coverage\n.pytest_cache/\n' > .gitignore
 uv lock
 ../guard adopt --tasks
