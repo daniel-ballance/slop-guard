@@ -1,0 +1,587 @@
+#!/usr/bin/env python3
+"""Mint and cache short-lived GitHub App installation tokens for agent personas.
+
+Zero external Python dependencies: signs RS256 JWTs with `/usr/bin/openssl` and
+calls the GitHub REST API with `urllib.request`.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import stat
+import subprocess
+import sys
+import time
+from typing import Any
+import urllib.error
+import urllib.parse
+import urllib.request
+
+CONFIG_DIR = Path(os.environ.get("AGENT_BOTS_CONFIG_DIR", str(Path.home() / ".config" / "agent-bots")))
+CONFIG_PATH = CONFIG_DIR / "bots.json"
+CACHE_DIR = Path(os.environ.get("AGENT_BOTS_CACHE_DIR", str(Path.home() / ".cache" / "agent-bots")))
+API_BASE = os.environ.get("AGENT_BOTS_API_BASE", "https://api.github.com").rstrip("/")
+API_VERSION = "2022-11-28"
+REFRESH_MARGIN_SECONDS = 300
+PERSONA_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _validate_persona_name(name: str) -> str:
+    if not name or name in {".", ".."} or not PERSONA_RE.match(name):
+        raise SystemExit(f"Invalid persona name: {name!r}")
+    return name
+
+
+def _ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, stat.S_IRWXU)
+
+
+def _atomic_write_text(path: Path, content: str, mode: int = 0o600) -> None:
+    _ensure_private_dir(path.parent)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _mint_jwt(app_id: str, private_key_path: Path) -> str:
+    if not private_key_path.is_file():
+        raise SystemExit(f"Private key not found: {private_key_path}")
+    now = int(time.time())
+    header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = _b64url(
+        json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)}, separators=(",", ":")).encode()
+    )
+    signing_input = f"{header}.{payload}".encode("ascii")
+    proc = subprocess.run(
+        ["/usr/bin/openssl", "dgst", "-sha256", "-sign", str(private_key_path)],
+        input=signing_input,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise SystemExit(f"openssl signing failed: {proc.stderr.decode(errors='replace').strip()}")
+    return f"{header}.{payload}.{_b64url(proc.stdout)}"
+
+
+def _api_request(method: str, path: str, bearer: str, body: dict[str, object] | None = None) -> Any:
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {bearer}",
+        "X-GitHub-Api-Version": API_VERSION,
+        "User-Agent": "gh-bot-token/2.0",
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"{API_BASE}{path}", data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors="replace")
+        raise SystemExit(f"GitHub API {method} {path} failed ({exc.code}): {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise SystemExit(f"GitHub API {method} {path} failed: {exc.reason}") from exc
+
+
+def _load_config() -> dict[str, dict[str, Any]]:
+    if not CONFIG_PATH.is_file():
+        raise SystemExit(f"Bot config not found: {CONFIG_PATH}")
+    try:
+        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"Invalid JSON in {CONFIG_PATH}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise SystemExit(f"Invalid bot config in {CONFIG_PATH}: expected JSON object")
+    return raw
+
+
+def _get_persona(name: str) -> dict[str, Any]:
+    _validate_persona_name(name)
+    cfg = _load_config()
+    if name not in cfg or not isinstance(cfg[name], dict):
+        available = ", ".join(sorted(cfg)) or "(none)"
+        raise SystemExit(f"Unknown bot persona {name!r}. Available: {available}")
+    return cfg[name]
+
+
+def _get_token(name: str, persona: dict[str, Any]) -> str:
+    _validate_persona_name(name)
+    _ensure_private_dir(CACHE_DIR)
+    cache_file = CACHE_DIR / f"{name}.json"
+    now = dt.datetime.now(dt.UTC)
+    if cache_file.is_file():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            exp = dt.datetime.fromisoformat(str(cached["expires_at"]).replace("Z", "+00:00"))
+            if exp - now > dt.timedelta(seconds=REFRESH_MARGIN_SECONDS) and cached.get("token"):
+                return str(cached["token"])
+        except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+            pass
+
+    app_id = str(persona.get("app_id", "")).strip()
+    inst_id = str(persona.get("installation_id", "")).strip()
+    raw_key = str(persona.get("private_key", "")).strip()
+    if not app_id:
+        raise SystemExit(f"Persona {name!r} is missing 'app_id' in {CONFIG_PATH}")
+    if not inst_id:
+        raise SystemExit(
+            f"Persona {name!r} is missing 'installation_id' in {CONFIG_PATH}. "
+            "Install the GitHub App and run `gh-bot-setup --sync-installations` or `gh-bot-token --configure`."
+        )
+    if not raw_key:
+        raise SystemExit(f"Persona {name!r} is missing 'private_key' in {CONFIG_PATH}")
+
+    key_path = Path(raw_key).expanduser()
+    jwt_token = _mint_jwt(app_id, key_path)
+    resp = _api_request("POST", f"/app/installations/{urllib.parse.quote(inst_id, safe='')}/access_tokens", jwt_token, body={})
+    if not isinstance(resp, dict) or "token" not in resp or "expires_at" not in resp:
+        raise SystemExit(f"Unexpected access_tokens response for {name!r}")
+    payload = {"token": resp["token"], "expires_at": resp["expires_at"]}
+    _atomic_write_text(cache_file, json.dumps(payload), mode=0o600)
+    return str(resp["token"])
+
+
+def _discover_data(app_id: str, key_path: Path) -> dict[str, Any]:
+    jwt_token = _mint_jwt(app_id, key_path)
+    app_info = _api_request("GET", "/app", jwt_token)
+    installs = _api_request("GET", "/app/installations", jwt_token)
+    if not isinstance(app_info, dict) or not isinstance(installs, list):
+        raise SystemExit("Unexpected discovery response from GitHub API")
+    slug = str(app_info.get("slug", ""))
+    bot_login = f"{slug}[bot]" if slug else ""
+    bot_user: Any = {}
+    if bot_login:
+        bot_user = _api_request("GET", f"/users/{urllib.parse.quote(bot_login, safe='')}", jwt_token)
+    bot_id = bot_user.get("id") if isinstance(bot_user, dict) else None
+    return {
+        "app_id": str(app_info.get("id", app_id)),
+        "slug": slug,
+        "bot_login": bot_login,
+        "bot_user_id": bot_id,
+        "git_name": bot_login or None,
+        "git_email": f"{bot_id}+{bot_login}@users.noreply.github.com" if bot_id and bot_login else None,
+        "permissions": app_info.get("permissions") if isinstance(app_info.get("permissions"), dict) else {},
+        "installations": [
+            {
+                "installation_id": str(item.get("id")),
+                "account": item.get("account", {}).get("login") if isinstance(item.get("account"), dict) else None,
+                "repository_selection": item.get("repository_selection"),
+            }
+            for item in installs
+            if isinstance(item, dict)
+        ],
+    }
+
+
+def _discover(app_id: str, key_path: Path) -> None:
+    summary = _discover_data(app_id, key_path)
+    print(json.dumps(summary, indent=2))
+
+
+def _resolve_git_identity(persona: dict[str, Any]) -> tuple[str | None, str | None]:
+    git_name = str(persona.get("git_name") or persona.get("bot_login") or "").strip() or None
+    git_email = str(persona.get("git_email") or "").strip() or None
+    if not git_email:
+        bot_id = persona.get("bot_user_id")
+        bot_login = str(persona.get("bot_login") or "").strip()
+        if bot_id and bot_login:
+            git_email = f"{bot_id}+{bot_login}@users.noreply.github.com"
+    return git_name, git_email
+
+
+def _git_credential(persona_name: str, operation: str) -> int:
+    _validate_persona_name(persona_name)
+    if operation in {"store", "erase"}:
+        return 0
+    if operation != "get":
+        return 0
+
+    attrs: dict[str, str] = {}
+    for raw_line in sys.stdin:
+        line = raw_line.rstrip("\r\n")
+        if not line:
+            break
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        attrs[key] = value
+
+    host = attrs.get("host", "")
+    protocol = attrs.get("protocol", "")
+    if host != "github.com" or protocol not in {"", "https"}:
+        return 0
+
+    token = _get_token(persona_name, _get_persona(persona_name))
+    sys.stdout.write(
+        "protocol=https\n"
+        "host=github.com\n"
+        "username=x-access-token\n"
+        f"password={token}\n"
+    )
+    sys.stdout.flush()
+    return 0
+
+
+def _git_env(persona_name: str) -> int:
+    persona = _get_persona(persona_name)
+    git_name, git_email = _resolve_git_identity(persona)
+    if not git_name and not git_email:
+        raise SystemExit(
+            f"Persona {persona_name!r} has no git_name/git_email configured in {CONFIG_PATH}. "
+            "Run `gh-bot-setup --sync-installations` or `gh-bot-token --configure`."
+        )
+    lines: list[str] = []
+    if git_name:
+        quoted_name = shlex.quote(git_name)
+        lines.append(f"export GIT_AUTHOR_NAME={quoted_name}")
+        lines.append(f"export GIT_COMMITTER_NAME={quoted_name}")
+    if git_email:
+        quoted_email = shlex.quote(git_email)
+        lines.append(f"export GIT_AUTHOR_EMAIL={quoted_email}")
+        lines.append(f"export GIT_COMMITTER_EMAIL={quoted_email}")
+    print("\n".join(lines))
+    return 0
+
+
+def _run_git(persona_name: str, git_args: list[str]) -> int:
+    persona = _get_persona(persona_name)
+    helper_bin = shlex.quote(str(Path(__file__).resolve()))
+    helper_cmd = f"!{helper_bin} --git-credential {shlex.quote(persona_name)}"
+    env = os.environ.copy()
+    git_name, git_email = _resolve_git_identity(persona)
+    if git_name:
+        env["GIT_AUTHOR_NAME"] = git_name
+        env["GIT_COMMITTER_NAME"] = git_name
+    if git_email:
+        env["GIT_AUTHOR_EMAIL"] = git_email
+        env["GIT_COMMITTER_EMAIL"] = git_email
+    cmd = [
+        "git",
+        "-c",
+        "credential.helper=",
+        "-c",
+        f"credential.helper={helper_cmd}",
+        *git_args,
+    ]
+    proc = subprocess.run(cmd, env=env, check=False)
+    return proc.returncode
+
+
+def _validate_private_key(pem_path: Path) -> Path:
+    resolved = pem_path.expanduser().resolve()
+    if not resolved.is_file():
+        raise SystemExit(f"Private key not found: {resolved}")
+    proc = subprocess.run(
+        ["/usr/bin/openssl", "pkey", "-in", str(resolved), "-check", "-noout"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.decode(errors="replace").strip()
+        raise SystemExit(f"Invalid private key {resolved}: {detail}")
+    return resolved
+
+
+def _configure(persona_name: str, app_id: str, pem_path: Path) -> int:
+    _validate_persona_name(persona_name)
+    if not app_id.strip():
+        raise SystemExit("app_id must not be empty")
+    resolved_key = _validate_private_key(pem_path)
+    os.chmod(resolved_key, 0o600)
+
+    summary = _discover_data(app_id.strip(), resolved_key)
+    installs = summary.get("installations", [])
+
+    _ensure_private_dir(CONFIG_DIR)
+    cfg: dict[str, Any] = {}
+    if CONFIG_PATH.is_file():
+        cfg = _load_config()
+
+    existing = cfg.get(persona_name) if isinstance(cfg.get(persona_name), dict) else {}
+    entry: dict[str, Any] = {
+        "app_id": summary["app_id"],
+        "slug": summary["slug"],
+        "private_key": str(resolved_key),
+    }
+
+    existing_inst = str(existing.get("installation_id", "")).strip()
+    inst_ids = [str(item["installation_id"]) for item in installs if item.get("installation_id")]
+    if len(inst_ids) == 1:
+        entry["installation_id"] = inst_ids[0]
+    elif len(inst_ids) > 1:
+        chosen = existing_inst if existing_inst in inst_ids else inst_ids[0]
+        entry["installation_id"] = chosen
+        print(
+            f"Note: multiple installations found ({', '.join(inst_ids)}); selected {chosen}.",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"Note: no installations found for {summary['slug'] or app_id}. "
+            "Install the app on GitHub and re-run --configure or `gh-bot-setup --sync-installations`.",
+            file=sys.stderr,
+        )
+
+    if summary.get("bot_login"):
+        entry["bot_login"] = summary["bot_login"]
+    if summary.get("bot_user_id") is not None:
+        entry["bot_user_id"] = summary["bot_user_id"]
+    if summary.get("git_name"):
+        entry["git_name"] = summary["git_name"]
+    if summary.get("git_email"):
+        entry["git_email"] = summary["git_email"]
+
+    cfg[persona_name] = entry
+    _atomic_write_text(CONFIG_PATH, json.dumps(cfg, indent=2) + "\n", mode=0o600)
+
+    print(
+        json.dumps(
+            {
+                "configured": persona_name,
+                "config_path": str(CONFIG_PATH),
+                "persona": entry,
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _check_mode(path: Path, expected_mode: int) -> tuple[bool, str]:
+    try:
+        st = path.stat()
+    except OSError as exc:
+        return False, f"missing ({exc.strerror or exc})"
+    actual = stat.S_IMODE(st.st_mode)
+    if actual != expected_mode:
+        return False, f"mode {oct(actual)} (expected {oct(expected_mode)})"
+    return True, f"ok ({oct(actual)})"
+
+
+def _status(live: bool = False) -> int:
+    ok = True
+    print(f"Config dir: {CONFIG_DIR}")
+    dir_ok, dir_msg = _check_mode(CONFIG_DIR, 0o700)
+    print(f"  permissions: {dir_msg}")
+    if not dir_ok:
+        ok = False
+
+    cfg_ok, cfg_msg = _check_mode(CONFIG_PATH, 0o600)
+    print(f"Config file: {CONFIG_PATH} -> {cfg_msg}")
+    if not cfg_ok:
+        ok = False
+
+    if CONFIG_DIR.is_dir():
+        pem_files = sorted(CONFIG_DIR.glob("*.pem"))
+        if pem_files:
+            print("PEM files in config dir:")
+            for pem in pem_files:
+                p_ok, p_msg = _check_mode(pem, 0o600)
+                print(f"  {pem.name}: {p_msg}")
+                if not p_ok:
+                    ok = False
+
+    if CACHE_DIR.exists():
+        cdir_ok, cdir_msg = _check_mode(CACHE_DIR, 0o700)
+        print(f"Cache dir: {CACHE_DIR} -> {cdir_msg}")
+        if not cdir_ok:
+            ok = False
+        for cfile in sorted(CACHE_DIR.glob("*.json")):
+            cf_ok, cf_msg = _check_mode(cfile, 0o600)
+            if not cf_ok:
+                print(f"  {cfile.name}: {cf_msg}")
+                ok = False
+
+    if not CONFIG_PATH.is_file():
+        print("Personas: none (bots.json missing)")
+        return 1
+
+    try:
+        cfg = _load_config()
+    except SystemExit as exc:
+        print(f"Error reading config: {exc}")
+        return 1
+
+    if not cfg:
+        print("Personas: none configured")
+        return 1 if not ok else 0
+
+    print("Personas:")
+    for name in sorted(cfg):
+        persona = cfg[name]
+        if not isinstance(persona, dict):
+            print(f"  {name}: invalid entry (expected JSON object)")
+            ok = False
+            continue
+        app_id = str(persona.get("app_id", "")).strip()
+        inst_id = str(persona.get("installation_id", "")).strip()
+        slug = str(persona.get("slug", "")).strip()
+        bot_login = str(persona.get("bot_login", "")).strip()
+        raw_key = str(persona.get("private_key", "")).strip()
+        key_path = Path(raw_key).expanduser() if raw_key else None
+        key_ok, key_msg = _check_mode(key_path, 0o600) if key_path else (False, "not configured")
+        if not app_id or not inst_id or not key_ok:
+            ok = False
+
+        print(f"  [{name}]")
+        print(f"    app_id:          {app_id or 'MISSING'}")
+        print(f"    slug:            {slug or '(unset)'}")
+        print(f"    installation_id: {inst_id or 'MISSING (install app & run gh-bot-setup --sync-installations)'}")
+        print(f"    private_key:     {raw_key or 'MISSING'} -> {key_msg}")
+        print(f"    bot_login:       {bot_login or '(unset)'}")
+        git_name, git_email = _resolve_git_identity(persona)
+        print(f"    git_identity:    {git_name or '(unset)'} <{git_email or 'unset'}>")
+
+        cache_file = CACHE_DIR / f"{name}.json"
+        if cache_file.is_file():
+            try:
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                exp_str = str(cached.get("expires_at", ""))
+                exp = dt.datetime.fromisoformat(exp_str.replace("Z", "+00:00"))
+                remaining = int((exp - dt.datetime.now(dt.UTC)).total_seconds())
+                state = f"valid ({remaining}s remaining)" if remaining > REFRESH_MARGIN_SECONDS else f"expiring/expired ({remaining}s)"
+                print(f"    token_cache:     {state}")
+            except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+                print("    token_cache:     unreadable")
+
+        if live:
+            if not app_id or not key_path or not key_path.is_file():
+                print("    live_check:      FAILED (missing app_id or private_key)")
+                ok = False
+                continue
+            try:
+                jwt_token = _mint_jwt(app_id, key_path)
+                app_info = _api_request("GET", "/app", jwt_token)
+                app_slug = app_info.get("slug") if isinstance(app_info, dict) else None
+                perms = app_info.get("permissions") if isinstance(app_info, dict) else {}
+                print(f"    live_app:        OK (slug={app_slug}, permissions={json.dumps(perms, sort_keys=True)})")
+                if not inst_id:
+                    print("    live_token:      SKIPPED/FAILED (missing installation_id)")
+                    ok = False
+                else:
+                    _ = _get_token(name, persona)
+                    exp_info = ""
+                    if cache_file.is_file():
+                        try:
+                            exp_info = f", expires_at={json.loads(cache_file.read_text(encoding='utf-8')).get('expires_at')}"
+                        except Exception:
+                            exp_info = ""
+                    print(f"    live_token:      OK (minted/cached, redacted{exp_info})")
+            except SystemExit as exc:
+                print(f"    live_check:      FAILED ({exc})")
+                ok = False
+
+    return 0 if ok else 1
+
+
+def _print_usage(stream: Any) -> None:
+    print(
+        "Usage:\n"
+        "  gh-bot-token <persona>                               Print installation token\n"
+        "  gh-bot-token --gh <persona> [--] <gh args...>        Run gh CLI with persona token\n"
+        "  gh-bot-token --git <persona> [--] <git args...>      Run git with persona credential helper & identity\n"
+        "  gh-bot-token --git-credential <persona> <op>         Git credential helper (get|store|erase)\n"
+        "  gh-bot-token --git-env <persona>                     Print shell-safe GIT_AUTHOR/COMMITTER exports\n"
+        "  gh-bot-token --discover <app_id> <pem_path>          Discover installation_id & bot metadata\n"
+        "  gh-bot-token --configure <persona> <app_id> <pem>    Validate key, discover metadata, update bots.json\n"
+        "  gh-bot-token --status [--live]                       Check config/key permissions and persona status",
+        file=stream,
+    )
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2 or argv[1] in {"-h", "--help"}:
+        _print_usage(sys.stdout if len(argv) >= 2 else sys.stderr)
+        return 0 if len(argv) >= 2 else 2
+
+    cmd = argv[1]
+
+    if cmd == "--discover":
+        if len(argv) != 4:
+            raise SystemExit("Usage: gh-bot-token --discover <app_id> <private_key.pem>")
+        _discover(argv[2], Path(argv[3]).expanduser())
+        return 0
+
+    if cmd == "--configure":
+        if len(argv) != 5:
+            raise SystemExit("Usage: gh-bot-token --configure <persona> <app_id> <private_key.pem>")
+        return _configure(argv[2], argv[3], Path(argv[4]))
+
+    if cmd == "--status":
+        extra = argv[2:]
+        if extra == []:
+            return _status(live=False)
+        if extra == ["--live"]:
+            return _status(live=True)
+        raise SystemExit("Usage: gh-bot-token --status [--live]")
+
+    if cmd == "--git-credential":
+        if len(argv) != 4:
+            raise SystemExit("Usage: gh-bot-token --git-credential <persona> <get|store|erase>")
+        return _git_credential(argv[2], argv[3])
+
+    if cmd == "--git-env":
+        if len(argv) != 3:
+            raise SystemExit("Usage: gh-bot-token --git-env <persona>")
+        return _git_env(argv[2])
+
+    if cmd == "--git":
+        if len(argv) < 4:
+            raise SystemExit("Usage: gh-bot-token --git <persona> [--] <git args...>")
+        persona_name = argv[2]
+        git_args = argv[4:] if argv[3] == "--" else argv[3:]
+        if not git_args:
+            raise SystemExit("Usage: gh-bot-token --git <persona> [--] <git args...>")
+        return _run_git(persona_name, git_args)
+
+    if cmd == "--gh":
+        if len(argv) < 4:
+            raise SystemExit("Usage: gh-bot-token --gh <persona> [--] <gh args...>")
+        persona_name = argv[2]
+        gh_args = argv[4:] if argv[3] == "--" else argv[3:]
+        if not gh_args:
+            raise SystemExit("Usage: gh-bot-token --gh <persona> [--] <gh args...>")
+        token = _get_token(persona_name, _get_persona(persona_name))
+        env = os.environ.copy()
+        env["GH_TOKEN"] = token
+        proc = subprocess.run(["gh", *gh_args], env=env, check=False)
+        return proc.returncode
+
+    if cmd.startswith("-"):
+        raise SystemExit(f"Unknown option: {cmd}. Run `gh-bot-token --help` for usage.")
+
+    if len(argv) != 2:
+        raise SystemExit("Usage: gh-bot-token <persona>")
+
+    persona_name = argv[1]
+    print(_get_token(persona_name, _get_persona(persona_name)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

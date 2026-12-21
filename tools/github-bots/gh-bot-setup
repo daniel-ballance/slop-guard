@@ -1,0 +1,666 @@
+#!/usr/bin/env python3
+"""Interactive GitHub App Manifest creation wizard and installation sync tool.
+
+Creates 3 least-privilege GitHub App personas (`builder`, `reviewer`, `reporter`)
+via GitHub's App Manifest flow, saves private keys (`0600`) and config (`0600`)
+under `~/.config/agent-bots/`, and syncs installation metadata afterward.
+
+Zero external Python dependencies: stdlib + `/usr/bin/openssl`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hmac
+import html
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import stat
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+import urllib.error
+import urllib.parse
+import urllib.request
+
+CONFIG_DIR = Path(os.environ.get("AGENT_BOTS_CONFIG_DIR", str(Path.home() / ".config" / "agent-bots")))
+CONFIG_PATH = CONFIG_DIR / "bots.json"
+API_BASE = os.environ.get("AGENT_BOTS_API_BASE", "https://api.github.com").rstrip("/")
+API_VERSION = "2022-11-28"
+DEFAULT_APP_URL = "https://github.com/daniel-ballance/slop-guard"
+
+ROLES: tuple[str, ...] = ("builder", "reviewer", "reporter")
+
+ROLE_PERMISSIONS: dict[str, dict[str, str]] = {
+    "builder": {
+        "contents": "write",
+        "issues": "write",
+        "pull_requests": "write",
+        "checks": "read",
+        "actions": "read",
+        "metadata": "read",
+    },
+    "reviewer": {
+        "contents": "read",
+        "issues": "write",
+        "pull_requests": "write",
+        "checks": "read",
+        "actions": "read",
+        "metadata": "read",
+    },
+    "reporter": {
+        "issues": "write",
+        "metadata": "read",
+    },
+}
+
+ROLE_DESCRIPTIONS: dict[str, str] = {
+    "builder": "Agent builder persona: pushes branches, opens/updates PRs, comments on issues.",
+    "reviewer": "Agent reviewer persona: read-only code access, reviews PRs and issues.",
+    "reporter": "Agent reporter persona: files and comments on issues only (no code or PR access).",
+}
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, stat.S_IRWXU)
+
+
+def _atomic_write_text(path: Path, content: str, mode: int = 0o600) -> None:
+    _ensure_private_dir(path.parent)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _load_config() -> dict[str, dict[str, Any]]:
+    if not CONFIG_PATH.is_file():
+        return {}
+    raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise SystemExit(f"Invalid bot config in {CONFIG_PATH}: expected JSON object")
+    return raw
+
+
+def _save_config(cfg: dict[str, dict[str, Any]]) -> None:
+    _atomic_write_text(CONFIG_PATH, json.dumps(cfg, indent=2) + "\n", mode=0o600)
+
+
+def _format_host_port(host: str, port: int) -> str:
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]:{port}"
+    return f"{host}:{port}"
+
+
+def build_manifest(prefix: str, role: str, callback_host: str, port: int, nonce: str) -> dict[str, Any]:
+    if role not in ROLE_PERMISSIONS:
+        raise ValueError(f"Unknown role: {role!r}")
+    host_port = _format_host_port(callback_host, port)
+    redirect_url = f"http://{host_port}/callback/{role}?state={urllib.parse.quote(nonce, safe='')}"
+    return {
+        "name": f"{prefix}-{role}",
+        "description": ROLE_DESCRIPTIONS[role],
+        "url": DEFAULT_APP_URL,
+        "hook_attributes": {"active": False},
+        "redirect_url": redirect_url,
+        "public": False,
+        "default_permissions": dict(ROLE_PERMISSIONS[role]),
+        "default_events": [],
+    }
+
+
+def _mint_jwt(app_id: str, private_key_path: Path) -> str:
+    if not private_key_path.is_file():
+        raise SystemExit(f"Private key not found: {private_key_path}")
+    now = int(time.time())
+    header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = _b64url(
+        json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)}, separators=(",", ":")).encode()
+    )
+    signing_input = f"{header}.{payload}".encode("ascii")
+    proc = subprocess.run(
+        ["/usr/bin/openssl", "dgst", "-sha256", "-sign", str(private_key_path)],
+        input=signing_input,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise SystemExit(f"openssl signing failed: {proc.stderr.decode(errors='replace').strip()}")
+    return f"{header}.{payload}.{_b64url(proc.stdout)}"
+
+
+def _api_request(
+    method: str,
+    path: str,
+    bearer: str | None = None,
+    body: dict[str, object] | None = None,
+) -> Any:
+    data = json.dumps(body).encode() if body is not None else (b"" if method == "POST" else None)
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": API_VERSION,
+        "User-Agent": "gh-bot-setup/1.0",
+    }
+    if bearer:
+        headers["Authorization"] = f"Bearer {bearer}"
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"{API_BASE}{path}", data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _convert_manifest_code(code: str) -> dict[str, Any]:
+    path = f"/app-manifests/{urllib.parse.quote(code, safe='')}/conversions"
+    resp = _api_request("POST", path, bearer=None, body=None)
+    if not isinstance(resp, dict):
+        raise ValueError("Unexpected response format from GitHub manifest conversion API")
+    return resp
+
+
+def _save_converted_app(role: str, conversion: dict[str, Any]) -> dict[str, Any]:
+    app_id = conversion.get("id")
+    slug = str(conversion.get("slug") or "").strip()
+    pem = conversion.get("pem")
+    if not app_id or not slug or not isinstance(pem, str) or "PRIVATE KEY" not in pem:
+        raise ValueError("Manifest conversion response missing required fields (id, slug, pem)")
+
+    _ensure_private_dir(CONFIG_DIR)
+    pem_path = CONFIG_DIR / f"{role}.pem"
+    pem_norm = pem.replace("\r\n", "\n")
+    pem_text = pem_norm if pem_norm.endswith("\n") else pem_norm + "\n"
+    _atomic_write_text(pem_path, pem_text, mode=0o600)
+
+    cfg = _load_config()
+    existing = cfg.get(role) if isinstance(cfg.get(role), dict) else {}
+    bot_login = f"{slug}[bot]"
+    entry: dict[str, Any] = {
+        "app_id": str(app_id),
+        "slug": slug,
+        "private_key": str(pem_path),
+        "bot_login": bot_login,
+        "git_name": bot_login,
+    }
+    # Preserve synced installation metadata only if the app_id is unchanged
+    if str(existing.get("app_id", "")) == str(app_id):
+        for field in ("installation_id", "bot_user_id", "git_email"):
+            if existing.get(field) is not None:
+                entry[field] = existing[field]
+
+    cfg[role] = entry
+    _save_config(cfg)
+    return entry
+
+
+def sync_installations() -> int:
+    if not CONFIG_PATH.is_file():
+        raise SystemExit(f"Bot config not found: {CONFIG_PATH}. Run `gh-bot-setup` first to create the apps.")
+
+    cfg = _load_config()
+    if not cfg:
+        raise SystemExit(f"No personas configured in {CONFIG_PATH}.")
+
+    updated = False
+    ok = True
+    summary: dict[str, Any] = {}
+
+    for role in sorted(cfg):
+        persona = cfg[role]
+        if not isinstance(persona, dict):
+            summary[role] = {"status": "error", "detail": "invalid config entry"}
+            ok = False
+            continue
+
+        app_id = str(persona.get("app_id", "")).strip()
+        raw_key = str(persona.get("private_key", "")).strip()
+        if not app_id or not raw_key:
+            summary[role] = {"status": "skipped", "detail": "missing app_id or private_key"}
+            ok = False
+            continue
+
+        key_path = Path(raw_key).expanduser()
+        try:
+            jwt_token = _mint_jwt(app_id, key_path)
+            app_info = _api_request("GET", "/app", bearer=jwt_token)
+            installs = _api_request("GET", "/app/installations", bearer=jwt_token)
+            if not isinstance(app_info, dict) or not isinstance(installs, list):
+                raise ValueError("Unexpected GitHub API response")
+
+            canonical_app_id = str(app_info.get("id", app_id))
+            slug = str(app_info.get("slug") or persona.get("slug") or "").strip()
+            bot_login = f"{slug}[bot]" if slug else str(persona.get("bot_login") or "")
+            bot_user_id: int | None = None
+            if bot_login:
+                bot_user = _api_request("GET", f"/users/{urllib.parse.quote(bot_login, safe='')}", bearer=jwt_token)
+                if isinstance(bot_user, dict) and bot_user.get("id") is not None:
+                    bot_user_id = int(bot_user["id"])
+
+            persona["app_id"] = canonical_app_id
+            if slug:
+                persona["slug"] = slug
+            if bot_login:
+                persona["bot_login"] = bot_login
+                persona["git_name"] = bot_login
+            if bot_user_id is not None:
+                persona["bot_user_id"] = bot_user_id
+                if bot_login:
+                    persona["git_email"] = f"{bot_user_id}+{bot_login}@users.noreply.github.com"
+
+            inst_ids = [str(item["id"]) for item in installs if isinstance(item, dict) and item.get("id") is not None]
+            if inst_ids:
+                existing_inst = str(persona.get("installation_id", "")).strip()
+                chosen = existing_inst if existing_inst in inst_ids else inst_ids[0]
+                persona["installation_id"] = chosen
+                role_report: dict[str, Any] = {
+                    "status": "synced",
+                    "app_id": canonical_app_id,
+                    "slug": slug,
+                    "installation_id": chosen,
+                    "bot_login": bot_login,
+                    "bot_user_id": bot_user_id,
+                    "git_name": persona.get("git_name"),
+                    "git_email": persona.get("git_email"),
+                }
+                if len(inst_ids) > 1:
+                    role_report["all_installation_ids"] = inst_ids
+                summary[role] = role_report
+            else:
+                ok = False
+                install_url = f"https://github.com/apps/{slug}/installations/new" if slug else None
+                summary[role] = {
+                    "status": "not_installed",
+                    "app_id": canonical_app_id,
+                    "slug": slug,
+                    "bot_login": bot_login,
+                    "bot_user_id": bot_user_id,
+                    "install_url": install_url,
+                }
+            cfg[role] = persona
+            updated = True
+        except (urllib.error.HTTPError, urllib.error.URLError, ValueError, SystemExit) as exc:
+            detail = str(exc)
+            if isinstance(exc, urllib.error.HTTPError):
+                body_text = exc.read().decode(errors="replace")
+                detail = f"HTTP {exc.code}: {body_text}"
+            summary[role] = {"status": "error", "detail": detail}
+            ok = False
+
+    if updated:
+        _save_config(cfg)
+
+    print(json.dumps({"config_path": str(CONFIG_PATH), "personas": summary}, indent=2))
+    return 0 if ok else 1
+
+
+def _render_index_html(
+    prefix: str,
+    callback_host: str,
+    port: int,
+    nonces: dict[str, str],
+    cfg: dict[str, dict[str, Any]],
+    flash_created: str | None = None,
+    flash_error: str | None = None,
+) -> str:
+    banners: list[str] = []
+    if flash_created and flash_created in ROLES:
+        slug = str(cfg.get(flash_created, {}).get("slug") or "")
+        install_hint = ""
+        if slug:
+            url = f"https://github.com/apps/{urllib.parse.quote(slug, safe='')}/installations/new"
+            install_hint = f' — <a href="{html.escape(url, quote=True)}" target="_blank" rel="noopener">Install {html.escape(slug)} now</a>'
+        banners.append(
+            f'<div class="banner ok">Created <strong>{html.escape(flash_created)}</strong> app and saved '
+            f'<code>{html.escape(flash_created)}.pem</code> (0600) + <code>bots.json</code> (0600){install_hint}.</div>'
+        )
+    if flash_error:
+        banners.append(f'<div class="banner err">{html.escape(flash_error)}</div>')
+
+    cards: list[str] = []
+    all_created = True
+    for role in ROLES:
+        persona = cfg.get(role) if isinstance(cfg.get(role), dict) else None
+        is_created = bool(persona and persona.get("app_id") and persona.get("slug"))
+        if not is_created:
+            all_created = False
+        is_installed = bool(persona and persona.get("installation_id"))
+
+        manifest = build_manifest(prefix, role, callback_host, port, nonces[role])
+        manifest_json = json.dumps(manifest, separators=(",", ":"))
+
+        perms_html = "".join(
+            f'<span class="perm perm-{html.escape(level)}">{html.escape(perm)}: {html.escape(level)}</span>'
+            for perm, level in ROLE_PERMISSIONS[role].items()
+        )
+
+        if is_installed:
+            badge = '<span class="badge installed">Created &amp; Synced</span>'
+        elif is_created:
+            badge = '<span class="badge created">Created — Ready to Install</span>'
+        else:
+            badge = '<span class="badge pending">Not Created</span>'
+
+        create_form = (
+            '<form method="post" action="https://github.com/settings/apps/new">'
+            f'<input type="hidden" name="manifest" value="{html.escape(manifest_json, quote=True)}">'
+            f'<button type="submit" class="btn primary">Create {html.escape(prefix)}-{html.escape(role)} on GitHub</button>'
+            "</form>"
+        )
+
+        if is_created and persona is not None:
+            slug = str(persona["slug"])
+            app_id = str(persona["app_id"])
+            install_url = f"https://github.com/apps/{urllib.parse.quote(slug, safe='')}/installations/new"
+            inst_note = (
+                f'<div class="meta">Installation ID: <code>{html.escape(str(persona["installation_id"]))}</code></div>'
+                if is_installed
+                else '<div class="meta">Click Install below, pick your repositories, then run <code>gh-bot-setup --sync-installations</code>.</div>'
+            )
+            action_html = (
+                f'<div class="meta">App: <strong>{html.escape(slug)}</strong> (ID: <code>{html.escape(app_id)}</code>)</div>'
+                f"{inst_note}"
+                f'<div class="actions"><a class="btn install" href="{html.escape(install_url, quote=True)}" '
+                f'target="_blank" rel="noopener">Install {html.escape(slug)} on GitHub</a></div>'
+                f'<details class="recreate"><summary>Recreate app (overwrites {html.escape(role)}.pem)</summary>{create_form}</details>'
+            )
+        else:
+            action_html = f'<div class="actions">{create_form}</div>'
+
+        cards.append(
+            f"""
+            <section class="card">
+              <div class="card-head">
+                <h2>{html.escape(role)}</h2>
+                {badge}
+              </div>
+              <p class="desc">{html.escape(ROLE_DESCRIPTIONS[role])}</p>
+              <div class="perms">{perms_html}</div>
+              {action_html}
+            </section>
+            """
+        )
+
+    next_steps = """
+      <section class="card next">
+        <h2>Next Steps After Installing</h2>
+        <pre><code>gh-bot-setup --sync-installations
+gh-bot-token --status --live</code></pre>
+      </section>
+    """
+    if all_created:
+        next_steps = (
+            '<div class="banner ok">All 3 GitHub Apps are created! Install each app on your target repositories, then run '
+            '<code>gh-bot-setup --sync-installations</code>.</div>'
+            + next_steps
+        )
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Bot GitHub App Setup</title>
+  <style>
+    :root {{ color-scheme: light dark; --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #f8fafc; --muted: #94a3b8; --accent: #3b82f6; --ok: #16a34a; --warn: #d97706; --err: #dc2626; }}
+    @media (prefers-color-scheme: light) {{ :root {{ --bg: #f8fafc; --card: #ffffff; --border: #cbd5e1; --text: #0f172a; --muted: #475569; }} }}
+    * {{ box-sizing: border-box; }}
+    body {{ margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; padding: 1rem; }}
+    main {{ max-width: 720px; margin: 0 auto; }}
+    h1 {{ font-size: 1.5rem; margin: 0 0 0.25rem; }}
+    .sub {{ color: var(--muted); margin: 0 0 1.25rem; font-size: 0.95rem; }}
+    .banner {{ padding: 0.85rem 1rem; border-radius: 0.6rem; margin-bottom: 1rem; font-size: 0.95rem; }}
+    .banner.ok {{ background: rgba(22, 163, 74, 0.16); border: 1px solid var(--ok); }}
+    .banner.err {{ background: rgba(220, 38, 38, 0.16); border: 1px solid var(--err); }}
+    .banner a {{ color: inherit; font-weight: 600; }}
+    .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 0.75rem; padding: 1.1rem; margin-bottom: 1rem; }}
+    .card-head {{ display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; }}
+    .card-head h2 {{ margin: 0; font-size: 1.15rem; text-transform: capitalize; }}
+    .desc {{ color: var(--muted); margin: 0.4rem 0 0.75rem; font-size: 0.92rem; }}
+    .badge {{ font-size: 0.78rem; font-weight: 600; padding: 0.2rem 0.6rem; border-radius: 999px; }}
+    .badge.pending {{ background: rgba(148, 163, 184, 0.2); color: var(--muted); }}
+    .badge.created {{ background: rgba(217, 119, 6, 0.2); color: #fbbf24; }}
+    .badge.installed {{ background: rgba(22, 163, 74, 0.2); color: #4ade80; }}
+    .perms {{ display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.9rem; }}
+    .perm {{ font-size: 0.8rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0.18rem 0.5rem; border-radius: 0.4rem; border: 1px solid var(--border); }}
+    .perm-write {{ border-color: var(--warn); }}
+    .perm-read {{ border-color: var(--border); color: var(--muted); }}
+    .meta {{ font-size: 0.9rem; margin-bottom: 0.45rem; }}
+    .actions {{ margin-top: 0.75rem; }}
+    .btn {{ display: inline-block; width: 100%; text-align: center; text-decoration: none; border: none; border-radius: 0.55rem; padding: 0.75rem 1rem; font-size: 0.98rem; font-weight: 600; cursor: pointer; color: #fff; }}
+    .btn.primary {{ background: var(--accent); }}
+    .btn.install {{ background: var(--ok); }}
+    .recreate {{ margin-top: 0.75rem; font-size: 0.85rem; color: var(--muted); }}
+    .recreate summary {{ cursor: pointer; margin-bottom: 0.5rem; }}
+    pre {{ background: rgba(0, 0, 0, 0.25); padding: 0.75rem; border-radius: 0.5rem; overflow-x: auto; margin: 0.5rem 0 0; }}
+    code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Agent Bot GitHub App Setup</h1>
+    <p class="sub">Prefix: <code>{html.escape(prefix)}</code> &middot; Callback: <code>http://{html.escape(_format_host_port(callback_host, port))}</code></p>
+    {"".join(banners)}
+    {"".join(cards)}
+    {next_steps}
+  </main>
+</body>
+</html>
+"""
+
+
+class SetupHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def __init__(self, server_address: tuple[str, int], prefix: str, callback_host: str) -> None:
+        self.prefix = prefix
+        self.callback_host = callback_host
+        self.lock = threading.Lock()
+        self.nonces: dict[str, str] = {role: secrets.token_urlsafe(32) for role in ROLES}
+        super().__init__(server_address, SetupRequestHandler)
+
+
+class SetupRequestHandler(BaseHTTPRequestHandler):
+    server: SetupHTTPServer
+
+    def log_message(self, format: str, *args: object) -> None:
+        # Never log query strings (which contain OAuth manifest conversion codes and CSRF nonces).
+        path_only = urllib.parse.urlsplit(self.path).path
+        sys.stderr.write(f"[gh-bot-setup] {self.command} {path_only}\n")
+
+    def _send_html(self, status: int, body: str) -> None:
+        data = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_text(self, status: int, body: str) -> None:
+        data = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _redirect(self, location: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+
+        if parsed.path == "/":
+            with self.server.lock:
+                cfg = _load_config()
+                nonces = dict(self.server.nonces)
+            flash_created = query.get("created", [None])[0]
+            flash_error = query.get("error", [None])[0]
+            page = _render_index_html(
+                prefix=self.server.prefix,
+                callback_host=self.server.callback_host,
+                port=self.server.server_port,
+                nonces=nonces,
+                cfg=cfg,
+                flash_created=flash_created,
+                flash_error=flash_error,
+            )
+            self._send_html(200, page)
+            return
+
+        if parsed.path.startswith("/callback/"):
+            role = parsed.path[len("/callback/") :]
+            if role not in ROLES:
+                self._send_text(404, f"Unknown persona role: {role}\n")
+                return
+
+            provided_state = query.get("state", [""])[0]
+            code = query.get("code", [""])[0]
+
+            with self.server.lock:
+                expected_state = self.server.nonces[role]
+            if not provided_state or not hmac.compare_digest(provided_state, expected_state):
+                self._send_text(403, "Forbidden: invalid or missing CSRF state parameter.\n")
+                return
+
+            if not code:
+                self._send_text(400, "Bad Request: missing manifest conversion code.\n")
+                return
+
+            try:
+                conversion = _convert_manifest_code(code)
+                with self.server.lock:
+                    # Re-check state under lock to prevent concurrent double-consumption
+                    if not hmac.compare_digest(provided_state, self.server.nonces[role]):
+                        self._send_text(403, "Forbidden: CSRF state already consumed.\n")
+                        return
+                    _save_converted_app(role, conversion)
+                    self.server.nonces[role] = secrets.token_urlsafe(32)
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode(errors="replace")
+                msg = f"GitHub manifest conversion failed for {role} (HTTP {exc.code}): {detail[:200]}"
+                self._redirect(f"/?error={urllib.parse.quote(msg, safe='')}")
+                return
+            except Exception as exc:
+                msg = f"Failed to save GitHub App for {role}: {exc}"
+                self._redirect(f"/?error={urllib.parse.quote(msg, safe='')}")
+                return
+
+            self._redirect(f"/?created={urllib.parse.quote(role, safe='')}")
+            return
+
+        self._send_text(404, "Not Found\n")
+
+
+def create_server(prefix: str, bind: str, callback_host: str, port: int) -> SetupHTTPServer:
+    return SetupHTTPServer((bind, port), prefix=prefix, callback_host=callback_host)
+
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="gh-bot-setup",
+        description="Interactive GitHub App Manifest setup wizard and installation sync tool for agent personas.",
+    )
+    parser.add_argument(
+        "--prefix",
+        default="db-agent",
+        help="GitHub App name prefix (default: db-agent -> db-agent-{builder,reviewer,reporter})",
+    )
+    parser.add_argument(
+        "--bind",
+        default="127.0.0.1",
+        help="Local IP address to bind the setup HTTP server (default: 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--callback-host",
+        default=None,
+        help="Hostname or IP used in GitHub redirect_url (default: same as --bind; e.g. Tailscale IP)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="TCP port for the local setup HTTP server (default: 8765; 0 for ephemeral port)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the 3 least-privilege manifest JSON payloads and exit without starting the server",
+    )
+    parser.add_argument(
+        "--sync-installations",
+        action="store_true",
+        help="Query GitHub API for installed apps in bots.json and populate installation_id/bot identity fields",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_arg_parser()
+    args = parser.parse_args(argv)
+    callback_host = args.callback_host or args.bind
+
+    if args.sync_installations:
+        return sync_installations()
+
+    if args.dry_run:
+        manifests = {
+            role: build_manifest(
+                prefix=args.prefix,
+                role=role,
+                callback_host=callback_host,
+                port=args.port,
+                nonce=secrets.token_urlsafe(32),
+            )
+            for role in ROLES
+        }
+        print(json.dumps(manifests, indent=2))
+        return 0
+
+    _ensure_private_dir(CONFIG_DIR)
+    server = create_server(prefix=args.prefix, bind=args.bind, callback_host=callback_host, port=args.port)
+    actual_port = server.server_port
+    listen_url = f"http://{_format_host_port(args.bind, actual_port)}/"
+    callback_url = f"http://{_format_host_port(callback_host, actual_port)}/"
+    print(f"gh-bot-setup listening on {listen_url}")
+    if callback_url != listen_url:
+        print(f"Open from browser/mobile: {callback_url}")
+    print("Press Ctrl+C to stop once all apps are created.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

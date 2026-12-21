@@ -165,6 +165,7 @@ Create these eight labels in each repository:
 | `agent:implement` | Maintainer | Explicitly triggers full pipeline (`Task B`) for any issue (bug, enhancement, `follow-up`, or vetted external issue). Removed when PR opens. |
 | `no-agent` | Maintainer | Hard opt-out; webhooks ignore the issue completely. |
 | `follow-up` | PR Review Panel | Applied atomically on creation for out-of-scope review findings; excluded from `Task A` auto-intake so follow-ups never self-trigger. |
+| `self-reported` | Reporter / Agent | Applied atomically when an agent autonomously reports a bug it encountered during operation; excluded from `Task A` auto-intake so self-filing cannot snowball into recursive loops. |
 | `needs-decision` | Issue Pipeline | Stage 3 design pause (enhancements/tradeoffs) or max-round escalation awaiting maintainer input. |
 | `needs-info` | Issue Pipeline | Reported bug did not reproduce on `origin/main`; awaiting more detail. |
 | `agent:review` | Author thread / Maintainer | Triggers `Task C` (Post-PR 3-Model Review Panel) once CI is green, or manually on any PR. |
@@ -190,7 +191,8 @@ Configure each project in T3 Code with `defaultThreadEnvMode: "worktree"` so eve
   {"path": "body.sender.login", "op": "equals", "value": "<OWNER_LOGIN>"},
   {"path": "body.issue.user.login", "op": "equals", "value": "<OWNER_LOGIN>"},
   {"path": "body.issue.labels[].name", "op": "notEquals", "value": "no-agent"},
-  {"path": "body.issue.labels[].name", "op": "notEquals", "value": "follow-up"}
+  {"path": "body.issue.labels[].name", "op": "notEquals", "value": "follow-up"},
+  {"path": "body.issue.labels[].name", "op": "notEquals", "value": "self-reported"}
 ]
 ```
 
@@ -247,13 +249,55 @@ Several subtle platform behaviors make the difference between a flaky demo and a
 
 - **GitHub self-review API constraint (`HTTP 422`):** When all local automation authenticates under the repository owner's GitHub account, GitHub rejects `pull_request_review(verdict="approve")` and `verdict="request-changes"` on PRs opened by that same account. Always submit panel reviews with `pull_request_review(verdict="comment", expectedHeadSha=..., body=..., comments=[...])` (which supports inline diff line comments and review threads) and treat labels (`human:review` + `ready: true` vs `agent:changes-requested`) as the machine-readable verdict.
 - **Reading PR labels reliably:** `pull_request_read` returns checks, body, comments, threads, and `headSha`, but does not include PR labels. Pair it with `gh pr view <N> --repo <owner/repo> --json labels,isDraft,headRefOid,state` on every watch wake and panel check.
-- **Keeping the author thread alive through post-PR review:** Call `watch_pull_request(until="merged")` (rather than `until="checks"`) when opening the Draft PR. T3 wakes the author thread when CI checks finish **and** when the PR Review Panel posts its `COMMENT` review. When `human:review` appears (or the PR closes/merges), call `unwatch_pull_request` and `t3_thread_organize(action="settle")`.
+- **Keeping the author thread alive + Direct Author Thread Handoff:** Call `watch_pull_request(until="merged")` (rather than `until="checks"`) when opening the Draft PR so T3 wakes the author thread when CI checks finish. Because single-account `COMMENT` reviews submitted by another T3 thread may not trigger a GitHub watch wake immediately, have Task C also locate any unsettled author thread via `t3_thread_list` and send an explicit handoff via `t3_thread_send` right after applying `human:review` or `agent:changes-requested`. When `human:review` appears (or the PR closes/merges), call `unwatch_pull_request` and `t3_thread_organize(action="settle")`.
 - **Resolving review threads:** After pushing fixes for `agent:changes-requested`, reply and mark each addressed thread resolved with `pull_request_respond(reviewThreadId=..., body=..., resolved=true)`, then remove `agent:changes-requested` so the next green-CI wake re-applies `agent:review`.
 - **Atomic `follow-up` issue creation:** Call `create_issue(title=..., body=..., labels=["follow-up", "<bug|enhancement>"])` (or `gh issue create --label follow-up --label ...`) so `"follow-up"` is present in the initial `issues.opened` webhook payload and suppressed immediately by Task A's filter.
 - **Thread naming & auto-settle:** Call `t3_thread_update(action="rename", title="#<N>: <short title>")` (or `"PR #<N> Review: <short title>"`) on intake so sidebar queues stay readable, and call `t3_thread_organize(action="settle")` at turn end on every clean exit.
 - **Network hardening:** Enable **T3 Connect** (`t3 up --connect --no-lan`) so webhook deliveries arrive over T3's authenticated QUIC relay without exposing the local daemon port on LAN interfaces.
 
-### 5. Repo-Local Skill Layer
+### 5. GitHub App Bot Personas (`tools/github-bots/`)
+
+Running everything under a single personal GitHub account causes every PR, review, and issue to appear as the maintainer and triggers GitHub's `HTTP 422` self-review restriction (`APPROVE` / `REQUEST_CHANGES` rejected on self-authored PRs). You can eliminate both limitations **on your own local compute and subscriptions** (without GitHub's hosted Copilot agent or extra user accounts) using free **GitHub Apps** (`<slug>[bot]`):
+
+| Persona | GitHub App Permissions | Role & Security Boundary |
+| :--- | :--- | :--- |
+| **`builder`** (`<prefix>-builder[bot]`) | `contents: write`, `issues: write`, `pull_requests: write`, `checks: read`, `actions: read`, `metadata: read` | Pushes branches, opens/updates Draft PRs, comments on issues, resolves review threads. |
+| **`reviewer`** (`<prefix>-reviewer[bot]`) | **`contents: read`**, `issues: write`, `pull_requests: write`, `checks: read`, `actions: read`, `metadata: read` | API-enforced read-only code access; posts real **`APPROVE`** and **`REQUEST_CHANGES`** reviews, files `follow-up` issues, flips PRs to Ready + `human:review`. |
+| **`reporter`** (`<prefix>-reporter[bot]`) | **`issues: write`**, `metadata: read` only | Zero code or PR access; files user-requested bug reports and autonomous agent `self-reported` issues. |
+
+Reference zero-dependency host scripts live in `tools/github-bots/` (`gh-bot-token`, `gh-bot-setup`, and `bots.example.json`):
+
+```bash
+# Install the zero-dependency helpers on the host
+install -m 0755 tools/github-bots/gh-bot-token tools/github-bots/gh-bot-setup ~/.local/bin/
+
+# Preview the three least-privilege GitHub App manifests
+gh-bot-setup --dry-run
+
+# Create the apps via 1-click GitHub App Manifest forms (add --bind/--callback-host for Tailscale)
+gh-bot-setup
+
+# After installing the apps on your target repos, sync installation IDs and bot metadata
+gh-bot-setup --sync-installations
+
+# Verify permissions (0700 dirs, 0600 keys/config) and live token minting
+gh-bot-token --status --live
+
+# Run gh or git as a specific persona (never leaks tokens into .git/config or logs)
+gh-bot-token --gh reviewer -- pr review 34 --approve --body "..."
+gh-bot-token --git builder -- push -u origin issue/30-fix
+```
+
+Runtime private keys (`~/.config/agent-bots/*.pem`), `bots.json`, and short-lived token caches (`~/.cache/agent-bots/*.json`) stay strictly host-local with `0600`/`0700` permissions and are **never committed to git**.
+
+When bot personas are active, expand webhook sender filters using T3's `in` operator:
+
+- **Task A (`issues.opened`):** `body.sender.login` `in` `["<OWNER_LOGIN>", "<prefix>-reporter[bot]"]` (keeping `no-agent`, `follow-up`, and `self-reported` excluded so user-directed `reporter[bot]` bugs flow into intake while autonomous `self-reported` bugs wait for maintainer triage).
+- **Task C (`pull_request.labeled` `agent:review`):** `body.sender.login` `in` `["<OWNER_LOGIN>", "<prefix>-builder[bot]"]`.
+
+Need higher fidelity later (for example separate per-model review personas)? Register additional GitHub Apps and add new entries to `~/.config/agent-bots/bots.json`—the same `gh-bot-token` helper serves arbitrary persona names.
+
+### 6. Repo-Local Skill Layer
 
 Keep per-repository instructions thin in `.agents/skills/github-issue-pipeline/SKILL.md`. Reference this document (`PIPELINE.md`) for the shared architecture, review panel protocol, follow-up rules, and T3/GitHub mechanics, and store only repository-specific facts locally:
 

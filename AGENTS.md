@@ -11,6 +11,7 @@ Minimal operating rules for `slop-guard` itself.
 - `action.yml` and `ts/action.yml` — Composite GitHub Actions running isolated from the target repository's dependency graph.
 - `skills/slop-guard-adopt/` and `skills/slop-guard-adopt-ts/` — Thin opt-in adoption skills.
 - `PIPELINE.md` — Authoritative autonomous issue-to-PR and multi-model PR review pipeline guide (general architecture + T3 Code/GitHub reference implementation).
+- `tools/github-bots/` — Zero-dependency GitHub App persona helpers (`gh-bot-token`, `gh-bot-setup`, `bots.example.json`) accompanying `PIPELINE.md`.
 - `reference/` — Full Python 3.15 service exemplar (`refsvc`) consuming `slop-guard`.
 - `reference-ts/` — Full TypeScript 7 / React 19 service exemplar (`refsvc-ts`) consuming `slop-guard-ts`.
 
