@@ -3,10 +3,13 @@
 import ast
 import hashlib
 import os
+import queue
 import re
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -216,35 +219,66 @@ def collect(root: Path, names: Iterable[str]) -> tuple[list[Constant], dict[str,
     return rows, texts
 
 
+def _write(root: Path, clock: dict[str, int], name: str, content: str) -> None:
+    clock[name] += 1
+    path = file_at(root, name)
+    path.write_text(content, encoding="utf-8")
+    os.utime(path, (clock[name], clock[name]))
+
+
+def _attempts(
+    roots: list[Path],
+    texts: dict[str, str],
+    changes: list[tuple[Constant, str]],
+    rejects: Callable[[Path], bool],
+) -> list[bool | None]:
+    """Try each change in whichever copy is free, keeping results in change order."""
+    clocks = {
+        root: {name: int(file_at(root, name).stat().st_mtime) for name in texts} for root in roots
+    }
+    free: queue.SimpleQueue[Path] = queue.SimpleQueue()
+    for root in roots:
+        free.put(root)
+    outcomes: list[bool | None] = [None] * len(changes)
+    lock = threading.Lock()
+    start = time.monotonic()
+
+    def attempt(index: int) -> None:
+        with lock:
+            if any(o is not None for o in outcomes) and time.monotonic() - start > BUDGET:
+                return
+            outcomes[index] = True
+        row, new = changes[index]
+        text = texts[row.source]
+        root = free.get()
+        try:
+            _write(root, clocks[root], row.source, text[: row.start] + new + text[row.end :])
+            try:
+                outcomes[index] = rejects(root)
+            finally:
+                _write(root, clocks[root], row.source, text)
+        finally:
+            free.put(root)
+
+    with ThreadPoolExecutor(max_workers=len(roots)) as executor:
+        list(executor.map(attempt, range(len(changes))))
+    return outcomes
+
+
 def run(
-    root: Path, engine: str, names: Iterable[str], case: dict, rejects: Callable[[], bool]
+    roots: list[Path],
+    engine: str,
+    names: Iterable[str],
+    case: dict,
+    rejects: Callable[[Path], bool],
 ) -> str:
-    rows, texts = collect(root, names)
+    rows, texts = collect(roots[0], names)
     waived = _waived(rows, texts, case.get(KEY, []))
     chosen = sample([row for row in rows if any((row, new) not in waived for new in row.new)])
-    survivors = []
-    clock = {name: int(file_at(root, name).stat().st_mtime) for name in texts}
-    start = time.monotonic()
-    tried = 0
-
-    def write(name: str, content: str) -> None:
-        clock[name] += 1
-        path = file_at(root, name)
-        path.write_text(content, encoding="utf-8")
-        os.utime(path, (clock[name], clock[name]))
-
     changes = [(row, new) for row in chosen for new in row.new if (row, new) not in waived]
-    for row, new in changes:
-        if tried and time.monotonic() - start > BUDGET:
-            break
-        tried += 1
-        text = texts[row.source]
-        write(row.source, text[: row.start] + new + text[row.end :])
-        try:
-            if not rejects():
-                survivors.append((row, new))
-        finally:
-            write(row.source, text)
+    outcomes = _attempts(roots, texts, changes, rejects)
+    tried = sum(o is not None for o in outcomes)
+    survivors = [change for change, kept in zip(changes, outcomes, strict=True) if kept is False]
     summary = (
         f"Constant trial. CI rejected {tried - len(survivors)} of {tried} single changes, "
         f"up and down by one, to {len(chosen)} numbers sampled from {len(rows)}. "

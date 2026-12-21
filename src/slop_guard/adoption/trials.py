@@ -18,6 +18,7 @@ from slop_guard.adoption.scripts import checks_for
 KEY = "scripts"
 NAME = "challenge." + KEY
 TIMEOUT = 600
+OUTPUT = 3000
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,31 @@ def passes(root: Path, args: list[str]) -> bool:
         return fresh.execute(root, args, TIMEOUT, KEY).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def _outcome(root: Path, args: list[str]) -> tuple[int, str]:
+    try:
+        result = fresh.execute(root, args, TIMEOUT, KEY)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, str(exc)
+    return result.returncode, (result.stdout + result.stderr)[-OUTPUT:]
+
+
+def clean(root: Path, found: list[Pair]) -> None:
+    """Run every paired script where a new clone would, before testing its negative."""
+    for pair in found:
+        for name, args in (("", pair.positive), (".negative", pair.negative)):
+            code, output = _outcome(root, args)
+            if code:
+                msg = (
+                    f"Project check fails in a clean checkout. adoption.{pair.key}{name} "
+                    f"{args!r} exited {code} in a fresh copy after only the dependency install "
+                    "and [prepare] steps. A check that passes in your working copy and fails "
+                    "here reads build output, caches or ignored files a new clone lacks. Build "
+                    f"what it needs inside the command or in [prepare] in {TASKS}, or declare "
+                    f"the check and a probe in {MANIFEST}.\n{output}"
+                )
+                raise CheckError(FailureKind.FAILED_CONTROL, msg)
 
 
 def _disabled(project: Project, pair: Pair, checks: dict) -> set[str]:

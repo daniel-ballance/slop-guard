@@ -297,10 +297,8 @@ def _confirmed(project: Project, engine: str, report: dict[str, object]) -> set[
     required = {k for a in project.verification[engine].areas if "." in a.paths for k in a.checks}
     passed = {k for k in required if k in checks and _reported(report, k)}
     result = set()
-    if (
-        engine == "python"
-        and "challenge.static" in passed
-        and checks["challenge.static"] == command(engine, "challenge.static")
+    if "challenge.static" in passed and checks["challenge.static"] == command(
+        engine, "challenge.static"
     ):
         result.update({"shape", "exceptions"})
     for key in STANDARD | _challenges(engine, settings, checks.get("adoption.format")):

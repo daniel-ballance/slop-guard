@@ -8,16 +8,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from slop_guard.adoption import guidance, preparation, rules, startup, terminal, toolchains
-from slop_guard.adoption.engines import invoke
 from slop_guard.adoption.inventory import SUFFIXES, Project, file_at, sources
 from slop_guard.adoption.local import CheckError, FailureKind, prepare, resolve_edit
 from slop_guard.adoption.prepared import checkout, snapshot
 from slop_guard.adoption.replay import _git
+from slop_guard.adoption.static import static_challenge
 from slop_guard.adoption.timing import replacement
 from slop_guard.discovery import norm_rel
 from slop_guard.git import git_top_level, rev_parse_commit
-
-MAX_FIXTURE_LINES = 10_000
 
 
 def base(root: Path) -> str:
@@ -217,43 +215,6 @@ def block(engine: str, name: str, lines: int, offset: int) -> str:
     return f"export function guard_{name}(total: number) {{\n{body}  return total;\n}}\n"
 
 
-def static_challenge(root: Path, project: Project, tip: str) -> None:
-    flags = ("--base", tip)
-    status, report = invoke("python", root, "check", *flags)
-    if status:
-        msg = f"Static challenge needs a passing control. {report.get('violations')}"
-        raise ValueError(msg)
-    files = sources(project, "python")
-    name = next(iter(files), None)
-    if name is None:
-        msg = "No Python production file for the shape challenge."
-        raise ValueError(msg)
-    path = file_at(root, name)
-    cap = project.policy["python"].get("max_function_loc", 60)
-    if not isinstance(cap, int) or cap > MAX_FIXTURE_LINES:
-        msg = "Review the configured function size before running the challenge."
-        raise ValueError(msg)
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(f"\n\ndef _guard_oversized():  {chr(35)} noqa\n" + "    pass\n" * cap)
-    with file_at(root, "waivers.toml").open("a", encoding="utf-8") as stream:
-        stream.write(
-            '\n[[waiver]]\nrule = "no-hash-comments"\npath = '
-            + json.dumps(name)
-            + '\nreason = "expired fixture"\nexpires = "2000-01-01"\n'
-        )
-    status, report = invoke("python", root, "check", *flags)
-    expected = {
-        ("waivers.toml", "waiver-expired"),
-        (name, "max-function-loc"),
-        (name, "no-hash-comments"),
-    }
-    violations = report.get("violations", [])
-    found = {(v["path"], v["rule"]) for v in violations} if isinstance(violations, list) else set()
-    if status != 1 or expected - found:
-        msg = f"Static challenge did not reject {expected - found}. Review caps and waivers."
-        raise ValueError(msg)
-
-
 def challenge(project: Project, engine: str, key: str, command: list[str], settings: dict) -> None:
     top = git_top_level(project.root)
     if top is None:
@@ -278,7 +239,7 @@ def challenge(project: Project, engine: str, key: str, command: list[str], setti
                 if not restored:
                     prepare(engine, steps, lambda args: Trial(trial.root, engine, key, args).run())
         if key == "static":
-            static_challenge(trial.root, project, base(project.root))
+            static_challenge(trial.root, project, base(project.root), engine)
         elif key == "types":
             trial.types(project)
         elif key == "format" and not any(p["capability"] == key for p in settings.get("probe", [])):
