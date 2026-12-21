@@ -9,9 +9,17 @@ from pathlib import PurePosixPath
 from slop_guard.adoption.adapter import TASKS
 from slop_guard.adoption.budgets import MANIFEST
 from slop_guard.adoption.fragments import IDENTIFIER, NAME
-from slop_guard.adoption.inventory import Project, file_at, read, sources, table
+from slop_guard.adoption.inventory import (
+    Project,
+    exclude_paths,
+    file_at,
+    read,
+    sources,
+    table,
+)
 from slop_guard.adoption.timing import ONCE
-from slop_guard.discovery import norm_rel
+from slop_guard.defaults import DEFAULT_EXCLUDE_PATHS
+from slop_guard.discovery import is_path_excluded, norm_rel
 
 GENERATED = {
     "verification/run-guard",
@@ -62,12 +70,24 @@ def files(project: Project, argv: object) -> list[str]:
     return [name for name in names if name in project.files]
 
 
-def candidates(project: Project, checks: dict) -> list[str]:
-    roots = ["verification", "scripts"]
+def _test_scopes(project: Project) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+    scopes: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
     for engine in project.engines:
-        declared = project.policy.get(engine, {}).get("test_roots", ["tests"])
+        policy = project.policy.get(engine, {})
+        declared = policy.get("test_roots", ["tests"])
         if isinstance(declared, list):
-            roots.extend(str(root) for root in declared)
+            roots = tuple(norm_rel(str(r)) for r in declared)
+            scopes.append((roots, exclude_paths(policy, DEFAULT_EXCLUDE_PATHS)))
+    return scopes
+
+
+def _matches_root(name: str, root: str) -> bool:
+    return name == root or name.startswith(root + "/")
+
+
+def candidates(project: Project, checks: dict) -> list[str]:
+    base_roots = ("verification", "scripts")
+    scopes = _test_scopes(project)
     named = {name for argv in checks.values() for name in files(project, argv)}
     skipped = production(project) | GENERATED
     return [
@@ -75,7 +95,15 @@ def candidates(project: Project, checks: dict) -> list[str]:
         for name in sorted(project.files)
         if name not in skipped
         and PurePosixPath(name).suffix in CODE
-        and (name in named or any(name.startswith(root + "/") for root in roots))
+        and (
+            name in named
+            or any(name.startswith(root + "/") for root in base_roots)
+            or any(
+                any(_matches_root(name, root) for root in roots)
+                and not is_path_excluded(name, excludes)
+                for roots, excludes in scopes
+            )
+        )
     ]
 
 

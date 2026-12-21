@@ -9,6 +9,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from slop_guard.adoption import inventory
 from slop_guard.adoption.adapter import TASKS, valid_argument
 from slop_guard.adoption.cli_coverage import subprocess_coverage
 from slop_guard.adoption.engines import invoke
@@ -56,8 +57,7 @@ def _preview(project: Project, engine: str, profile: str, warnings: list[str]) -
         raise TypeError(msg)
     if not actions:
         return ""
-    notes = report.get("warnings", [])
-    if isinstance(notes, list):
+    if isinstance(notes := report.get("warnings", []), list):
         warnings.extend(str(note) for note in notes if str(note).startswith("No sources found"))
     action = table(actions[0])
     if "allowed_pytest_hooks" in action:
@@ -224,8 +224,7 @@ def _installed(project: Project, spec: Distribution, content: str, changes: Chan
 
 def _configure(project: Project, options: Options, changes: Changes) -> set[str]:
     ready = set()
-    original = read(project.root, POLICY)
-    content = original
+    original = content = read(project.root, POLICY)
     specs = _compatible(project, original, changes)
     runners = _tasks(project, options, changes, specs)
     for engine in project.engines:
@@ -306,7 +305,7 @@ def propose(project: Project, options: Options) -> Changes:
     if not project.engines:
         msg = "No supported sources or manifest. Use guard new to start a project."
         raise ValueError(msg)
-    changes = Changes()
+    changes = Changes(warnings=inventory.excluded_engine_notes(project))
     ready = _configure(project, options, changes)
     if options.agents and "AGENTS.md" not in project.files:
         changes.contents["AGENTS.md"] = instructions(

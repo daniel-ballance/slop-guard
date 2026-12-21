@@ -83,6 +83,10 @@ def display_check(
         print(f"Notice  Policy weakened{base_tag} (review in PR):")
         for item in result.policy_weakenings:
             print(f"  - {item}")
+    if result.skipped_conftests:
+        print("Notice  Skipped excluded norecursedirs conftest.py (review in PR):")
+        for item in result.skipped_conftests:
+            print(f"  - {item}")
     if gate_payload:
         print("Gates evaluated  " + ", ".join(gate_payload))
     if all_violations:

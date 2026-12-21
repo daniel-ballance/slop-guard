@@ -6,10 +6,12 @@ import tomllib
 from slop_guard.adoption import adapter, automation, rules, toolchains, trials
 from slop_guard.adoption.assessment import assess
 from slop_guard.adoption.interfaces import distributions
-from slop_guard.adoption.inventory import POLICY, Project, read, table
+from slop_guard.adoption.inventory import POLICY, Project, exclude_paths, read, table
 from slop_guard.adoption.progress import EXTERNAL
 from slop_guard.adoption.runtime import launcher
 from slop_guard.adoption.setup import ADAPTER, TASK_RUNNER, TASKS, Changes, generated_adapter
+from slop_guard.defaults import DEFAULT_EXCLUDE_PATHS
+from slop_guard.discovery import is_path_excluded
 from slop_guard.requirements import parse_verification
 
 SUFFIXES = {"python": (".py",), "ts": (".ts", ".tsx", ".mts", ".cts")}
@@ -122,10 +124,14 @@ def _extend(
     if rules.BRIDGE not in project.files or read(project.root, rules.BRIDGE) == rules.LAUNCH:
         rules.bind(project, engine, commands, existing)
         trials.bind(project, engine, commands, existing)
-        config = tomllib.loads(policy).get(engine, {})
+        config = table(tomllib.loads(policy).get(engine, {}))
+        excludes = exclude_paths(config, DEFAULT_EXCLUDE_PATHS)
         if (
             not config.get("disabled_rules")
-            and any(name.endswith(SUFFIXES[engine]) for name in project.files)
+            and any(
+                name.endswith(SUFFIXES[engine]) and not is_path_excluded(name, excludes)
+                for name in project.files
+            )
             and "max_function_loc" in config
         ):
             commands["challenge.static"] = rules.command(engine, "challenge.static")

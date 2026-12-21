@@ -200,6 +200,10 @@ def render(payload: dict[str, object]) -> str:
     if isinstance(weakenings, list) and weakenings:
         rows.append("Notice  Policy weakened vs base (review in PR):")
         rows.extend(f"  - {item}" for item in weakenings)
+    skipped_conftests = payload.get("skipped_conftests")
+    if isinstance(skipped_conftests, list) and skipped_conftests:
+        rows.append("Notice  Skipped excluded norecursedirs conftest.py (review in PR):")
+        rows.extend(f"  - {item}" for item in skipped_conftests)
     rows.extend(_observations(payload))
     if not plan["reports"]:
         rows.append("Static checks only. No report requirements matched.")

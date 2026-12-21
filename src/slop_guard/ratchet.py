@@ -60,6 +60,7 @@ class RatchetResult:
     base_sha: str | None = None
     policy_sha: str | None = None
     policy_weakenings: tuple[str, ...] = ()
+    skipped_conftests: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -74,6 +75,7 @@ class RatchetResult:
             "policy_sha": self.policy_sha,
             "policy_source": "worktree",
             "policy_weakenings": list(self.policy_weakenings),
+            "skipped_conftests": list(self.skipped_conftests),
             "violation_count": len(self.violations),
             "grandfathered_count": self.grandfathered_count,
             "resolved_count": self.resolved_count,
@@ -195,6 +197,7 @@ class RatchetOptions:
     base_sha: str | None = None
     policy_sha: str | None = None
     policy_weakenings: tuple[str, ...] = ()
+    skipped_conftests: tuple[str, ...] = ()
 
 
 def diff_findings(
@@ -245,6 +248,7 @@ def diff_findings(
         base_sha=opts.base_sha,
         policy_sha=opts.policy_sha,
         policy_weakenings=opts.policy_weakenings,
+        skipped_conftests=opts.skipped_conftests,
     )
 
 
@@ -275,10 +279,16 @@ def evaluate_check(
     if mismatch := _check_required_version(config.required_version, config.policy_path):
         findings.append(mismatch)
     checks = SourceChecks()
-    findings.extend(scan_repository(root, config, trust=trust, checks=checks))
+    skipped_conftests: list[str] = []
+    findings.extend(
+        scan_repository(
+            root, config, trust=trust, checks=checks, skipped_conftests=skipped_conftests
+        )
+    )
+    skipped = tuple(sorted(set(skipped_conftests)))
     if base_tip is None:
         filtered, waived_count = apply_waivers(findings, config.waivers, today=today)
-        return RatchetResult(tuple(filtered), 0, 0, waived_count)
+        return RatchetResult(tuple(filtered), 0, 0, waived_count, skipped_conftests=skipped)
 
     base_sha = resolve_merge_base(root, base_tip)
     rename_map = git_diff_renames(root, base_sha)
@@ -297,5 +307,6 @@ def evaluate_check(
             base_sha=base_sha,
             policy_sha=base_tip,
             policy_weakenings=weakenings,
+            skipped_conftests=skipped,
         ),
     )

@@ -78,6 +78,7 @@ class SlopGuardConfig:
     allowed_pytest_hooks: tuple[str, ...] = DEFAULT_ALLOWED_PYTEST_HOOKS
     allowed_tool_configs: tuple[str, ...] = DEFAULT_ALLOWED_TOOL_CONFIGS
     exclude_paths: tuple[str, ...] = DEFAULT_EXCLUDE_PATHS
+    explicit_exclude_paths: tuple[str, ...] = ()
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS
     domain_allowed_imports: tuple[str, ...] = DEFAULT_DOMAIN_ALLOWED_IMPORTS
     disabled_rules: tuple[str, ...] = ()
@@ -264,7 +265,8 @@ def parse_config_text(
         parsed_pyproject, _loads_toml(slop_guard_toml_text or "")
     )
     _validate_section_keys(section)
-    exclude_paths = _as_str_tuple(section.get("exclude_paths"), DEFAULT_EXCLUDE_PATHS)
+    explicit = _as_str_tuple(section.get("exclude_paths"), ())
+    exclude_paths = explicit if section.get("exclude_paths") is not None else DEFAULT_EXCLUDE_PATHS
     layout, default_configs = _layout(ctx, parsed_pyproject, exclude_paths)
     test_roots, implicit = _test_roots(ctx, layout, section, exclude_paths)
     return SlopGuardConfig(
@@ -283,6 +285,7 @@ def parse_config_text(
         allowed_pytest_hooks=_allowed_controls(section.get("allowed_pytest_hooks")),
         allowed_tool_configs=_as_str_tuple(section.get("allowed_tool_configs"), default_configs),
         exclude_paths=exclude_paths,
+        explicit_exclude_paths=explicit,
         protected_paths=_as_str_tuple(section.get("protected_paths"), DEFAULT_PROTECTED_PATHS),
         domain_allowed_imports=_as_str_tuple(
             section.get("domain_allowed_imports"),
