@@ -67,7 +67,7 @@ def _suite(args: list[str]) -> str | None:
     return None
 
 
-def _pytest_filter(tail: list[str], index: int) -> tuple[int, bool] | None:
+def _pytest_filter(tail: list[str], index: int) -> tuple[int, bool | None] | None:
     arg = tail[index]
     if arg == "-k":
         value = tail[index + 1] if index + 1 < len(tail) else ""
@@ -88,31 +88,43 @@ def _standalone_pytest_option(arg: str) -> bool:
     return bool(arg[1:]) and (arg[:2] in PYTEST_VALUE_FLAGS or set(arg[1:]) <= PYTEST_SHORT_FLAGS)
 
 
-def _pytest_option(tail: list[str], index: int) -> tuple[int, bool] | None:
+def _pytest_option(tail: list[str], index: int) -> tuple[int, bool | None] | None:
     arg = tail[index]
     if arg.startswith("-k"):
         return _pytest_filter(tail, index)
     if arg in PYTEST_OPTIONAL_FLAGS:
         step = 2 if index + 1 < len(tail) and not tail[index + 1].startswith("-") else 1
-        return index + step, False
+        return index + step, None
     if arg in PYTEST_VALUE_FLAGS:
-        return (index + 2, False) if index + 1 < len(tail) else None
-    return (index + 1, False) if _standalone_pytest_option(arg) else None
+        return (index + 2, None) if index + 1 < len(tail) else None
+    return (index + 1, None) if _standalone_pytest_option(arg) else None
 
 
-def _vitest_option(tail: list[str], index: int) -> tuple[int, bool] | None:
+def _vitest_filter(value: str) -> bool:
+    if "(?!" in value or "(?<!" in value:
+        return False
+    try:
+        pattern = re.compile(value)
+    except re.error:
+        return False
+    if pattern.search("") is not None:
+        return False
+    return not all(pattern.search(sample) is not None for sample in ("a", "Z", "0", "_"))
+
+
+def _vitest_option(tail: list[str], index: int) -> tuple[int, bool | None] | None:
     arg = tail[index]
     if arg in VITEST_FILTER_FLAGS:
         value = tail[index + 1] if index + 1 < len(tail) else ""
-        return (index + 2, True) if value.strip() else None
+        return (index + 2, _vitest_filter(value)) if value.strip() else None
     if "=" in arg:
         name, _, value = arg.partition("=")
         if name in VITEST_FILTER_FLAGS:
-            return (index + 1, True) if value.strip() else None
-        return (index + 1, False) if name.startswith("--") and name.removeprefix("--") else None
+            return (index + 1, _vitest_filter(value)) if value.strip() else None
+        return (index + 1, None) if name.startswith("--") and name.removeprefix("--") else None
     if arg in VITEST_VALUE_FLAGS:
-        return (index + 2, False) if index + 1 < len(tail) else None
-    return (index + 1, False) if arg in VITEST_BOOL_FLAGS else None
+        return (index + 2, None) if index + 1 < len(tail) else None
+    return (index + 1, None) if arg in VITEST_BOOL_FLAGS else None
 
 
 def _parse_runner_args(runner: str, tail: list[str]) -> tuple[bool, list[str]] | None:
@@ -135,7 +147,8 @@ def _parse_runner_args(runner: str, tail: list[str]) -> tuple[bool, list[str]] |
             if parsed is None:
                 return None
             index, matched = parsed
-            filtered = filtered or matched
+            if matched is not None:
+                filtered = matched
             continue
         positionals.append(arg)
         index += 1
@@ -188,9 +201,7 @@ def _targeted(project: Project, engine: str, args: list[str]) -> bool:
         return False
     filtered, positionals = parsed
     test_files = set(sources(project, engine, tests=True))
-    roots = {
-        PurePosixPath(root).as_posix() for root in configured_roots(project, engine, tests=True)
-    }
+    roots = set(configured_roots(project, engine, tests=True))
     allow_nodeid = args[0] == "pytest"
     if filtered:
         return all(

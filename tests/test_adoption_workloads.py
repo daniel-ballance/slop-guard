@@ -5,8 +5,29 @@ import json
 import pytest
 from adoption_fixtures import project
 
-from slop_guard.adoption import performance, rules, workloads
+from slop_guard.adoption import inventory, performance, rules, workloads
 from slop_guard.adoption.inventory import POLICY, inspect_project
+
+SAME_RUNNER = ["same test runner as full suite"]
+BAD_VITEST_PATTERNS = (
+    ".*",
+    ".",
+    ".+",
+    "(?!slow)",
+    "(?<!no )price",
+    r"\S+",
+    r"\w+",
+    r"[\s\S]+",
+    "[",
+)
+
+
+def _with_test_roots(tmp_path, raw_roots):
+    policy = (
+        (tmp_path / POLICY).read_text().replace('test_roots=["tests"]', f"test_roots={raw_roots}")
+    )
+    (tmp_path / POLICY).write_text(policy)
+    return inspect_project(tmp_path)
 
 
 def _python_project(tmp_path):
@@ -65,22 +86,14 @@ def _review_ts(candidate, cmd, *, capability="examples", probed=True):
         "suite": ["pnpm", "exec", "vitest", "run", "--coverage.enabled"],
         "checks": {key: rules.command("ts", capability)},
     }
-    settings = {
-        "checks": {capability: cmd},
-        "probe": (
-            [
-                {
-                    "capability": capability,
-                    "source": "src/rates.ts",
-                    "current": "const p = 1;",
-                    "defect": "const p = 2;",
-                    "failure": "wrong price",
-                }
-            ]
-            if probed
-            else []
-        ),
+    probe = {
+        "capability": capability,
+        "source": "src/rates.ts",
+        "current": "const p = 1;",
+        "defect": "const p = 2;",
+        "failure": "wrong price",
     }
+    settings = {"checks": {capability: cmd}, "probe": [probe] if probed else []}
     return workloads.review(candidate, plan, tasks, settings, {"suite": 20.0})
 
 
@@ -140,6 +153,8 @@ def test_issue_29_targeted_pytest_probes_emit_no_repeated_work_warning(tmp_path)
         ["pytest", ".", "-k", "price"],
         ["pytest", "tests/test_rates.py", "-k", "price"],
         ["pytest", "tests/test_rates.py", "-k", "not slow"],
+        ["pytest", "-k", "not slow", "-k", "price"],
+        ["pytest", "tests/test_rates.py", "-k", "price", "-k", "not slow"],
         ["pytest", "tests/test_rates.py", "--cov"],
         ["pytest", "--cov", "-q", "tests/test_rates.py"],
         ["pytest", "--cov", "src", "tests/test_rates.py"],
@@ -175,19 +190,18 @@ def test_clock_probe_for_performance_is_recognized_as_probe_backed(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "cmd",
+    "tail",
     [
-        ["pnpm", "exec", "vitest", "run", "tests/rates.test.ts"],
-        ["pnpm", "exec", "vitest", "run", "-t", "price"],
-        ["pnpm", "exec", "vitest", "run", "--testNamePattern=price"],
-        ["pnpm", "exec", "vitest", "run", "--testNamePattern", "price"],
-        ["pnpm", "exec", "vitest", "run", "-t=price"],
-        ["pnpm", "exec", "vitest", "run", "tests", "-t", "price"],
+        ["tests/rates.test.ts"],
+        ["-t", "price"],
+        ["--testNamePattern=price"],
+        ["--testNamePattern", "price"],
+        ["-t=price"],
+        ["tests", "-t", "price"],
+        ["-t", ".*", "-t", "price"],
+        ["tests/rates.test.ts", "-t", ".*"],
+        ["--testNamePattern=calculates price|applies discount"],
         [
-            "pnpm",
-            "exec",
-            "vitest",
-            "run",
             "--no-color",
             "--globals",
             "--silent=true",
@@ -196,12 +210,12 @@ def test_clock_probe_for_performance_is_recognized_as_probe_backed(tmp_path):
             "--pool=forks",
             "tests/rates.test.ts",
         ],
-        ["pnpm", "exec", "vitest", "run", "-t", "price", "--", "extra"],
+        ["-t", "price", "--", "extra"],
     ],
 )
-def test_targeted_vitest_probe_commands_are_exempt(tmp_path, cmd):
+def test_targeted_vitest_probe_commands_are_exempt(tmp_path, tail):
     candidate = _ts_project(tmp_path)
-    assert _review_ts(candidate, cmd) == []
+    assert _review_ts(candidate, ["pnpm", "exec", "vitest", "run", *tail]) == []
 
 
 @pytest.mark.parametrize(
@@ -225,6 +239,9 @@ def test_targeted_vitest_probe_commands_are_exempt(tmp_path, cmd):
         ["pytest", "-k", "not slow"],
         ["pytest", "-k", "price or not price"],
         ["pytest", "tests", "-k", "not slow"],
+        ["pytest", "-k", "price", "-k", "not slow"],
+        ["pytest", "-k", "price", "-k", "price or not price"],
+        ["pytest", "tests", "-k", "price", "-k", "not slow"],
         ["pytest", "--confcutdir", "tests/properties"],
         ["pytest", "-m"],
         ["pytest", "--unknown-flag", "tests/test_rates.py"],
@@ -245,81 +262,95 @@ def test_targeted_vitest_probe_commands_are_exempt(tmp_path, cmd):
 )
 def test_broad_or_ambiguous_pytest_commands_still_warn(tmp_path, cmd):
     candidate = _python_project(tmp_path)
-    rows = _review_python(candidate, cmd)
-    assert [row["reason"] for row in rows] == ["same test runner as full suite"]
+    assert [row["reason"] for row in _review_python(candidate, cmd)] == SAME_RUNNER
 
 
 @pytest.mark.parametrize(
-    "cmd",
+    "tail",
     [
-        ["pnpm", "exec", "vitest", "run"],
-        ["pnpm", "exec", "vitest", "run", "tests"],
-        ["pnpm", "exec", "vitest", "run", "-t"],
-        ["pnpm", "exec", "vitest", "run", "-t", ""],
-        ["pnpm", "exec", "vitest", "run", "-t="],
-        ["pnpm", "exec", "vitest", "run", "--testNamePattern="],
-        ["pnpm", "exec", "vitest", "run", "--config", "tests/rates.test.ts"],
-        ["pnpm", "exec", "vitest", "run", "--outputFile", "tests/rates.test.ts"],
-        ["pnpm", "exec", "vitest", "run", "--silent", "tests/rates.test.ts"],
-        ["pnpm", "exec", "vitest", "run", "--", "tests/rates.test.ts"],
-        ["pnpm", "exec", "vitest", "run", "--reporter"],
-        ["pnpm", "exec", "vitest", "run", "--unknown", "tests/rates.test.ts"],
-        ["pnpm", "exec", "vitest", "run", "-z=foo", "tests/rates.test.ts"],
+        [],
+        ["tests"],
+        ["-t"],
+        ["-t", ""],
+        ["-t="],
+        ["--testNamePattern="],
+        ["--config", "tests/rates.test.ts"],
+        ["--outputFile", "tests/rates.test.ts"],
+        ["--silent", "tests/rates.test.ts"],
+        ["--", "tests/rates.test.ts"],
+        ["--reporter"],
+        ["--unknown", "tests/rates.test.ts"],
+        ["-z=foo", "tests/rates.test.ts"],
+        ["-t", "price", "-t", ".*"],
+        ["-t", "price", "--testNamePattern=(?!slow)"],
+        ["tests", "-t", ".*"],
+        *(["-t", expr] for expr in BAD_VITEST_PATTERNS),
+        *(["--testNamePattern=" + expr] for expr in ("^", "$", "price|")),
     ],
 )
-def test_broad_or_ambiguous_vitest_commands_still_warn(tmp_path, cmd):
+def test_broad_or_ambiguous_vitest_commands_still_warn(tmp_path, tail):
     candidate = _ts_project(tmp_path)
-    rows = _review_ts(candidate, cmd)
-    assert [row["reason"] for row in rows] == ["same test runner as full suite"]
+    rows = _review_ts(candidate, ["pnpm", "exec", "vitest", "run", *tail])
+    assert [row["reason"] for row in rows] == SAME_RUNNER
 
 
 def test_unprobed_mismatched_and_overridden_checks_still_warn(tmp_path):
     candidate = _python_project(tmp_path)
     targeted = ["pytest", "-q", "tests/test_rates.py"]
-    assert [r["reason"] for r in _review_python(candidate, targeted, probe=False)] == [
-        "same test runner as full suite"
-    ]
-    assert [
-        r["reason"]
-        for r in _review_python(
-            candidate, targeted, capability="properties", probe=_probe("safe-io")
-        )
-    ] == ["same test runner as full suite"]
+    assert [r["reason"] for r in _review_python(candidate, targeted, probe=False)] == SAME_RUNNER
+    mismatched = _review_python(
+        candidate, targeted, capability="properties", probe=_probe("safe-io")
+    )
+    assert [r["reason"] for r in mismatched] == SAME_RUNNER
     overridden_tasks = {
         "suite": ["uv", "run", "--locked", "pytest", "--cov"],
         "checks": {"adoption.properties": targeted},
     }
     overridden_plan = {"engine": "python", "checks": ["adoption.properties"], "reports": []}
     settings = {"checks": {"properties": targeted}, "probe": [_probe("properties")]}
-    assert [
-        r["reason"]
-        for r in workloads.review(
-            candidate, overridden_plan, overridden_tasks, settings, {"suite": 10.0}
-        )
-    ] == ["same test runner as full suite"]
+    rows = workloads.review(candidate, overridden_plan, overridden_tasks, settings, {"suite": 10.0})
+    assert [r["reason"] for r in rows] == SAME_RUNNER
     non_adoption_plan = {"engine": "python", "checks": ["properties"], "reports": []}
     non_adoption_tasks = {
         "suite": ["uv", "run", "--locked", "pytest", "--cov"],
         "checks": {"properties": rules.command("python", "properties")},
     }
-    assert [
-        r["reason"]
-        for r in workloads.review(
-            candidate, non_adoption_plan, non_adoption_tasks, settings, {"suite": 10.0}
-        )
-    ] == ["same test runner as full suite"]
+    rows = workloads.review(
+        candidate, non_adoption_plan, non_adoption_tasks, settings, {"suite": 10.0}
+    )
+    assert [r["reason"] for r in rows] == SAME_RUNNER
+
+
+@pytest.mark.parametrize(
+    ("raw_roots", "expected", "narrow_warns"),
+    [
+        ('["tests/"]', ("tests",), False),
+        ('["./tests"]', ("tests",), False),
+        ('[""]', (), True),
+        ('["../outside"]', (), True),
+        ('["/abs"]', (), True),
+        ('["C:/tests"]', (), True),
+    ],
+)
+def test_normalized_test_roots_canonicalize_and_reject_invalid(
+    tmp_path, raw_roots, expected, narrow_warns
+):
+    project(tmp_path)
+    candidate = _with_test_roots(tmp_path, raw_roots)
+    assert inventory.roots(candidate, "python", tests=True) == expected
+    assert [r["reason"] for r in _review_python(candidate, ["pytest", "tests/"])] == SAME_RUNNER
+    narrow = _review_python(candidate, ["pytest", "-q", "tests/test_rates.py"])
+    assert ([r["reason"] for r in narrow] if narrow_warns else narrow) == (
+        SAME_RUNNER if narrow_warns else []
+    )
 
 
 def test_custom_test_roots_enforced_for_exemptions(tmp_path):
     project(tmp_path)
     (tmp_path / "spec").mkdir()
     (tmp_path / "spec/test_unit.py").write_text("def test_unit():\n    assert True\n")
-    policy = (tmp_path / POLICY).read_text().replace('test_roots=["tests"]', 'test_roots=["spec"]')
-    (tmp_path / POLICY).write_text(policy)
-    candidate = inspect_project(tmp_path)
-    assert [r["reason"] for r in _review_python(candidate, ["pytest", "spec/"])] == [
-        "same test runner as full suite"
-    ]
+    candidate = _with_test_roots(tmp_path, '["spec"]')
+    assert [r["reason"] for r in _review_python(candidate, ["pytest", "spec/"])] == SAME_RUNNER
     assert _review_python(candidate, ["pytest", "spec/test_unit.py"]) == []
 
 
@@ -327,14 +358,8 @@ def test_parent_of_nested_test_root_still_warns(tmp_path):
     project(tmp_path)
     (tmp_path / "tests/unit").mkdir(parents=True)
     (tmp_path / "tests/unit/test_core.py").write_text("def test_core():\n    assert True\n")
-    policy = (
-        (tmp_path / POLICY).read_text().replace('test_roots=["tests"]', 'test_roots=["tests/unit"]')
-    )
-    (tmp_path / POLICY).write_text(policy)
-    candidate = inspect_project(tmp_path)
-    assert [r["reason"] for r in _review_python(candidate, ["pytest", "tests"])] == [
-        "same test runner as full suite"
-    ]
+    candidate = _with_test_roots(tmp_path, '["tests/unit"]')
+    assert [r["reason"] for r in _review_python(candidate, ["pytest", "tests"])] == SAME_RUNNER
     assert _review_python(candidate, ["pytest", "tests/unit/test_core.py"]) == []
 
 
@@ -343,12 +368,8 @@ def test_overlapping_test_roots_warn_regardless_of_order(tmp_path, roots):
     project(tmp_path)
     (tmp_path / "tests/unit").mkdir(parents=True)
     (tmp_path / "tests/unit/test_core.py").write_text("def test_core():\n    assert True\n")
-    policy = (tmp_path / POLICY).read_text().replace('test_roots=["tests"]', f"test_roots={roots}")
-    (tmp_path / POLICY).write_text(policy)
-    candidate = inspect_project(tmp_path)
-    assert [r["reason"] for r in _review_python(candidate, ["pytest", "tests/unit"])] == [
-        "same test runner as full suite"
-    ]
+    candidate = _with_test_roots(tmp_path, roots)
+    assert [r["reason"] for r in _review_python(candidate, ["pytest", "tests/unit"])] == SAME_RUNNER
     assert _review_python(candidate, ["pytest", "tests/unit/test_core.py"]) == []
 
 
@@ -475,27 +496,20 @@ def test_unknown_runner_falls_back_conservatively_to_warning(tmp_path, monkeypat
 
 def test_dot_test_root_warns_on_dot_and_exempts_nested_targets(tmp_path):
     project(tmp_path)
-    policy = (tmp_path / POLICY).read_text().replace('test_roots=["tests"]', 'test_roots=["."]')
-    (tmp_path / POLICY).write_text(policy)
-    candidate = inspect_project(tmp_path)
-    assert [r["reason"] for r in _review_python(candidate, ["pytest", "."])] == [
-        "same test runner as full suite"
-    ]
+    candidate = _with_test_roots(tmp_path, '["."]')
+    assert [r["reason"] for r in _review_python(candidate, ["pytest", "."])] == SAME_RUNNER
     assert _review_python(candidate, ["pytest", "tests"]) == []
     assert _review_python(candidate, ["pytest", "tests/test_rates.py"]) == []
 
 
 def test_double_run_and_options_after_double_dash_still_warn(tmp_path):
     py_candidate = _python_project(tmp_path)
-    assert [r["reason"] for r in _review_python(py_candidate, ["pytest", "--", "-k", "price"])] == [
-        "same test runner as full suite"
-    ]
+    rows = _review_python(py_candidate, ["pytest", "--", "-k", "price"])
+    assert [r["reason"] for r in rows] == SAME_RUNNER
     ts_dir = tmp_path / "ts-app"
     ts_dir.mkdir()
-    ts_candidate = _ts_project(ts_dir)
-    assert [
-        r["reason"] for r in _review_ts(ts_candidate, ["pnpm", "exec", "vitest", "run", "run"])
-    ] == ["same test runner as full suite"]
+    ts_rows = _review_ts(_ts_project(ts_dir), ["pnpm", "exec", "vitest", "run", "run"])
+    assert [r["reason"] for r in ts_rows] == SAME_RUNNER
 
 
 def test_real_guard_rules_manifest_through_performance_review(tmp_path):
