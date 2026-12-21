@@ -128,6 +128,8 @@ Static detection of test tampering is best-effort defence in depth. The backstop
 - `ts/` — TypeScript + optional React 19 + Svelte `<script lang="ts">` engine built on `oxc-parser` (Node 22.12+).
 - `action.yml` and `ts/action.yml` — Isolated composite GitHub Actions for Python and TypeScript.
 - `CONCEPT.md` — The tool-agnostic blueprint: the trust pyramid, the layer/tier/integrity axes, and the verification ladder.
+- `VERIFICATION.md` — Diff-driven change verification, area planning, and provenance evidence.
+- `PIPELINE.md` — Authoritative autonomous issue-to-PR and multi-model PR review pipeline guide (general architecture plus T3 Code + GitHub reference implementation).
 - `SPEC_PYTHON.md`, `SPEC_TYPESCRIPT.md` — Language specifications that apply the blueprint to Python and TypeScript.
 - `reference/` and `reference-ts/` — Full reference services exercising every verification tier (static, unit/property, live tmux + Playwright/CDP proof, mutation, and formal state checks).
 - `skills/slop-guard-adopt/` and `skills/slop-guard-adopt-ts/` — Thin opt-in brownfield/greenfield adoption skills.
@@ -261,7 +263,7 @@ uv run --locked ruff check . && uv run --locked ruff format --check .
 uv run --locked ty check && uv run --locked tach check && uv run --locked tach check-external
 uv run --locked slop-guard check .
 uv run --locked vulture src --min-confidence 85
-uv run --locked rumdl check README.md ADOPTION.md ADAPTERS.md skills/slop-guard-adopt/references/*.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
+uv run --locked rumdl check README.md ADOPTION.md ADAPTERS.md VERIFICATION.md PIPELINE.md skills/slop-guard-adopt/references/*.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
 uv run --locked pytest
 
 # Python reference service and formal checks
