@@ -130,6 +130,7 @@ Static detection of test tampering is best-effort defence in depth. The backstop
 - `CONCEPT.md` — The tool-agnostic blueprint: the trust pyramid, the layer/tier/integrity axes, and the verification ladder.
 - `VERIFICATION.md` — Diff-driven change verification, area planning, and provenance evidence.
 - `PIPELINE.md` — Authoritative autonomous issue-to-PR and multi-model PR review pipeline guide (general architecture plus T3 Code + GitHub reference implementation).
+- `tools/github-bots/` — Zero-dependency GitHub App persona helpers (`gh-bot-token`, `gh-bot-setup`, `bots.example.json`) for the `PIPELINE.md` reference implementation.
 - `SPEC_PYTHON.md`, `SPEC_TYPESCRIPT.md` — Language specifications that apply the blueprint to Python and TypeScript.
 - `reference/` and `reference-ts/` — Full reference services exercising every verification tier (static, unit/property, live tmux + Playwright/CDP proof, mutation, and formal state checks).
 - `skills/slop-guard-adopt/` and `skills/slop-guard-adopt-ts/` — Thin opt-in brownfield/greenfield adoption skills.

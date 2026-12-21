@@ -1,0 +1,22 @@
+{
+  "builder": {
+    "app_id": "<BUILDER_APP_ID>",
+    "installation_id": "<BUILDER_INSTALLATION_ID>",
+    "private_key": "/home/danballance/.config/agent-bots/builder.pem",
+    "bot_login": "<builder-slug>[bot]",
+    "git_name": "<builder-slug>[bot]",
+    "git_email": "<BOT_USER_ID>+<builder-slug>[bot]@users.noreply.github.com"
+  },
+  "reviewer": {
+    "app_id": "<REVIEWER_APP_ID>",
+    "installation_id": "<REVIEWER_INSTALLATION_ID>",
+    "private_key": "/home/danballance/.config/agent-bots/reviewer.pem",
+    "bot_login": "<reviewer-slug>[bot]"
+  },
+  "reporter": {
+    "app_id": "<REPORTER_APP_ID>",
+    "installation_id": "<REPORTER_INSTALLATION_ID>",
+    "private_key": "/home/danballance/.config/agent-bots/reporter.pem",
+    "bot_login": "<reporter-slug>[bot]"
+  }
+}
