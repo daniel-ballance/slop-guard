@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Never, TypedDict
 
-from slop_guard.adoption import SCHEMA_VERSION, audit, performance
+from slop_guard.adoption import SCHEMA_VERSION, audit, performance, rule_runner
 from slop_guard.adoption.assessment import CATALOG, assess
 from slop_guard.adoption.engines import Reports, run, run_profile
 from slop_guard.adoption.inventory import Project, inspect_project
@@ -32,6 +32,7 @@ COMMANDS = {
     "plan": "Show evidence required for the change.",
     "verify": "Execute project runners. Use an isolated environment.",
     "evidence": "Replay receipts without executing the project.",
+    "rules": rule_runner.DESCRIPTION,
 }
 INPUT_ERROR = 2
 DAILY = {"check", "plan", "verify", "evidence"}
@@ -89,6 +90,9 @@ def _parser() -> Parser:
     parser = Parser(prog="guard", description="Use guard python or guard ts for engine options.")
     sub = parser.add_subparsers(dest="command", required=True)
     for name, description in COMMANDS.items():
+        if name == "rules":
+            sub.add_parser(name, help=description, description=description, add_help=False)
+            continue
         command = sub.add_parser(name, help=description, description=description)
         _target(command, name)
         command.add_argument("--json", action="store_true")
@@ -152,13 +156,9 @@ def _options(args: argparse.Namespace) -> Options:
 
 def _new(args: argparse.Namespace) -> Payload:
     root = Path(args.path).absolute()
-    packages = set()
+    packages = {flag for flag in ("ts", "api") if getattr(args, flag)}
     if args.python or not args.ts:
         packages.add("python")
-    if args.ts:
-        packages.add("ts")
-    if args.api:
-        packages.add("api")
     if args.postgres:
         packages.add("database")
     changes = starter(root, packages, _options(args))
@@ -179,16 +179,10 @@ def _adoption(project: Project, args: argparse.Namespace) -> tuple[int, Payload]
     if args.command == "audit" or (
         args.command in {"status", "next"} and (args.base or args.receipts)
     ):
-        code, reports = run(
-            project,
-            "evidence",
-            "--full",
-            "--base",
-            args.base or "origin/main",
-            receipts=args.receipts,
-        )
+        base = args.base or "origin/main"
+        code, reports = run(project, "evidence", "--full", "--base", base, receipts=args.receipts)
         if not code:
-            probe_receipts(project, args.base or "origin/main", reports)
+            probe_receipts(project, base, reports)
         payload["reports"] = reports
     if args.command == "assess" or (args.base and args.command in {"adopt", "upgrade"}):
         flags = ["--base", args.base] if args.base else []
@@ -208,12 +202,8 @@ def _adoption(project: Project, args: argparse.Namespace) -> tuple[int, Payload]
             project = inspect_project(project.root, tuple(args.package))
             rows = assess(project, {})
     state = progress(project, rows, reports)
-    payload.update(
-        packages=sorted(project.packages),
-        capabilities=rows,
-        adoption=state,
-        next=next_task(rows, state, getattr(args, "after", None)),
-    )
+    payload.update(packages=sorted(project.packages), capabilities=rows, adoption=state)
+    payload["next"] = next_task(rows, state, getattr(args, "after", None))
     code = audit.exit_code(args, state, code)
     return code, payload
 
@@ -328,6 +318,8 @@ def _stages(data: Payload) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args and args[0] == "rules":
+        return rule_runner.main(args[1:])
     try:
         parsed = _parser().parse_args(args)
         code, data = _dispatch(parsed)

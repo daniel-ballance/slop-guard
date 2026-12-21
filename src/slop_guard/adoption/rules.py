@@ -1,12 +1,14 @@
 """Declarative checks. Keep project-owned commands separate from scanner-owned challenges."""
 
 import tomllib
+from pathlib import Path
 
 from slop_guard.adoption import (
     deadlines,
     fragments,
     fresh,
     guidance,
+    launchers,
     libraries,
     rule_review,
     startup,
@@ -21,17 +23,8 @@ from slop_guard.adoption.setup import TASK_RUNNER, TASKS, generated_adapter
 from slop_guard.adoption.timing import ONCE
 from slop_guard.discovery import norm_rel
 
-BRIDGE = "verification/check-rules"
-LAUNCH = '''"""Delegate to the same isolated Slop Guard installation that started verification."""
-import os
-import sys
-
-if python := os.getenv("SLOP_GUARD_SCANNER_PYTHON"):
-    entry = "from slop_guard.adoption.rule_runner import main; sys.exit(main())"
-    os.execv(python, [python, "-I", "-c", "import sys; " + entry, *sys.argv[1:]])
-guard = os.getenv("SLOP_GUARD_LAUNCHER", "guard")
-os.execvp(guard, [guard, "rules", *sys.argv[1:]])
-'''
+BRIDGE = launchers.BRIDGE
+LAUNCH = launchers.RULES_BRIDGE
 STANDARD = {"history", "duplication", "types"}
 EXTENSIONS = {
     "feedback",
@@ -240,8 +233,11 @@ def settings_for(project: Project, engine: str) -> dict:
     return settings
 
 
-def command(engine: str, key: str) -> list[str]:
-    return ["uv", "run", "--no-project", "--python", "3.12", "python", "-I", BRIDGE, engine, key]
+command = launchers.bridge_command
+
+
+def generated_bridge(root: Path) -> bool:
+    return launchers.matches(root, BRIDGE, LAUNCH, launchers.BRIDGE_HASHES)
 
 
 def _challenges(engine: str, settings: dict, formatting: object) -> set[str]:

@@ -1,6 +1,5 @@
 """Preview all edits before creating files or extending existing policy."""
 
-import hashlib
 import json
 import os
 import shlex
@@ -11,7 +10,7 @@ from pathlib import Path
 
 from slop_guard.adoption import coverage_migrate as cov_migrate
 from slop_guard.adoption import coverage_scope as cov
-from slop_guard.adoption import inventory
+from slop_guard.adoption import inventory, launchers
 from slop_guard.adoption.adapter import TASKS, valid_argument
 from slop_guard.adoption.cli_coverage import subprocess_coverage
 from slop_guard.adoption.engines import invoke
@@ -89,9 +88,9 @@ def _preview(project: Project, engine: str, profile: str, warnings: list[str]) -
     return content
 
 
-ADAPTER = "verification/run-guard"
-PREVIOUS_ADAPTER = "7b999b34d8d10f153f15cb5e767e1a3ddb1077c4d8e1a2accd9c0587d831ddef"
-LEGACY_ADAPTER = "a0c44d409bb7104a3903188d7ab04a0a3cf3b9b40bab0e67aee6a51713d28a99"
+ADAPTER = launchers.ADAPTER
+PREVIOUS_ADAPTER = launchers.PREVIOUS_ADAPTER
+LEGACY_ADAPTER = launchers.LEGACY_ADAPTER
 TASK_RUNNER = ["uv", "run", "--no-project", "--python", "3.12", "python", "-I", ADAPTER]
 
 
@@ -104,15 +103,8 @@ def _task_file(runners: dict[str, list[str]], specs: dict[str, Distribution]) ->
 
 
 def generated_adapter(root: Path) -> bool:
-    original = read(root, ADAPTER)
-    return original == launcher("runner") or hashlib.sha256(original.encode()).hexdigest() in {
-        PREVIOUS_ADAPTER,
-        "efe98611bab74a05b20f743cf6780c955c98e2c8020ddd0a49f6924a2a7fbdfc",
-        "07ba3addc38127b14e6901b07f26ab3290d632413e75f76a92524131d96249a8",
-        LEGACY_ADAPTER,
-        "edfd266f81452d15c2ace0102bd4d54e343558bb57023288b9c04af972922b32",
-        "b3be9923489f3e0950373e08c0b7b569cd86be96c57798122f3c61325a0d5cab",
-    }
+    hashes = launchers.ADAPTER_HASHES | {PREVIOUS_ADAPTER, LEGACY_ADAPTER}
+    return launchers.matches(root, ADAPTER, launcher("runner"), hashes)
 
 
 def _suites(
@@ -154,9 +146,11 @@ def _reconcile_file(
         return cov_migrate.reconcile_tasks(project, original, proposal, warnings)
     if original == proposal.proposed:
         return True, None
-    consumer_hash = "f6e0b76f29a1f5716247f9a8d41473778a564d34216463becb2faed79d701e66"
     replaceable = (name == ADAPTER and generated_adapter(project.root)) or (
-        name == CONSUMER and hashlib.sha256(original.encode()).hexdigest() == consumer_hash
+        name == CONSUMER
+        and launchers.matches(
+            project.root, CONSUMER, launcher("installed"), launchers.INSTALLED_HASHES
+        )
     )
     return (True, proposal.proposed) if replaceable else (False, None)
 
@@ -282,6 +276,8 @@ def propose(project: Project, options: Options) -> Changes:
         raise ValueError(msg)
     changes = Changes(warnings=inventory.excluded_engine_notes(project))
     ready = _configure(project, options, changes)
+    for path, content in launchers.upgrades(project, extra_adapter=PREVIOUS_ADAPTER).items():
+        changes.contents.setdefault(path, content)
     if options.agents and "AGENTS.md" not in project.files:
         changes.contents["AGENTS.md"] = agents_instructions(
             options.base, TASK_RUNNER, complete=ready == set(project.engines)

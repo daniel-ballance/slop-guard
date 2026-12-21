@@ -20,7 +20,7 @@ if [[ "${1:-}" == install ]]; then
   exit
 fi
 pin=${SLOP_GUARD_PIN:-}
-[[ "$pin" =~ ^[0-9a-f]{40}$ ]] || fail_guard_launch 'Set SLOP_GUARD_PIN to a reviewed 40-character commit SHA.'
+[[ "$pin" =~ ^[0-9a-f]{40}$ ]] || fail_guard_launch 'Set SLOP_GUARD_PIN to a reviewed 40-character commit SHA, or run bin/guard install.'
 entry=slop-guard
 engine=${1:-}
 export SLOP_GUARD_LAUNCHER="$root/bin/guard"

@@ -196,7 +196,7 @@ def _trial(roots: list[Path], engine: str, files: list[str], case: dict, limit: 
     return constants.run(roots, engine, files, case, lambda copy: not _passes(copy, case, limit))
 
 
-def run(project: Project, engine: str, settings: dict, tip: str) -> None:
+def run(project: Project, engine: str, settings: dict, tip: str, *, use_cache: bool = True) -> None:
     if os.environ.get("SLOP_GUARD_CHALLENGE") == KEY:
         msg = "The declared CI command must not start Slop Guard verification itself."
         raise ValueError(msg)
@@ -210,7 +210,7 @@ def run(project: Project, engine: str, settings: dict, tip: str) -> None:
     steps = install(project, engine, case)
     with checkout(top, tip, reuse=True) as copy:
         root = copy / project.root.relative_to(top)
-        note = record(copy, [REVISION, engine, case, steps, files])
+        note = record(copy, [REVISION, engine, case, steps, files]) if use_cache else None
         with snapshot(copy, steps) as restored:
             if not restored:
                 prepare(engine, steps, lambda args: installed(root, args, timeout))

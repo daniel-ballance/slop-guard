@@ -144,6 +144,15 @@ def validate(case: dict, engine: str) -> None:
 Change = tuple[Constant, str]
 
 
+@dataclass(frozen=True)
+class Selection:
+    texts: dict[str, str]
+    total: int
+    waived: int
+    chosen: list[Constant]
+    changes: list[Change]
+
+
 def _waived(rows: list[Constant], texts: dict[str, str], entries: list[dict]) -> set[Change]:
     waived: set[Change] = set()
     for entry in entries:
@@ -189,7 +198,7 @@ def sample(rows: list[Constant]) -> list[Constant]:
     return [row for _, row in sorted(ranked, key=lambda item: item[0])[:SAMPLES]]
 
 
-def _place(row: Constant, new: str, text: str) -> str:
+def describe(row: Constant, text: str) -> tuple[int, str]:
     line = text.count("\n", 0, row.start) + 1
     begin = text.rfind("\n", 0, row.start) + 1
     stop = text.find("\n", row.end)
@@ -197,6 +206,11 @@ def _place(row: Constant, new: str, text: str) -> str:
     if stop - begin > MAX_LINE:
         begin, stop = max(begin, row.start - CONTEXT), min(stop, row.end + CONTEXT)
     excerpt = f"{text[begin : row.start]}[{row.old}]{text[row.end : stop]}".strip()
+    return line, excerpt
+
+
+def _place(row: Constant, new: str, text: str) -> str:
+    line, excerpt = describe(row, text)
     return f"{row.source}:{line} {row.old} to {new} at {excerpt!r}"
 
 
@@ -265,6 +279,14 @@ def _attempts(
     return outcomes
 
 
+def select(root: Path, names: Iterable[str], case: dict) -> Selection:
+    rows, texts = collect(root, names)
+    waived = _waived(rows, texts, case.get(KEY, []))
+    chosen = sample([row for row in rows if any((row, new) not in waived for new in row.new)])
+    changes = [(row, new) for row in chosen for new in row.new if (row, new) not in waived]
+    return Selection(texts, len(rows), len(waived), chosen, changes)
+
+
 def run(
     roots: list[Path],
     engine: str,
@@ -272,22 +294,21 @@ def run(
     case: dict,
     rejects: Callable[[Path], bool],
 ) -> str:
-    rows, texts = collect(roots[0], names)
-    waived = _waived(rows, texts, case.get(KEY, []))
-    chosen = sample([row for row in rows if any((row, new) not in waived for new in row.new)])
-    changes = [(row, new) for row in chosen for new in row.new if (row, new) not in waived]
-    outcomes = _attempts(roots, texts, changes, rejects)
+    selection = select(roots[0], names, case)
+    outcomes = _attempts(roots, selection.texts, selection.changes, rejects)
     tried = sum(o is not None for o in outcomes)
-    survivors = [change for change, kept in zip(changes, outcomes, strict=True) if kept is False]
+    survivors = [
+        change for change, kept in zip(selection.changes, outcomes, strict=True) if kept is False
+    ]
     summary = (
         f"Constant trial. CI rejected {tried - len(survivors)} of {tried} single changes, "
-        f"up and down by one, to {len(chosen)} numbers sampled from {len(rows)}. "
-        f"{len(waived)} changes declared equivalent.\n"
+        f"up and down by one, to {len(selection.chosen)} numbers sampled from {selection.total}. "
+        f"{selection.waived} changes declared equivalent.\n"
     )
     sys.stdout.write(summary)
     if survivors:
         places = "; ".join(
-            _place(*pair, texts[pair[0].source]) for pair in survivors[:MAX_REPORTED]
+            _place(*pair, selection.texts[pair[0].source]) for pair in survivors[:MAX_REPORTED]
         )
         msg = (
             f"Clean CI accepted changed constants. {case['argv']!r} still passed after "
@@ -298,4 +319,4 @@ def run(
             f"Omit {ONE_WAY} only when neither direction can matter."
         )
         raise CheckError(FailureKind.MISSED_DEFECT, msg)
-    return summary if tried == len(changes) else ""
+    return summary if tried == len(selection.changes) else ""
