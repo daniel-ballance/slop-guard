@@ -18,6 +18,15 @@ from slop_guard.adoption import noise
 
 TASKS = "verification/guard-tasks.toml"
 MAX_REPORT = 8_000_000
+_FAST_PREFIXES = (
+    "lint.",
+    "lock.",
+    "boundaries.",
+    "local.",
+    "adoption.",
+    "challenge.",
+    "contract.",
+)
 
 
 def valid_argument(value: object) -> bool:
@@ -100,6 +109,46 @@ def _execute(
             shutil.copyfileobj(output, sys.stdout.buffer)
 
 
+def _uses_evidence(command: object) -> bool:
+    return isinstance(command, list) and any(
+        isinstance(arg, str) and "{evidence}" in arg for arg in command
+    )
+
+
+def _is_fast(name: str, command: object) -> bool:
+    return (
+        name.startswith(_FAST_PREFIXES)
+        and name not in {"adoption.ci", "challenge.scripts"}
+        and not _uses_evidence(command)
+    )
+
+
+def _partition_checks(
+    plan: dict, settings: dict
+) -> tuple[list[tuple[str, object]], list[tuple[str, object]], list[tuple[str, object]]]:
+    checks = settings.get("checks", {})
+    names = plan["checks"]
+    ci_key = (
+        _shared_key("check.adoption.ci", checks.get("adoption.ci"), settings)
+        if "adoption.ci" in names
+        else ()
+    )
+    early: list[tuple[str, object]] = []
+    post: list[tuple[str, object]] = []
+    ci_group: list[tuple[str, object]] = []
+    for name in names:
+        phase, command = f"check.{name}", checks.get(name)
+        if name == "adoption.ci":
+            ci_group.insert(0, (phase, command))
+        elif ci_key and _shared_key(phase, command, settings) == ci_key:
+            ci_group.append((phase, command))
+        elif _is_fast(name, command):
+            early.append((phase, command))
+        else:
+            post.append((phase, command))
+    return early, post, ci_group
+
+
 def _steps(plan: dict, settings: dict) -> Iterator[tuple[str, object]]:
     required = set(plan["reports"])
     steps = prepare_commands(settings, plan["engine"])
@@ -107,12 +156,14 @@ def _steps(plan: dict, settings: dict) -> Iterator[tuple[str, object]]:
         yield "prepare", steps
     if "setup" in settings:
         yield "setup", settings["setup"]
+    early, post, ci_group = _partition_checks(plan, settings)
+    yield from early
     if "junit.xml" in required or "coverage.info" in required:
         yield "suite", settings.get("suite")
     if "coverage.info" in required and "coverage.info" in settings.get("reports", {}):
         yield "report.coverage.info", settings["reports"]["coverage.info"]
-    for name in plan["checks"]:
-        yield f"check.{name}", settings.get("checks", {}).get(name)
+    yield from post
+    yield from ci_group
     for name in sorted(required - {"junit.xml", "coverage.info", "checks.xml"}):
         yield f"report.{name}", settings.get("reports", {}).get(name)
 

@@ -2,20 +2,11 @@
 
 import sys
 
-from slop_guard.adoption import adapter, consumer, local
+from slop_guard.adoption import adapter, consumer, launchers, local
 
 
 def launcher(task: str) -> str:
-    return f'''"""Use the Slop Guard runtime selected by the verification job."""
-import os
-import sys
-
-args = ["{task}", sys.executable, *sys.argv[1:]]
-if python := os.getenv("SLOP_GUARD_SCANNER_PYTHON"):
-    os.execv(python, [python, "-I", "-m", "slop_guard.adoption.runtime", *args])
-guard = os.getenv("SLOP_GUARD_LAUNCHER", "guard")
-os.execvp(guard, [guard, "runtime", *args])
-'''
+    return launchers.runtime_launcher(task)
 
 
 def main() -> int:

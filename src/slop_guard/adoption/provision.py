@@ -117,7 +117,7 @@ def _extend(
     policy += _manifest_area(project, engine, section, existing)
     required = {name for a in project.verification[engine].areas for name in a.checks}
     commands = {**_tools(project, engine, existing, warnings), **_pairs(project, engine, warnings)}
-    if rules.BRIDGE not in project.files or read(project.root, rules.BRIDGE) == rules.LAUNCH:
+    if rules.BRIDGE not in project.files or rules.generated_bridge(project.root):
         rules.bind(project, engine, commands, existing)
         trials.bind(project, engine, commands, existing)
         config = table(tomllib.loads(policy).get(engine, {}))
@@ -148,6 +148,16 @@ def _extend(
     return policy, tasks
 
 
+def _sync_stub(
+    project: Project, contents: dict[str, str], path: str, current: str, *, generated: bool
+) -> bool:
+    if path not in project.files or generated:
+        if read(project.root, path) != current:
+            contents[path] = current
+        return True
+    return False
+
+
 def provision(project: Project, changes: Changes) -> None:
     contents = changes.contents
     policy = contents.get(POLICY, read(project.root, POLICY))
@@ -159,8 +169,14 @@ def provision(project: Project, changes: Changes) -> None:
     for engine in project.engines:
         policy, tasks = _extend(project, engine, policy, tasks, changes.warnings)
         parse_verification(tomllib.loads(policy).get(f"{engine}-verification", {}))
-    if rules.BRIDGE in tasks and rules.BRIDGE not in project.files:
-        contents[rules.BRIDGE] = rules.LAUNCH
+    if rules.BRIDGE in tasks:
+        _sync_stub(
+            project,
+            contents,
+            rules.BRIDGE,
+            rules.LAUNCH,
+            generated=rules.generated_bridge(project.root),
+        )
     if rules.BRIDGE in tasks and rules.MANIFEST not in project.files:
         contents[rules.MANIFEST] = rules.template(project.engines)
         changes.warnings.append(
@@ -172,12 +188,14 @@ def provision(project: Project, changes: Changes) -> None:
         for engine in project.engines
         for command in table(table(tomllib.loads(tasks).get(engine, {})).get("checks", {})).values()
         if isinstance(command, list)
+    ) and not _sync_stub(
+        project,
+        contents,
+        automation.LOCAL,
+        automation.template(),
+        generated=automation.generated_local(project),
     ):
-        if automation.LOCAL not in project.files or automation.generated_local(project):
-            if read(project.root, automation.LOCAL) != automation.template():
-                contents[automation.LOCAL] = automation.template()
-        else:
-            changes.warnings.append("Preserved custom verification/check-local. Review its checks.")
+        changes.warnings.append("Preserved custom verification/check-local. Review its checks.")
     for path, text in ((POLICY, policy), (TASKS, tasks)):
         if text != read(project.root, path):
             contents[path] = text

@@ -1,10 +1,10 @@
 """Bind narrowly scoped checks and recognize only the exact portable implementation."""
 
-import hashlib
 import json
 import re
 import tomllib
 
+from slop_guard.adoption import launchers
 from slop_guard.adoption.engines import Reports
 from slop_guard.adoption.interfaces import _reported
 from slop_guard.adoption.inventory import Project, python_scripts, read, sources, table
@@ -12,8 +12,8 @@ from slop_guard.adoption.runtime import launcher
 from slop_guard.adoption.setup import TASK_RUNNER, TASKS, generated_adapter
 from slop_guard.adoption.stacks import DEFAULTS
 
-LOCAL = "verification/check-local"
-PREVIOUS_LOCAL = "e79c9e58fb9cf1153b5f6185612f310140d99d6acc8374b3488d0f5b14e331f4"
+LOCAL = launchers.LOCAL
+PREVIOUS_LOCAL = launchers.PREVIOUS_LOCAL
 REGRESSIONS = "verification/regressions.toml"
 DETAILS = {
     "evidence": "Stale and incomplete receipts rejected. Confirm hosted isolation.",
@@ -28,11 +28,9 @@ def template() -> str:
 
 
 def generated_local(project: Project) -> bool:
-    original = read(project.root, LOCAL)
-    return original == template() or hashlib.sha256(original.encode()).hexdigest() in {
-        PREVIOUS_LOCAL,
-        "04ff50bedfed73d982d01747a6d14d3f42e2a1f5be1de788035d4a9ce41a63dc",
-    }
+    return launchers.matches(
+        project.root, LOCAL, template(), launchers.LOCAL_HASHES | {PREVIOUS_LOCAL}
+    )
 
 
 def _entries(project: Project, *, exhaustive: bool = False) -> list[str]:

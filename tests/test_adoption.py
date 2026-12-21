@@ -395,21 +395,28 @@ suite={command.replace("NAME", "junit.xml")}
     }
     assert 'name="adoption.live"' in (folder / "checks.xml").read_text()
     (folder / "checks.xml").unlink()
-    config.write_text("[python]\nsuite=[]")
+    config.write_text(
+        f'[python]\nsuite=[]\n[python.checks]\n"adoption.live"={command.replace("NAME", "live")}'
+    )
     with pytest.raises(ValueError, match=r"python\.suite"):
         run_checks()
     diagnostic = folder / "failure.json"
     assert json.loads(diagnostic.read_text())["phase"] == "suite"
     diagnostic.unlink()
+    (folder / "junit.xml").unlink()
     failure = json.dumps([sys.executable, "-c", "raise SystemExit(1)"])
-    config.write_text(f'[python]\nsuite={command}\n[python.checks]\n"adoption.live"={failure}')
+    config.write_text(
+        f"[python]\nsuite={command.replace('NAME', 'junit.xml')}\n"
+        f'[python.checks]\n"adoption.live"={failure}'
+    )
     with pytest.raises(subprocess.CalledProcessError):
         run_checks()
     assert not (folder / "checks.xml").exists()
+    assert not (folder / "junit.xml").exists()
     detail = json.loads(diagnostic.read_text())
     assert detail["phase"] == "check.adoption.live"
     assert detail["exit_code"] == 1
-    assert set(detail["phase_seconds"]) == {"suite", "check.adoption.live"}
+    assert set(detail["phase_seconds"]) == {"check.adoption.live"}
 
 
 def test_tasks_preserve_customizations(tmp_path, capsys, monkeypatch):
