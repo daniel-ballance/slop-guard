@@ -10,10 +10,14 @@ from pathlib import Path
 from slop_guard.adoption.catalogue import Args
 from slop_guard.adoption.stacks import Manager, poetry_environment, select
 from slop_guard.defaults import DEFAULT_EXCLUDE_PATHS
-from slop_guard.discovery import disk_files
+from slop_guard.discovery import disk_files, is_path_excluded, norm_rel
 from slop_guard.requirements import Verification, parse_verification, with_verification
 
 SUFFIXES = {"python": (".py",), "ts": (".ts", ".tsx", ".mts", ".cts")}
+ENGINE_HINTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "python": (("pyproject.toml",), (".py", ".pyi")),
+    "ts": (("tsconfig.json", "package.json"), (".ts", ".mts", ".cts", ".tsx", ".svelte")),
+}
 POLICY = "slop-guard.toml"
 SCOPE = "verification/scope.toml"
 WORKFLOW = ".github/workflows/guard.yml"
@@ -162,28 +166,79 @@ class Project:
         return found
 
 
-def sources(project: Project, engine: str, *, tests: bool = False) -> dict[str, str]:
+def exclude_paths(
+    policy: dict[str, object], default: tuple[str, ...] = DEFAULT_EXCLUDE_PATHS
+) -> tuple[str, ...]:
+    """Return normalized exclude_paths from one engine policy section."""
+    raw = policy.get("exclude_paths")
+    if raw is None:
+        return default
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        msg = f"Expected exclude_paths to be a list of strings, got {type(raw).__name__}"
+        raise TypeError(msg)
+    return tuple(norm_rel(item) for item in raw)
+
+
+def _configured_excludes(
+    shared: dict[str, object], tool: dict[str, object], *, embedded: bool
+) -> tuple[str, ...]:
+    sections: list[dict[str, object]] = []
+    py_raw = tool.get("slop-guard") if embedded else shared.get("python")
+    if py_raw is not None:
+        sections.append(table(py_raw))
+    ts_raw = shared.get("ts")
+    if ts_raw is not None:
+        sections.append(table(ts_raw))
+    return tuple(dict.fromkeys(p for sec in sections for p in exclude_paths(sec, ())))
+
+
+def source_files(
+    files: set[str], engine: str, policy: dict[str, object], *, tests: bool = False
+) -> dict[str, str]:
+    """Return engine source or test files matching configured roots and exclude_paths."""
     section, default = ("test_roots", "tests") if tests else ("source_roots", "src")
-    roots = project.policy.get(engine, {}).get(section, [default])
-    if not isinstance(roots, list):
-        raise TypeError
+    roots = policy.get(section, [default])
+    if not isinstance(roots, list) or not all(isinstance(r, str) for r in roots):
+        msg = f"Expected {section} to be a list of strings."
+        raise TypeError(msg)
+    excludes = exclude_paths(policy, DEFAULT_EXCLUDE_PATHS)
+    pairs = [(root, "." if root == "." else norm_rel(root)) for root in roots]
     return {
-        name: str(root)
-        for root in roots
-        for name in sorted(project.files)
+        name: root
+        for root, prefix in pairs
+        for name in sorted(files)
         if name.endswith(SUFFIXES[engine])
         and not name.endswith(".d.ts")
-        and (root in (".", name) or name.startswith(str(root) + "/"))
+        and not is_path_excluded(name, excludes)
+        and (prefix in (".", name) or name.startswith(prefix + "/"))
     }
 
 
-def _engines(files: set[str], policies: dict[str, object]) -> tuple[str, ...]:
-    hints = {
-        "python": "pyproject.toml" in files or any(p.endswith((".py", ".pyi")) for p in files),
-        "ts": bool(files & {"tsconfig.json", "package.json"})
-        or any(p.endswith((".ts", ".mts", ".cts", ".tsx", ".svelte")) for p in files),
-    }
-    return tuple(key for key, found in hints.items() if key in policies or found)
+def sources(project: Project, engine: str, *, tests: bool = False) -> dict[str, str]:
+    return source_files(project.files, engine, project.policy.get(engine, {}), tests=tests)
+
+
+def _engines(
+    files: set[str], policies: dict[str, object], excludes: tuple[str, ...] = ()
+) -> tuple[str, ...]:
+    """Keep engines with explicit policy or root manifests; skip excluded extension hints."""
+    scanned = {p for p in files if not is_path_excluded(p, excludes)} if excludes else files
+    return tuple(
+        key
+        for key, (manifests, suffixes) in ENGINE_HINTS.items()
+        if key in policies
+        or any(m in files for m in manifests)
+        or any(p.endswith(suffixes) for p in scanned)
+    )
+
+
+def excluded_engine_notes(project: Project) -> list[str]:
+    """Report engines whose file-extension hints appear only under exclude_paths."""
+    return [
+        f"Skipped {key} engine detection; matching files exist only under exclude_paths."
+        for key, (_, suffixes) in ENGINE_HINTS.items()
+        if key not in project.engines and any(p.endswith(suffixes) for p in project.files)
+    ]
 
 
 def python_scripts(py: dict, manager: Manager | None) -> dict:
@@ -229,7 +284,8 @@ def inspect_project(root: Path, extra: tuple[str, ...] = ()) -> Project:
         msg = "Expected packages to be an array of names."
         raise ValueError(msg)
     embedded = "slop-guard" in tool and "python" not in shared
-    engines = _engines(files, shared)
+    excludes = _configured_excludes(shared, tool, embedded=embedded)
+    engines = _engines(files, shared, excludes)
     policies = {}
     verification = {}
     for engine in engines:

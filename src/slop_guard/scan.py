@@ -21,6 +21,7 @@ from slop_guard.checks.bindings import Bindings
 from slop_guard.checks.collection import collection_controls
 from slop_guard.checks.imports import module_parts
 from slop_guard.checks.plugins import local_plugins, test_module_names
+from slop_guard.checks.pytest_scope import filter_conftests
 from slop_guard.checks.source import SourceChecks
 from slop_guard.config import SlopGuardConfig, is_path_excluded, load_config
 from slop_guard.defaults import PYTHON_LOCKS
@@ -207,14 +208,23 @@ def _test_files(
     return test_files
 
 
-def _scan_tests(root: Path, config: SlopGuardConfig, conftests: list[Path]) -> list[Finding]:
+def _scan_tests(
+    root: Path,
+    config: SlopGuardConfig,
+    conftests: list[Path],
+    skipped_conftests: list[str] | None = None,
+) -> list[Finding]:
     findings: list[Finding] = []
-    test_files = _test_files(root, config, conftests, findings)
+    kept_conftests, skipped = filter_conftests(root, config, conftests)
+    test_files = _test_files(root, config, kept_conftests, findings)
     plugins = local_plugins(root, test_files, config)
+    plugin_rels = frozenset(p.relative_to(root).as_posix() for p in plugins)
+    if skipped_conftests is not None:
+        skipped_conftests.extend(rel for rel in skipped if rel not in plugin_rels)
     config = replace(
         config,
         test_modules=test_module_names(root, test_files, config),
-        plugin_files=frozenset(p.relative_to(root).as_posix() for p in plugins),
+        plugin_files=plugin_rels,
     )
     for path in sorted(set(test_files) | plugins):
         rel = path.relative_to(root).as_posix()
@@ -225,7 +235,7 @@ def _scan_tests(root: Path, config: SlopGuardConfig, conftests: list[Path]) -> l
 
 def existing_controls(root: Path, config: SlopGuardConfig) -> tuple[str, ...]:
     """Report existing controls for review in a newly generated policy."""
-    conftests = inspect_trust(root, config).conftests
+    conftests, _ = filter_conftests(root, config, inspect_trust(root, config).conftests)
     files = _test_files(root, config, conftests, [])
     plugins = local_plugins(root, files, config)
     controls: set[str] = set()
@@ -284,6 +294,7 @@ def scan_repository(
     *,
     trust: TrustScan | None = None,
     checks: SourceChecks | None = None,
+    skipped_conftests: list[str] | None = None,
 ) -> list[Finding]:
     """Run all configured checks across source roots and test roots."""
     resolved = load_config(root) if config is None else config
@@ -317,5 +328,5 @@ def scan_repository(
             py_texts[rel] = parsed[0]
 
     findings.extend(check_duplication(py_texts, resolved))
-    findings.extend(_scan_tests(root, resolved, conftests))
+    findings.extend(_scan_tests(root, resolved, conftests, skipped_conftests))
     return [f for f in findings if f.blocking or f.rule not in disabled]

@@ -6,13 +6,11 @@ import tomllib
 from slop_guard.adoption import adapter, automation, rules, toolchains, trials
 from slop_guard.adoption.assessment import assess
 from slop_guard.adoption.interfaces import distributions
-from slop_guard.adoption.inventory import POLICY, Project, read, table
+from slop_guard.adoption.inventory import POLICY, Project, read, source_files, table
 from slop_guard.adoption.progress import EXTERNAL
 from slop_guard.adoption.runtime import launcher
 from slop_guard.adoption.setup import ADAPTER, TASK_RUNNER, TASKS, Changes, generated_adapter
 from slop_guard.requirements import parse_verification
-
-SUFFIXES = {"python": (".py",), "ts": (".ts", ".tsx", ".mts", ".cts")}
 
 type Commands = dict[str, list[str]]
 
@@ -122,10 +120,10 @@ def _extend(
     if rules.BRIDGE not in project.files or read(project.root, rules.BRIDGE) == rules.LAUNCH:
         rules.bind(project, engine, commands, existing)
         trials.bind(project, engine, commands, existing)
-        config = tomllib.loads(policy).get(engine, {})
+        config = table(tomllib.loads(policy).get(engine, {}))
         if (
             not config.get("disabled_rules")
-            and any(name.endswith(SUFFIXES[engine]) for name in project.files)
+            and source_files(project.files, engine, config)
             and "max_function_loc" in config
         ):
             commands["challenge.static"] = rules.command(engine, "challenge.static")

@@ -265,7 +265,7 @@ def _report(engine: str, item: dict[str, object]) -> list[str]:
     lines.extend(performance.summary(item.get("performance")))
     if "error" in item:
         lines.append(str(item["error"]))
-    for key in ("violations", "missing", "policy_weakenings"):
+    for key in ("violations", "missing", "policy_weakenings", "skipped_conftests"):
         entries = item.get(key, [])
         if isinstance(entries, list):
             for entry in entries:
