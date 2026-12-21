@@ -26,6 +26,7 @@ def environment(key: str) -> dict[str, str]:
         "GIT_INDEX_FILE",
     ):
         env.pop(name, None)
+    env.pop("SLOP_GUARD_TRIALS", None)
     env["POETRY_VIRTUALENVS_IN_PROJECT"] = "true"
     return env
 

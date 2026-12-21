@@ -7,6 +7,7 @@ from slop_guard.adoption import (
     fragments,
     fresh,
     guidance,
+    libraries,
     rule_review,
     startup,
     terminal,
@@ -63,7 +64,7 @@ DETAILS = {
     "format": "Formatter rejected a defect in a sampled file. Review remaining scopes.",
     "types": "Type errors rejected in sampled source and test files. Review other build targets.",
     "live": "Installed CLI journeys checked. Confirm the full journey inventory.",
-    "library": "Installed Python API results checked. Confirm compatibility across runtimes.",
+    "library": "Installed API results checked. Confirm compatibility across runtimes.",
     fresh.KEY: fresh.DETAIL,
 }
 
@@ -323,4 +324,5 @@ def challenged(project: Project, reports: Reports) -> dict[str, str]:
     if not project.engines or not reports:
         return {}
     sets = [_confirmed(project, eng, reports.get(eng, {})) for eng in project.engines]
-    return {k: DETAILS.get(k, "Specific project defect rejected.") for k in set.intersection(*sets)}
+    details = {**DETAILS, "live": libraries.LIVE} if libraries.shipped(project) else DETAILS
+    return {k: details.get(k, "Specific project defect rejected.") for k in set.intersection(*sets)}

@@ -1,4 +1,4 @@
-"""Change sampled production numbers one at a time and require the project's CI to notice."""
+"""Raise and lower sampled production numbers by one and require the project's CI to notice."""
 
 import ast
 import hashlib
@@ -40,7 +40,11 @@ class Constant:
     start: int
     end: int
     old: str
-    new: str
+    new: tuple[str, ...]
+
+
+def _written(value: float, text: str) -> str:
+    return f"({text})" if value < 0 else text
 
 
 def _python(source: str, text: str) -> list[Constant]:
@@ -67,8 +71,9 @@ def _python(source: str, text: str) -> list[Constant]:
         if node.end_lineno is None or node.end_col_offset is None:
             continue
         start, end = at(node.lineno, node.col_offset), at(node.end_lineno, node.end_col_offset)
-        old, new = text[start:end], repr(value + 1)
-        if _same(old, value) and new != repr(value):
+        old = text[start:end]
+        new = tuple(_written(v, repr(v)) for v in (value + 1, value - 1) if v != value)
+        if _same(old, value) and new:
             rows.append(Constant(source, start, end, old, new))
     return rows
 
@@ -80,15 +85,19 @@ def _same(old: str, value: float) -> bool:
         return False
 
 
-def _bump(old: str) -> str | None:
+def _moved(old: str, step: int) -> str | None:
     body = old.removesuffix("n").replace("_", "")
+    tail = old[len(old.removesuffix("n")) :]
     try:
         if body[:2].lower() == "0x":
-            return str(int(body, 16) + 1) + old[len(old.removesuffix("n")) :]
+            value = int(body, 16) + step
+            return _written(value, str(value) + tail)
         if body.isdecimal():
+            value = int(body) + step
             legacy = len(body) > 1 and body.startswith("0")
-            return None if legacy else str(int(body) + 1) + old[len(old.removesuffix("n")) :]
-        return None if old.endswith("n") else repr(float(body) + 1)
+            return None if legacy else _written(value, str(value) + tail)
+        moved = float(body) + step
+        return None if tail or moved == float(body) else _written(moved, repr(moved))
     except ValueError:
         return None
 
@@ -97,8 +106,8 @@ def _typescript(source: str, text: str) -> list[Constant]:
     plain = MASK.sub(lambda match: " " * len(match[0]), text)
     rows = []
     for match in NUMBER.finditer(plain):
-        new = _bump(match[0])
-        if new is not None:
+        new = tuple(text for step in (1, -1) if (text := _moved(match[0], step)) is not None)
+        if new:
             rows.append(Constant(source, match.start(), match.end(), match[0], new))
     return rows
 
@@ -163,7 +172,7 @@ def sample(rows: list[Constant]) -> list[Constant]:
     return [row for _, row in sorted(ranked, key=lambda item: item[0])[:SAMPLES]]
 
 
-def _place(row: Constant, text: str) -> str:
+def _place(row: Constant, new: str, text: str) -> str:
     line = text.count("\n", 0, row.start) + 1
     begin = text.rfind("\n", 0, row.start) + 1
     stop = text.find("\n", row.end)
@@ -171,7 +180,7 @@ def _place(row: Constant, text: str) -> str:
     if stop - begin > MAX_LINE:
         begin, stop = max(begin, row.start - CONTEXT), min(stop, row.end + CONTEXT)
     excerpt = f"{text[begin : row.start]}[{row.old}]{text[row.end : stop]}".strip()
-    return f"{row.source}:{line} {row.old} to {row.new} at {excerpt!r}"
+    return f"{row.source}:{line} {row.old} to {new} at {excerpt!r}"
 
 
 def collect(root: Path, names: Iterable[str]) -> tuple[list[Constant], dict[str, str]]:
@@ -195,7 +204,7 @@ def collect(root: Path, names: Iterable[str]) -> tuple[list[Constant], dict[str,
 
 def run(
     root: Path, engine: str, names: Iterable[str], case: dict, rejects: Callable[[], bool]
-) -> None:
+) -> str:
     rows, texts = collect(root, names)
     waived = _waived(rows, texts, case.get(KEY, []))
     chosen = sample([row for row in rows if row not in waived])
@@ -210,23 +219,28 @@ def run(
         path.write_text(content, encoding="utf-8")
         os.utime(path, (clock[name], clock[name]))
 
-    for row in chosen:
+    changes = [(row, new) for row in chosen for new in row.new]
+    for row, new in changes:
         if tried and time.monotonic() - start > BUDGET:
             break
         tried += 1
         text = texts[row.source]
-        write(row.source, text[: row.start] + row.new + text[row.end :])
+        write(row.source, text[: row.start] + new + text[row.end :])
         try:
             if not rejects():
-                survivors.append(row)
+                survivors.append((row, new))
         finally:
             write(row.source, text)
-    sys.stdout.write(
-        f"Constant trial. CI rejected {tried - len(survivors)} of {tried} single changes "
-        f"sampled from {len(rows)} numbers. {len(waived)} declared equivalent.\n"
+    summary = (
+        f"Constant trial. CI rejected {tried - len(survivors)} of {tried} single changes, "
+        f"one up and one down for each of {len(chosen)} numbers sampled from {len(rows)}. "
+        f"{len(waived)} declared equivalent.\n"
     )
+    sys.stdout.write(summary)
     if survivors:
-        places = "; ".join(_place(row, texts[row.source]) for row in survivors[:MAX_REPORTED])
+        places = "; ".join(
+            _place(*pair, texts[pair[0].source]) for pair in survivors[:MAX_REPORTED]
+        )
         msg = (
             f"Clean CI accepted changed constants. {case['argv']!r} still passed after "
             f"{len(survivors)} of {tried} single changes: {places}. Add a test that fails "
@@ -235,3 +249,4 @@ def run(
             "that contains only that number, and reason."
         )
         raise CheckError(FailureKind.MISSED_DEFECT, msg)
+    return summary if tried == len(changes) else ""

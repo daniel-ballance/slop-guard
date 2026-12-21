@@ -6,7 +6,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from slop_guard.adoption import fresh, rule_review, toolchains
+from slop_guard.adoption import fresh, libraries, rule_review, toolchains
 from slop_guard.adoption.assessment import assess
 from slop_guard.adoption.automation import LOCAL, REGRESSIONS
 from slop_guard.adoption.engines import Reports, run
@@ -163,7 +163,8 @@ def _recipe(project: Project, key: str) -> str:
             "[python.checks] or [ts.checks] to the read-only argument array and resume. "
             "Slop Guard probes the actual command in source and test roots."
         )
-    if project.engines == ("python",) and key in {"library", "live"}:
+    special = libraries.recipe(project, key)
+    if not special and project.engines == ("python",) and key in {"library", "live"}:
         case = (
             "[[python.api]] with module, function, args, optional kwargs and expected"
             if key == "library"
@@ -174,7 +175,7 @@ def _recipe(project: Project, key: str) -> str:
             "arguments omitted. Assert the documented default result. Keep normal CLI output "
             "and errors covered by the measured suite too. Resume to test the wheel."
         )
-    return _project_recipe(project, key)
+    return special or _project_recipe(project, key)
 
 
 def _probe_recipe(key: str) -> str:

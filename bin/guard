@@ -38,6 +38,7 @@ esac
 
 cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/slop-guard
 [[ "$cache" == /* ]] || fail_guard_launch 'Use an absolute cache directory.'
+export SLOP_GUARD_TRIALS=${SLOP_GUARD_TRIALS:-"$cache/trials"}
 tool="$cache/$pin/$engine"
 if [[ ! -d "$tool" ]]; then
   mkdir -p "$cache/$pin"

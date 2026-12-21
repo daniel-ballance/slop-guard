@@ -90,7 +90,9 @@ Use `[python.ci]` for Python, for example `argv = ["pdm", "run", "ci"]` with `in
 
 When the command fails in the fresh checkout, Slop Guard runs it once more in the prepared verification copy. A failure in both reports `ci_failed` with the command's output. Usually the candidate itself fails CI. A command that passes only in a developer's working copy also lands here, because neither copy has that working copy's build output or ignored files. A pass in the prepared copy reports `failed_control`, because earlier verification steps left something there that a new clone lacks.
 
-Slop Guard then changes production numbers one at a time. It adds one to a numeric literal in a `.py`, `.ts`, `.mts` or `.cts` production source, runs the command, and requires a failure. It tries up to 12 numbers per engine, chosen by a stable hash of file, value and occurrence, and stops starting new ones after 120 seconds. A change the command accepts stops verification with `missed_defect` and names the file, line and value. Add a test at a value where that number matters, such as a stay long enough to reach a daily cap. When no behaviour depends on a number, declare it.
+Slop Guard then changes production numbers one at a time. It raises a numeric literal in a `.py`, `.ts`, `.mts` or `.cts` production source by one, runs the command, and requires a failure. It then lowers the same number by one and requires a failure again. It tries up to 12 numbers per engine, chosen by a stable hash of file, value and occurrence, and stops starting new changes after 120 seconds. A change the command accepts stops verification with `missed_defect` and names the file, line and value. Add tests on both sides of the value where that number changes a result. A day length of 1,440 minutes needs a stay of 1,439 and one of 1,440. When no behaviour depends on a number, declare it.
+
+A change can make the command loop forever. Each changed run is stopped after 30 seconds plus ten times the duration of the clean run, and a stopped run counts as a failure. Slop Guard stops the command together with the processes it started.
 
 ```toml
 [[ts.ci.equivalent]]
@@ -100,6 +102,8 @@ reason = "Tests use a fake clock and never observe the delay"
 ```
 
 The fragment must appear once in the source, on one line, and contain exactly one number. A stale entry reports `stale_probe`. Each entry is a reviewed exception. Slop Guard lists the count as a warning.
+
+The launcher remembers a trial in which every change was rejected, under `trials` in its cache directory. A later verification of identical files, command, install steps and source list runs the clean command and prints `Reused for identical files` in place of the changed runs. Any difference in a tracked or untracked file runs every change again, and so does a new runner with an empty cache. Set `SLOP_GUARD_TRIALS=off` to run every change each time, or to an absolute directory to keep the notes elsewhere. The project's command cannot see the setting.
 
 Keep `install` to the frozen dependency install. Put builds inside the CI command or its scripts. A build step in `install` hides a checkout that fails for a new clone, and Slop Guard warns about one. A check that imports build output before the build runs fails here even when it passes in a working copy that was built earlier. Set `timeout_s` up to 7200 for a slow pipeline. The default is 900. The command must not start Slop Guard verification itself.
 
@@ -389,6 +393,23 @@ Generated GitHub jobs run pinned static checks, then each configured engine has 
 For a compatible locked suite, adoption automatically uses the task runner when it finds Python distribution imports or console scripts, or Node package exports, main or bin entries. Preview the proposed installed check even when omitting `--tasks`. The check keeps the original names in `verification/guard-tasks.toml`. Its identifier includes a digest of those names. A package rename requires a reviewed update. Changes to the root manifest, lock, source roots or verification scripts select the check, as does full verification.
 
 The generated consumer builds a Python wheel with uv or packs a Node project with npm, installs into a fresh temporary directory and tries imports and each command with `--help`. It assumes a POSIX runner. Node installation disables lifecycle scripts. Configure the project build in the task file's `setup` command if the package needs compiled output. Review inferred Python imports, wildcard or conditional exports, nonstandard CLIs and runtime dependencies before running. The initial smoke check covers distribution wiring. Add required assertions for real product outcomes, invalid input and known failures. Library performance, live flows and terminal behaviour still require their own evidence.
+
+### Libraries without a command
+
+A project that ships imports and no console script or `bin` entry needs no command-line program for `live` or `performance`. The task recipe says so and names the package.
+
+For `live`, set `live` under `[python.checks]` or `[ts.checks]` to a command that builds the distribution, installs it outside the source tree, imports the package by its public name and asserts documented results. Include one call with optional arguments omitted. Print a distinct message for each failed assertion and use that message as the `failure` of a `live` probe.
+
+For `performance`, declare a startup case whose command imports the package in a new process and prints one documented result.
+
+```toml
+[python.startup]
+argv = ["pdm", "run", "python", "-c", "import parcel; print(parcel.price(3))"]
+output = "126"
+budget_ms = 5000
+```
+
+Use `[ts.startup]` for TypeScript with a command that builds when needed and imports the built entry in a new Node process. Neither capability needs a script pair.
 
 Python CLI setup adds a subprocess help test under an existing `tests/` directory and enables subprocess measurement for compatible coverage 7.10+ and pytest-cov 7+ locks. Review warnings for other versions or custom configuration. In disposable copies change help text, add an unexecuted line and rename the installed command. Confirm that the first edit passes and both defects fail. Keep existing custom runners and merge the required checks manually when prompted.
 
