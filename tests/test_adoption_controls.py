@@ -113,6 +113,100 @@ def test_architecture_requires_nonempty_graph_and_rejects_direct_imports(tmp_pat
         _launch(monkeypatch, "python", "unsupported")
 
 
+def test_boundary_allows_package_main_entry_and_requires_library_sources(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    package = tmp_path / "src/store"
+    package.mkdir(parents=True)
+    (package / "cli.py").write_text("def main():\n    return 0\n")
+    entry_main = package / "__main__.py"
+    entry_main.write_text("from store.cli import main\nmain()\n")
+    with pytest.raises(ValueError, match="No library"):
+        local._boundary("store.cli", negative=False)
+    init = package / "__init__.py"
+    init.write_text("from .core import value\n")
+    (package / "core.py").write_text("value = 1\n")
+    for body in ("from store.cli import main\nmain()\n", "from .cli import main\nmain()\n"):
+        entry_main.write_text(body)
+        local._boundary("store.cli", negative=False)
+        local._boundary("store.cli", negative=True)
+        _launch(monkeypatch, "python", "boundaries", "store.cli")
+        _launch(monkeypatch, "python", "boundaries", "store.cli", negative=True)
+        assert init.read_text() == "from .core import value\n"
+
+
+def test_boundary_rejects_library_imports_of_package_main(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    package = tmp_path / "src/store"
+    sub = package / "sub"
+    sub.mkdir(parents=True)
+    (package / "cli.py").write_text("def main():\n    return 0\n")
+    (package / "__main__.py").write_text("from .cli import main\nmain()\n")
+    init = package / "__init__.py"
+    core = package / "core.py"
+    sub_mod = sub / "mod.py"
+    for path in (init, core, sub_mod):
+        path.write_text("")
+    top_edges = (
+        "import store.__main__",
+        "from store import __main__",
+        "from store.__main__ import main",
+        "from . import __main__",
+        "from .__main__ import main",
+    )
+    for target in (init, core):
+        for edge in top_edges:
+            target.write_text(edge)
+            with pytest.raises(local.BoundaryError, match=r"imports the CLI.*store\.__main__"):
+                local._boundary("store.cli", negative=False)
+        target.write_text("")
+    sub_edges = (
+        "import store.__main__",
+        "from store import __main__",
+        "from store.__main__ import main",
+        "from .. import __main__",
+    )
+    for edge in sub_edges:
+        sub_mod.write_text(edge)
+        with pytest.raises(local.BoundaryError, match=r"imports the CLI.*store\.__main__"):
+            local._boundary("store.cli", negative=False)
+    sub_mod.write_text("")
+    init.write_text("import store.__main__\n")
+    with pytest.raises(local.BoundaryError, match=r"imports the CLI.*store\.__main__"):
+        local._boundary("store.cli", negative=True)
+
+
+def test_boundary_checks_nested_main_and_negative_main_probe(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    package = tmp_path / "src/store"
+    sub = package / "sub"
+    sub.mkdir(parents=True)
+    (package / "cli.py").write_text("def main():\n    return 0\n")
+    (package / "__main__.py").write_text("from .cli import main\nmain()\n")
+    (package / "__init__.py").write_text("")
+    nested_main = sub / "__main__.py"
+    nested_cases = (
+        ("from store.cli import main", r"store\.cli"),
+        ("from .. import cli", r"store\.cli"),
+        ("import store.__main__", r"store\.__main__"),
+        ("from .. import __main__", r"store\.__main__"),
+    )
+    for edge, expected in nested_cases:
+        nested_main.write_text(edge)
+        with pytest.raises(local.BoundaryError, match=rf"imports the CLI.*{expected}"):
+            local._boundary("store.cli", negative=False)
+    nested_main.unlink()
+    real_edges = local._edges
+
+    def only_cli(source, pkg, entry):
+        if entry == "store.__main__":
+            return []
+        return real_edges(source, pkg, entry)
+
+    monkeypatch.setattr(local, "_edges", only_cli)
+    with pytest.raises(ValueError, match=r"Failed to reject.*store\.__main__"):
+        local._boundary("store.cli", negative=True)
+
+
 def test_composition_reuses_only_the_verified_package_boundary(tmp_path):
     base_project(tmp_path)
     package = tmp_path / "src/parcel"
@@ -173,6 +267,10 @@ def test_composition_reuses_only_the_verified_package_boundary(tmp_path):
         rules.settings_for(candidate, "python")
     path.write_text(imports)
     assert rule_review.warnings(candidate, "python", rules.settings_for(candidate, "python"))
+    (package / "__main__.py").touch()
+    with_main = inspect_project(tmp_path)
+    path.write_text(imports.replace("src/parcel/rates.py", "src/parcel/__main__.py"))
+    assert not rule_review.warnings(with_main, "python", rules.settings_for(with_main, "python"))
 
 
 def _project(root):
