@@ -12,11 +12,12 @@ from adoption_fixtures import justify
 from slop_guard.adoption import provision, replay, sequence
 from slop_guard.adoption.assessment import assess
 from slop_guard.adoption.cli import main
+from slop_guard.adoption.coverage_migrate import includes_tasks
 from slop_guard.adoption.engines import Reports
 from slop_guard.adoption.inventory import POLICY, inspect_project
 from slop_guard.adoption.progress import EXTERNAL
 from slop_guard.adoption.sequence import Sequence, floors, guidance, result
-from slop_guard.adoption.setup import ADAPTER, TASK_RUNNER, TASKS, Changes, Options, _includes_tasks
+from slop_guard.adoption.setup import ADAPTER, TASK_RUNNER, TASKS, Changes, Options
 from slop_guard.git import GitTrustError, rev_parse_commit
 
 
@@ -256,8 +257,8 @@ dev=["ruff", "tach", "ty"]
     }
     assert provision.pair("ts", "types")[0].endswith("types.ts")
     task = '[python]\nsuite=["a"]\n[python.checks]\n"adoption.format"=["custom"]\n'
-    assert not _includes_tasks(task, task.replace("custom", "other"))
-    assert _includes_tasks(task, task)
+    assert not includes_tasks(task, task.replace("custom", "other"))
+    assert includes_tasks(task, task)
     warnings = []
     policy = f"[python-verification]\nrunner={json.dumps(TASK_RUNNER)}\n"
     _, updated = provision._extend(project, "python", policy, task, warnings)
