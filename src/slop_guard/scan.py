@@ -23,6 +23,7 @@ from slop_guard.checks.imports import module_parts
 from slop_guard.checks.plugins import local_plugins, test_module_names
 from slop_guard.checks.source import SourceChecks
 from slop_guard.config import SlopGuardConfig, is_path_excluded, load_config
+from slop_guard.defaults import PYTHON_LOCKS
 from slop_guard.findings import Finding
 from slop_guard.syntax import path_matches_prefix
 
@@ -245,12 +246,21 @@ def existing_controls(root: Path, config: SlopGuardConfig) -> tuple[str, ...]:
 
 def _select_lock(root: Path, rel: str, config: SlopGuardConfig) -> Path | None:
     for parent in Path(rel).parents:
-        lock = parent / "uv.lock"
-        if config.lock_paths is None:
-            if (root / lock).is_file():
-                return root / lock
-        elif lock.as_posix() in config.lock_paths:
-            return root / lock
+        candidates = (parent / name for name in PYTHON_LOCKS)
+        locks = [
+            root / lock
+            for lock in candidates
+            if (
+                (root / lock).is_file()
+                if config.lock_paths is None
+                else lock.as_posix() in config.lock_paths
+            )
+        ]
+        if len(locks) > 1:
+            msg = f"Ambiguous shim retirement for {rel}. Both uv.lock and poetry.lock in {parent}."
+            raise ValueError(msg)
+        if locks:
+            return locks[0]
     return None
 
 
@@ -290,7 +300,6 @@ def scan_repository(
     checks.start(resolved)
     locks: dict[Path, tuple[bool, dict[str, list[Version]]]] = {}
     py_texts: dict[str, str] = {}
-    shim_count = 0
 
     for path in src_files:
         rel = path.relative_to(root).as_posix()
@@ -306,23 +315,6 @@ def scan_repository(
         findings.extend(checks.evaluate(rel, parsed, has_lock=has_lock, locked=locked))
         if path.suffix == ".py":
             py_texts[rel] = parsed[0]
-        if in_shim and path.stem != "__init__":
-            shim_count += 1
-
-    if shim_count > resolved.max_shim_files:
-        findings.append(
-            Finding(
-                rule="shim-budget-exceeded",
-                path=resolved.shim_paths[0] if resolved.shim_paths else "src",
-                line=1,
-                metric_value=shim_count,
-                target=resolved.max_shim_files,
-                message=(
-                    f"Found {shim_count} shim modules (budget {resolved.max_shim_files}). "
-                    "Retire existing shims before adding new ones."
-                ),
-            )
-        )
 
     findings.extend(check_duplication(py_texts, resolved))
     findings.extend(_scan_tests(root, resolved, conftests))

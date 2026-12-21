@@ -89,14 +89,35 @@ def _statements(path: Path, added: set[int], hits: dict[int, int]) -> tuple[list
     return sorted(missing), mapped
 
 
+def _sample(
+    root: Path, files: dict[str, list[str]], sources: set[str], *, branches: bool
+) -> dict[str, list[list[int]]]:
+    for name in sorted(sources.intersection(files)):
+        hits, decisions = _record(files[name])
+        if branches and not decisions:
+            continue
+        lines = (root / name).read_bytes().splitlines()
+        for n, count in hits.items():
+            if count and n <= len(lines) and lines[n - 1].strip():
+                return {name: [[n, n]]}
+    msg = (
+        "First-edit coverage needs a positive LCOV counter on a production line. "
+        "Emit relative SF paths, DA counts and any required BRDA data even on a clean diff."
+    )
+    raise ValueError(msg)
+
+
 def check_coverage(
     root: Path,
     report: str,
     changed: dict[str, list[list[int]]],
     *,
     branches: bool,
+    sample: set[str] | None = None,
 ) -> tuple[list[str], dict[str, object]]:
     files = _files(root, report)
+    if sample is not None and sample and not changed:
+        changed = _sample(root, files, sample, branches=branches)
     errors = []
     summary = {}
     for name, ranges in changed.items():

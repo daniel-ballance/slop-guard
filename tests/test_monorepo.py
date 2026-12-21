@@ -69,7 +69,7 @@ def repo(tmp_path: Path) -> Path:
 def adopted(repo: Path) -> Path:
     apply_init(repo)
     with (repo / POLICY).open("a") as out:
-        out.write(f'shim_paths=["{SHIMS}"]\nmax_shim_files=1\n')
+        out.write(f'shim_paths=["{SHIMS}"]\n')
     _commit(repo)
     return repo
 
@@ -228,6 +228,16 @@ def test_nested_retirement_uses_nearest_project_lock_and_current_version(adopted
     (adopted / LOCK).unlink()
     assert [v.rule for v in _diff(adopted).violations] == ["shim-retirement-due"]
 
+    (adopted / SRC / "uv.lock").unlink()
+    poetry = _write(adopted, f"{PROJECT}/poetry.lock", LOCK_TEXT)
+    _commit(adopted)
+    assert _diff(adopted).ok
+    poetry.write_text(LOCK_TEXT.replace("2.1", "3"))
+    assert [v.rule for v in _diff(adopted).violations] == ["shim-retirement-due"]
+    _write(adopted, LOCK, LOCK_TEXT)
+    with pytest.raises(ValueError, match="Ambiguous shim retirement"):
+        scan_repository(adopted)
+
 
 def test_no_lock_cannot_verify_threshold(adopted: Path):
     _git(adopted, "rm", LOCK)
@@ -236,13 +246,12 @@ def test_no_lock_cannot_verify_threshold(adopted: Path):
     assert [v.rule for v in _diff(adopted).violations] == ["shim-unknown-package"]
 
 
-def test_shim_tag_reason_budget_and_init(adopted: Path):
+def test_shim_tag_reason_and_init(adopted: Path):
     _write(adopted, f"{SHIMS}/one.py", '"""SHIM(real):\nRemove when: real >= 4"""')
     _write(adopted, f"{SHIMS}/two.pyi", '"""SHIM(fake): upstream issue\nRemove when: fake >= 3"""')
     _write(adopted, f"{SHIMS}/__init__.py", "__all__ = run_side_effect()")
     assert {f.rule for f in scan_repository(adopted)} == {
         "no-hash-comments",
-        "shim-budget-exceeded",
         "shim-unknown-package",
         "shim-invalid-reason",
         "shim-init-exports-only",

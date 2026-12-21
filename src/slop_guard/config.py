@@ -87,7 +87,6 @@ class SlopGuardConfig:
     max_function_loc: int = 60
     max_nesting_depth: int = 4
     max_public_methods: int = 12
-    max_shim_files: int = 3
     clone_window_lines: int = 10
     min_clone_line_length: int = 12
     required_version: str | None = None
@@ -130,9 +129,8 @@ def _allowed_controls(raw: object) -> tuple[str, ...]:
 def _as_int(raw: object, default: int, field_name: str) -> int:
     if raw is None:
         return default
-    minimum = 0 if field_name == "max_shim_files" else 1
-    if isinstance(raw, bool) or not isinstance(raw, int) or raw < minimum:
-        msg = f"slop-guard.{field_name} must be an integer >= {minimum}"
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        msg = f"slop-guard.{field_name} must be an integer >= 1"
         raise ValueError(msg)
     return raw
 
@@ -297,7 +295,6 @@ def parse_config_text(
         max_function_loc=_as_int(section.get("max_function_loc"), 60, "max_function_loc"),
         max_nesting_depth=_as_int(section.get("max_nesting_depth"), 4, "max_nesting_depth"),
         max_public_methods=_as_int(section.get("max_public_methods"), 12, "max_public_methods"),
-        max_shim_files=_as_int(section.get("max_shim_files"), 3, "max_shim_files"),
         clone_window_lines=_as_int(section.get("clone_window_lines"), 10, "clone_window_lines"),
         min_clone_line_length=_as_int(
             section.get("min_clone_line_length"),

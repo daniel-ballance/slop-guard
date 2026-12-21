@@ -16,7 +16,6 @@ _CEILING_FIELDS: tuple[str, ...] = (
     "max_function_loc",
     "max_nesting_depth",
     "max_public_methods",
-    "max_shim_files",
     "clone_window_lines",
     "min_clone_line_length",
 )

@@ -41,6 +41,15 @@ interface Context {
 const SKIPPED =
   "Skipped the runner because this plan cannot pass. Pass --collect-incomplete to collect reports anyway.";
 
+function production(result: CheckResult) {
+  const { sourceTsFiles, sourceJsFiles, allowedJsFiles } = result.discovered;
+  return new Set(
+    [...sourceTsFiles, ...sourceJsFiles, ...allowedJsFiles].filter(
+      (file) => !/\.(?:test|spec|d)\.[cm]?[jt]sx?$/.test(file),
+    ),
+  );
+}
+
 function evaluate(folder: string, { root, result, config, plan, errors }: Context) {
   const observed: Record<string, unknown> = {};
   for (const key of ["junit", "checks"]) {
@@ -72,7 +81,13 @@ function evaluate(folder: string, { root, result, config, plan, errors }: Contex
   }
   const coverage = path.join(folder, "coverage.info");
   if (fs.existsSync(coverage))
-    observed["coverage"] = changedCoverage(root, fs.readFileSync(coverage, "utf8"), plan, errors);
+    observed["coverage"] = changedCoverage(
+      root,
+      fs.readFileSync(coverage, "utf8"),
+      plan,
+      errors,
+      production(result),
+    );
   const red = path.join(folder, "regressions.json");
   if (fs.existsSync(red)) regressions(plan, fs.readFileSync(red, "utf8"), errors);
   const single = (name: string) =>
@@ -97,6 +112,8 @@ function resolve(root: string, tip: string, options: PlanOptions) {
   const result = evaluateCheck(root, undefined, { baseRef: tip });
   const config = result.config;
   const plan = buildPlan(root, config, tip, result.baseSha ?? tip, options);
+  if (plan.full && !plan.profile && !Object.keys(plan.lines).length && production(result).size)
+    plan.reports = [...plan.reports, "coverage.info"].toSorted();
   return { result, config, plan };
 }
 
@@ -104,8 +121,9 @@ function reports(context: Context, command: string, explicit: string | undefined
   const { root, plan, errors, result } = context;
   if (command === "plan" || !runnable(plan)) return {};
   const receipt = receiptPath(root, explicit, plan);
+  let runner_seconds: number | undefined;
   if (command === "verify") {
-    collect(root, receipt, plan);
+    runner_seconds = collect(root, receipt, plan);
     const current = resolve(root, plan.policy_sha, {
       full: plan.full,
       profile: plan.profile ?? null,
@@ -120,10 +138,15 @@ function reports(context: Context, command: string, explicit: string | undefined
   try {
     const digests = replay(receipt, plan, folder, errors);
     try {
-      return { receipt, report_sha256: digests, observed: evaluate(folder, context) };
+      return {
+        receipt,
+        runner_seconds,
+        report_sha256: digests,
+        observed: evaluate(folder, context),
+      };
     } catch (error: unknown) {
       errors.push("Invalid verification report. " + String(error));
-      return { receipt, report_sha256: digests };
+      return { receipt, runner_seconds, report_sha256: digests };
     }
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
@@ -260,6 +283,8 @@ export function verification(
 }
 
 function displayObserved(evidence: object) {
+  if ("runner_seconds" in evidence && typeof evidence.runner_seconds === "number")
+    console.log("Runner  " + evidence.runner_seconds.toFixed(3) + "s");
   if ("observed" in evidence && isRecord(evidence.observed)) {
     for (const key of ["junit", "checks"]) {
       const summary = evidence.observed[key];

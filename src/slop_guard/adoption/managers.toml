@@ -1,0 +1,39 @@
+version = 1
+capability = "supply"
+
+[python.uv]
+lock = "uv.lock"
+prefix = ["uv", "run", "--locked"]
+check = ["uv", "lock", "--check", "--offline"]
+create = ["uv", "lock", "--offline"]
+stale = "needs to be updated"
+sync = ["uv", "sync", "--locked", "--offline"]
+
+[python.poetry]
+lock = "poetry.lock"
+prefix = ["poetry", "run"]
+check = ["poetry", "check", "--lock"]
+create = ["poetry", "lock"]
+stale = "pyproject.toml changed significantly"
+bootstrap = ["uv", "tool", "install", "poetry==2.5.3"]
+install = ["poetry", "install", "--no-interaction"]
+prepare = ["poetry", "install", "--no-interaction"]
+
+[ts.pnpm]
+lock = "pnpm-lock.yaml"
+prefix = ["pnpm", "exec"]
+check = ["pnpm", "install", "--offline", "--ignore-scripts", "--lockfile-only", "--frozen-lockfile"]
+create = ["pnpm", "install", "--offline", "--ignore-scripts", "--lockfile-only"]
+stale = "ERR_PNPM_OUTDATED_LOCKFILE"
+install = ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"]
+prepare = ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--offline"]
+
+[ts.npm]
+test_script = ["npm", "test", "--"]
+lock = "package-lock.json"
+prefix = ["npm", "exec", "--offline", "--no", "--"]
+check = ["npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--dry-run"]
+create = ["npm", "install", "--package-lock-only", "--ignore-scripts", "--offline", "--no-audit", "--no-fund"]
+stale = "Missing: guard-probe@1.0.0 from lock file"
+install = ["npm", "ci", "--ignore-scripts"]
+prepare = ["npm", "ci", "--ignore-scripts", "--offline", "--no-audit", "--no-fund"]

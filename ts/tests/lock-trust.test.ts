@@ -87,6 +87,38 @@ it("shares the missing authority, third lock and dual decisions with doctor", ()
   }
 });
 
+it("limits a single unfamiliar lock to dated reviews and still rejects competing locks", () => {
+  const root = repo('shim_paths=["src/_shims"]');
+  put(root, "yarn.lock", "# yarn lockfile v1");
+  put(
+    root,
+    "src/_shims/dep.ts",
+    [
+      "/**",
+      " * SHIM(dep): Upstream omits support for custom options.",
+      " * Remove when: review-by: 2027-01-01",
+      " */",
+      "export const shim = 1;",
+    ].join("\n"),
+  );
+  const config = loadConfig(root);
+  const sha = commit(root);
+  expect(runDoctor(root).lockfileKind).toContain("semver shim retirement unavailable");
+  expect(scanWorkingTree(root, config, "2026-12-01").findings).toEqual([]);
+  put(root, "bun.lockb", "other");
+  const both = commit(root);
+  expect(scanGitCommit(root, sha, config, "2026-12-01").findings).toEqual([]);
+  expect(runDoctor(root).lockfileKind).toContain("CONFLICT");
+  for (const report of [
+    scanWorkingTree(root, config, "2026-12-01"),
+    scanGitCommit(root, both, config, "2026-12-01"),
+  ]) {
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({ rule: "conflicting-lockfiles", blocking: true }),
+    );
+  }
+});
+
 it("blocks unaccounted member resolution inputs", () => {
   const root = repo("");
   put(root, "package.json", '{"workspaces":["packages/*"]}');
@@ -254,7 +286,7 @@ it("checks the workspace importer after a pnpm package manager document", () => 
   const lock = parseLockfileSnapshot({
     pnpmLockText: preamble + pnpm.replace("  .:", "  packages/app:"),
     packageLockText: null,
-    unsupportedLockName: null,
+    unsupportedLockNames: [],
   });
   expect(resolveInstalledPackageVersion(lock, "packages/app/src/_shims/dep.ts", "dep")).toEqual({
     status: "resolved",

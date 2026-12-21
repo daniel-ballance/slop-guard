@@ -19,7 +19,6 @@ const CEILINGS = [
   ["max_function_loc", "maxFunctionLoc"],
   ["max_nesting_depth", "maxNestingDepth"],
   ["max_public_methods", "maxPublicMethods"],
-  ["max_shim_files", "maxShimFiles"],
   ["max_hooks_files", "maxHooksFiles"],
   ["clone_window_lines", "cloneWindowLines"],
   ["min_clone_line_length", "minCloneLineLength"],

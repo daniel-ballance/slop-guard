@@ -272,7 +272,7 @@ function validateShimModule(
 }
 
 /**
- * Validate shim quarantine placement, barrel index purity, metadata tags, lockfile triggers, and budget.
+ * Validate shim quarantine placement, barrel index purity, metadata tags, and lockfile triggers.
  */
 export function checkShims(
   parsedFiles: readonly ParsedSource[],
@@ -282,7 +282,6 @@ export function checkShims(
   resolver: LocalImports,
 ): readonly Finding[] {
   const findings: Finding[] = [];
-  let shimModuleCount = 0;
 
   for (const parsed of parsedFiles) {
     const inCanonicalShim = isUnderAny(parsed.relPath, config.shimPaths);
@@ -306,21 +305,8 @@ export function checkShims(
       findings.push(...checkShimBarrelIndex(parsed, config, resolver));
       continue;
     }
-    shimModuleCount += 1;
     findings.push(...validateShimModule(parsed, lockfile, todayIso));
   }
 
-  if (shimModuleCount > config.maxShimFiles) {
-    findings.push(
-      createFinding({
-        rule: "shim-budget-exceeded",
-        path: config.shimPaths[0] ?? "src/_shims",
-        line: 1,
-        symbol: "shim_budget",
-        metricValue: shimModuleCount,
-        message: `Found ${String(shimModuleCount)} shim modules (limit ${String(config.maxShimFiles)}).`,
-      }),
-    );
-  }
   return findings;
 }

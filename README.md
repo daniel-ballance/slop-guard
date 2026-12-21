@@ -8,6 +8,20 @@ An agent asked to turn a check green will take the cheapest path, and the cheape
 
 `slop-guard` keeps the inner loop fast and autonomous while keeping the merge gate honest. Its static scanner runs **isolated from the target repository's dependency graph**, enforces structural standards and a git-base differential ratchet locally without interrupting development, and **flags any semantic policy weakening** relative to the base branch so owners can review rubric changes once at PR merge time via `CODEOWNERS`. It is the enforcement half of the [High-Trust Agentic Engineering blueprint](./CONCEPT.md).
 
+## Adopt in an existing or new project
+
+See [toolchain adapters and examples](ADAPTERS.md) to keep your package manager, test suite, formatter and type checker or add a custom check. Use the [full adoption guide](ADOPTION.md) or give the [adoption skill](skills/slop-guard-adopt/SKILL.md) to your coding agent. From a separate reviewed checkout of this revision, `bin/guard install` installs a launcher pinned to that commit. Put `~/.local/bin` on your PATH, then run these commands in the target project.
+
+```bash
+guard assess . --base origin/main
+guard adopt . --base origin/main --plan --github --tasks --agents
+guard next
+```
+
+The preview leaves the target unchanged. Remove `--plan` to provision the reviewed setup. The shared launcher detects Python and TypeScript. It can connect pytest or Vitest, generate independent evidence jobs and show the remaining work across the [engineering blueprint](CONCEPT.md). For supported packages, review the generated installed consumer. Use `guard audit --require-complete` after full verification to check remaining adoption gaps. Start from scratch with `guard new orders --python --api --plan`.
+
+For **full adoption** preview `guard adopt --full --plan`, then run `guard adopt --full` in an isolated project job. Inspect the [built-in checks](ADOPTION.md#checks-slop-guard-runs-for-you) for evidence replay, frozen locks, Python CLI boundaries and named regression cases. [Declare rules and installed examples](ADOPTION.md#declare-the-checks-before-writing-scripts) before writing scripts. Slop Guard tests the type, history and duplicate commands against real defects. Implement the remaining acceptance and rejection cases, then run `guard resume` repeatedly. Exit 1 with stage `implement` means there is another local task. See [full adoption](ADOPTION.md#run-full-adoption) for the execution and replay contract.
+
 ## Try it without writing files
 
 Use a separate reviewed Slop Guard checkout with the revision you want to run. The [Bash launcher](./bin/guard) exports the selected commit's engine into your user cache and builds TypeScript on first use. Keep the same pin as CI. From the target repository, with uv for Python or Node.js and pnpm for TypeScript, run the following.
@@ -38,7 +52,7 @@ guard python evidence . --base origin/main --json
 
 `plan` explains the required tests, changed lines and additional checks. `verify` runs project code, so isolate it. `evidence` independently checks the receipt against the current candidate and base. A green suite with an unexecuted changed line fails verification. Reviewers still decide whether the assertions prove the intended behavior.
 
-These commands require the current implementation. The older pinned quickstart below covers static adoption. Generated workflows need separate project execution and evidence jobs for this assurance.
+These commands require the current implementation. The older pinned quickstart below covers static adoption. The engine-specific `init --github` workflows are static only. Unified `guard adopt --github` can generate execution and replay jobs when a runner is available.
 
 ## What slop-guard checks
 
@@ -65,7 +79,7 @@ Every rule is either **blocking** (never grandfathered or waived) or **ratcheted
 | **Duplication** | Copy-pasted blocks and drifted generated copies | Both: `no-duplicate-blocks` · TS: `generated-copy-mismatch` |
 | **Comments** | Comments used as permission slips, inline suppressions | Python: `no-hash-comments`, `no-bare-string-comment` · TS: `no-comments`, `no-jsx-inline-comment`, `no-inline-suppression` |
 | **Escape hatches** | Type-system and runtime escapes outside the shim boundary | Both: `no-any-outside-shims` · Python: `no-cast-outside-shims`, `no-dunder-dict-outside-shims`, `no-object-setattr-outside-shims`, `no-import-patch-outside-shims`, `no-model-construct-outside-shims` · TS: `no-unsafe-cast-outside-shims`, `no-non-null-assertion-outside-shims`, `no-dynamic-eval-outside-shims`, `no-global-mutation-outside-shims`, `no-ambient-escape-outside-shims`, `no-untyped-js-in-src` |
-| **Shim quarantine** | Workarounds scattered through core code or kept without a retirement condition | Both: `shims-must-be-quarantined`, `shim-missing-tag`, `shim-invalid-reason`, `shim-missing-remove-when`, `shim-unknown-package`, `shim-budget-exceeded` · Python: `shim-init-exports-only`, `shim-invalid-threshold` · TS: `shim-index-exports-only`, `shim-package-mismatch` |
+| **Shim quarantine** | Workarounds scattered through core code or kept without a retirement condition | Both: `shims-must-be-quarantined`, `shim-missing-tag`, `shim-invalid-reason`, `shim-missing-remove-when`, `shim-unknown-package` · Python: `shim-init-exports-only`, `shim-invalid-threshold` · TS: `shim-index-exports-only`, `shim-package-mismatch` |
 | **React** *(opt-in)* | High-nuance React footguns | TS: `no-raw-use-effect`, `hooks-budget-exceeded`, `no-dangerously-set-inner-html`, `no-array-index-key`, `no-manual-memo-with-compiler` |
 
 ### Integrity rules
@@ -90,7 +104,7 @@ Without `--base`, `check` reports every violation in the working tree. With `--b
 
 When `--base <ref>` is supplied, `slop-guard` compares the working-tree policy, waivers, verification config, `verification/manifest.json`, and shim retirement triggers against the base commit and surfaces any **semantic weakening** as a non-blocking notice (`Notice  Policy weakened vs <sha> (review in PR):` in CLI output and `policy_weakenings` in JSON):
 
-- Raised structural caps (`max_file_loc`, `max_function_loc`, `max_nesting_depth`, `max_public_methods`, `max_shim_files`, etc.)
+- Raised structural caps (`max_file_loc`, `max_function_loc`, `max_nesting_depth`, `max_public_methods`, etc.)
 - Expanded `disabled_rules`, `exclude_paths`, allowlists, or `allowed_pytest_hooks`
 - Removed `source_roots`, `test_roots`, `domain_paths`, `layer_rules`, or disabled strict flags (`react`, `react_compiler`)
 - Added or extended waivers in `waivers.toml`
@@ -99,6 +113,8 @@ When `--base <ref>` is supplied, `slop-guard` compares the working-tree policy, 
 Tightening rules, adding new verification areas, or editing everyday build files (`package.json` dependencies, `pyproject.toml` dependencies, lockfiles, `conftest.py`, `.gitignore`, `vite.config.ts`, `vitest.config.ts`, `tsconfig.json`) produces zero weakening notices and zero interruptions. Human sign-off happens once at PR merge time via GitHub `CODEOWNERS` and branch protection on guardrail/CI files (`slop-guard.toml`, `waivers.toml`, `.github/`, `scripts/check.*`, `**/_shims/`).
 
 ### Never grandfathered
+
+Both engines allow any number of shims. Older policies can drop `max_shim_files`. The engines accept and ignore that key. Each shim still needs a reason and a retirement condition.
 
 Parse errors, shadow tool configs, escaping or in-repo symlinks, embedded git directories, tracked gitignored files, expired waivers, expired shims, and test-collection tampering are **never** grandfathered or waived. Python repositories with existing pytest hooks adopt through `allowed_pytest_hooks`.
 
@@ -240,11 +256,12 @@ Review changes to the manifest, models, snapshots, adapter, policy, and CI scrip
 ```bash
 # Python engine + docs
 uv sync --locked
+uv run --locked slop-guard-suite assess reference
 uv run --locked ruff check . && uv run --locked ruff format --check .
 uv run --locked ty check && uv run --locked tach check && uv run --locked tach check-external
 uv run --locked slop-guard check .
 uv run --locked vulture src --min-confidence 85
-uv run --locked rumdl check README.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
+uv run --locked rumdl check README.md ADOPTION.md ADAPTERS.md skills/slop-guard-adopt/references/*.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
 uv run --locked pytest
 
 # Python reference service and formal checks

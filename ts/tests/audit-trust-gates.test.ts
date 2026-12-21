@@ -336,8 +336,7 @@ describe("audit P1/P2 gates, lockfiles, shims, ratchet accuracy, and CLI", () =>
   it("enforces npm workspace nearest lockfile, dual-lockfile conflict, and tightened shim rules", () => {
     const npmRoot = makeTempDir("sg-ts-npm-ws-");
     writeFiles(npmRoot, {
-      "slop-guard.toml":
-        '[ts]\nsource_roots = ["pkg/src"]\nshim_paths = ["pkg/src/_shims"]\nmax_shim_files = 10\n',
+      "slop-guard.toml": '[ts]\nsource_roots = ["pkg/src"]\nshim_paths = ["pkg/src/_shims"]\n',
       "package-lock.json": JSON.stringify({
         lockfileVersion: 3,
         packages: {

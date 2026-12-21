@@ -264,16 +264,16 @@ def test_second_mutation_report_cannot_silently_replace_first(tmp_path: Path, ca
     assert "only one" in json.loads(capsys.readouterr().out)["error"]
 
 
-def test_zero_shim_budget_disallows_even_one_stub(tmp_path: Path):
+def test_shim_count_is_unrestricted_even_with_legacy_policy(tmp_path: Path):
     shim = tmp_path / "src/pkg/_shims"
     shim.mkdir(parents=True)
-    (shim / "compat.pyi").write_text('"""SHIM(pkg): gap\nRemove when: review-by: 2099-01-01"""')
-    config = parse_config_text(
-        None, slop_guard_toml_text='[python]\nshim_paths=["src/pkg/_shims"]\nmax_shim_files=0'
-    )
-    assert [v.rule for v in scan_repository(tmp_path, config)] == ["shim-budget-exceeded"]
-    with pytest.raises(ValueError, match="max_shim_files"):
-        parse_config_text(None, slop_guard_toml_text="[python]\nmax_shim_files=-1")
+    for index in range(8):
+        (shim / f"compat{index}.pyi").write_text(
+            '"""SHIM(pkg): gap\nRemove when: review-by: 2099-01-01"""'
+        )
+    policy = '[python]\nshim_paths=["src/pkg/_shims"]\n'
+    for text in (policy, policy + "max_shim_files=0"):
+        assert not scan_repository(tmp_path, parse_config_text(None, slop_guard_toml_text=text))
 
 
 def test_junit_result_skipped(tmp_path):

@@ -255,6 +255,9 @@ it("initializes exact shipped sources, tracked tool configs and compiler-exclude
     "cli.js": "export const bad=eval('42');",
     "tsconfig.json": '{"exclude":["src/editor/assets"]}',
     "eslint.config.js": "export default [];",
+    ".prettierrc": "{}",
+    "biome.jsonc": "{}",
+    "src/biome.json": "{}",
     "type-tests/node/tsconfig.json": "{}",
     "src/a.ts": 'import raw from "./editor/assets/index.d.ts?raw";export const types=raw;',
     "src/editor/assets/index.d.ts": "type Broken = 0extends1;",
@@ -263,14 +266,25 @@ it("initializes exact shipped sources, tracked tool configs and compiler-exclude
   execFileSync("git", ["init", "-q"], { cwd: root });
   execFileSync("git", ["add", "."], { cwd: root });
   fs.writeFileSync(path.join(root, "src/tsconfig.json"), "{}");
+  fs.writeFileSync(path.join(root, "biome.json"), "{}");
   applyInit(root);
   const config = loadConfig(root);
   expect(config.sourceRoots).toEqual(expect.arrayContaining(["src", "cli.js", "utils.d.ts"]));
-  expect(config.explicitToolConfigs).toEqual(["eslint.config.js", "type-tests/node/tsconfig.json"]);
+  expect(config.explicitToolConfigs).toEqual([
+    ".prettierrc",
+    "biome.jsonc",
+    "eslint.config.js",
+    "type-tests/node/tsconfig.json",
+  ]);
   expect(config.excludePaths).toContain("src/editor/assets/index.d.ts");
   expect(config.protectedPaths).toContain("src/editor/assets/index.d.ts");
   const hits = scanWorkingTree(root, config).findings;
-  expect(hits.filter((f) => f.blocking).map((f) => f.path)).toEqual(["src/tsconfig.json"]);
+  expect(
+    hits
+      .filter((f) => f.blocking)
+      .map((f) => f.path)
+      .toSorted(),
+  ).toEqual(["biome.json", "src/biome.json", "src/tsconfig.json"]);
   expect(hits.map((f) => f.rule)).toEqual(
     expect.arrayContaining(["no-dynamic-eval-outside-shims", "no-any-outside-shims"]),
   );

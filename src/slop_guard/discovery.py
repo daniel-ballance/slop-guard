@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
-from slop_guard.defaults import GLOBAL_EXCLUDED_SEGMENTS
+from slop_guard.defaults import GLOBAL_EXCLUDED_SEGMENTS, PYTHON_LOCKS
 
 NON_SOURCE_DIRS: frozenset[str] = frozenset(
     {
@@ -103,7 +103,9 @@ def _project_locks(paths: set[str], projects: list[str]) -> tuple[str, ...]:
     parents = {".", *projects}
     return tuple(
         sorted(
-            p for p in paths if Path(p).name == "uv.lock" and Path(p).parent.as_posix() in parents
+            p
+            for p in paths
+            if Path(p).name in PYTHON_LOCKS and Path(p).parent.as_posix() in parents
         )
     )
 

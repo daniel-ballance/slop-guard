@@ -1,0 +1,486 @@
+version = 1
+phases = ["Discovery","Guardrail integrity","Static checks","Architecture","Behaviour","Live journeys","Performance and observability","Critical logic","Human oversight","Operations"]
+
+[capabilities.inventory]
+phase = 0
+layer = "1"
+tiers = [1, 2]
+packages = ["core"]
+needs = []
+action = "Map entry points, source and test roots, dependencies, deployments and owners. Record a passing build and existing failures in isolation."
+verify = "Compare doctor output with tracked files and the release build."
+negative = "Add an uncovered entry point and flag the gap."
+owner = "Confirm user journeys, business invariants and risk boundaries."
+
+[capabilities.ratchet]
+phase = 1
+layer = "integrity"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["inventory"]
+action = "Run pinned scanners outside project dependencies. Compare working policy at the merge base and head. Block hidden files, parse failures, shadow configs and test tampering."
+verify = "Run a full inventory and a differential check. Keep legacy debt flat or shrinking."
+negative = "Grow one oversized function and add a shadow config in a disposable copy."
+owner = "Review caps, roots, exclusions, hooks and any weakening notices."
+
+[capabilities.ownership]
+phase = 1
+layer = "5"
+tiers = [2]
+packages = ["core"]
+needs = ["ratchet"]
+action = "Protect policy, dependencies, CI, check scripts, shims, manifests and review rules. Require owner reviews and passing jobs in merge settings."
+verify = "Confirm the effective owners and merge rules on a draft PR."
+negative = "Show that a raised cap produces a notice and an unapproved change cannot merge."
+owner = "Assign real maintainers. Review changed policy once at merge."
+
+[capabilities.isolation]
+phase = 1
+layer = "integrity"
+tiers = [2, 3]
+packages = ["core"]
+needs = ["ratchet"]
+action = "Use disposable unprivileged runners with restricted egress, read-only tokens, no production credentials or host Docker socket. Separate execution from the pinned scanner."
+verify = "Inspect effective permissions, runner lifecycle and job dependencies."
+negative = "A cancelled or failed producer must block the final job."
+owner = "Approve runner boundaries and external services."
+
+[capabilities.junit]
+phase = 1
+layer = "integrity"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["ratchet"]
+action = "Wire fresh JUnit reports from every suite with zero skips and reconciled executed counts. Raise the floor to the established count."
+verify = "Run verify --full and replay the receipt with evidence --full."
+negative = "Check that skipped cases, mismatched counts and a below-floor report fail."
+owner = "Review the real suite inventory and test floors."
+
+[capabilities.evidence]
+phase = 1
+layer = "integrity"
+tiers = [2]
+packages = ["core"]
+needs = ["junit","isolation"]
+action = "Map changed files to required tests, checks and LCOV. Reconcile fresh receipts in a clean job with the same base, candidate, pin and attempt."
+verify = "Exercise one mapped production change and require changed-line execution."
+negative = "An unexecuted changed line, stale receipt or missing report fails."
+owner = "Protect the policy, collectors and CI replay job."
+
+[capabilities.ci]
+phase = 1
+layer = "integrity"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["junit"]
+action = "Declare the command the project already uses for CI under [python.ci] or [ts.ci] in verification/guard-rules.toml. Keep builds inside that command so a new clone works."
+verify = "Slop Guard installs dependencies in a fresh checkout without build output or caches and runs the command there on every full verification."
+negative = "The same checkout with every production source broken must fail the command."
+owner = "Confirm the hosted job runs the same command with a frozen dependency install."
+
+[capabilities.exceptions]
+phase = 1
+layer = "integrity"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["ratchet"]
+action = "Quarantine each shim with a reason and a lockfile trigger or review deadline. Give each waiver a narrow scope, reason and expiry."
+verify = "Inspect every live exception against its upstream dependency."
+negative = "An expired waiver or retired shim blocks even with a base."
+owner = "Own each exception and retirement date."
+
+[capabilities.format]
+phase = 2
+layer = "2"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["ratchet"]
+action = "Keep the project's formatter and linter. Reuse read-only commands and their scopes. For missing roles suggest Ruff for Python or Oxfmt and type-aware Oxlint for TS. Lint Markdown, Dockerfiles and config schemas."
+verify = "Run read-only checks over the actual shipped inputs and auxiliary files."
+negative = "A deliberately malformed file must fail the appropriate job."
+owner = "Choose formatting conventions."
+
+[capabilities.types]
+phase = 2
+layer = "2"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["ratchet"]
+action = "Use the project's type checker across all build targets including scripts and tests. Suggest ty or tsc only when no checker is chosen. Validate compiler inclusion against discovered roots."
+verify = "Check every source root and package entry point."
+negative = "Insert an invalid assignment in each build target."
+owner = "Review type ignores and gradual migration scope."
+
+[capabilities.boundaries]
+phase = 2
+layer = "2"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["inventory"]
+action = "Enforce internal layers and external import allowlists with the project's existing boundary checks. Suggest Tach or dependency-cruiser if missing. Keep pure domain code free of I/O."
+verify = "Check import edges and nonzero module coverage."
+negative = "Import storage from a domain fixture and require the specific edge to fail."
+owner = "Agree the allowed import graph."
+
+[capabilities.shape]
+phase = 2
+layer = "2"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["ratchet"]
+action = "Bound files, tests, functions, nesting and public methods. Reject grab-bag modules, comments used for suppressions, casts and ambient escapes."
+verify = "Run the selected strict rules and explain representative findings."
+negative = "Exercise an inline suppression and a new oversized function."
+owner = "Choose the integrity or strict starting conventions."
+
+[capabilities.duplication]
+phase = 2
+layer = "2"
+tiers = [2]
+packages = ["core"]
+needs = ["ratchet"]
+action = "Enable duplicate-block checks and Vulture or Knip for unused code and dependency drift."
+verify = "Scan actual production code and generated copies."
+negative = "Add an unused export and duplicate a significant block."
+owner = "Review intentional generated artifacts."
+
+[capabilities.custom-rules]
+phase = 2
+layer = "2"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["format"]
+action = "Encode recurring mistakes as prescriptive rules with replacement advice and paired fixtures. Reject self-detecting production code, source scraping, snapshot updates and narrowed collection."
+verify = "Justify custom-rules with source, literal evidence and reason under each engine’s rationale table. Choose a project-specific invariant. For Python import restrictions use [[python.imports]] with capability custom-rules, source and forbid. Run the positive and negative rule suite against the installed tool."
+negative = "Remove the rule and require the negative fixture to fail its expectation."
+owner = "Keep a permanent fixture for every bypass."
+
+[capabilities.supply]
+phase = 2
+layer = "2"
+tiers = [2]
+packages = ["core"]
+needs = ["ownership"]
+action = "Lock dependencies and pin images, actions and hooks. Apply release cooldowns, dependency audits, secret scanning and SBOM and image checks."
+verify = "Inspect release provenance and verify locked installation in CI."
+negative = "Pass with the current lock. Change one dependency request in a disposable manifest and require the lock tool’s stale-lock diagnostic. Reject unrelated errors."
+owner = "Require owner review for new dependencies and release exceptions."
+
+[capabilities.history]
+phase = 2
+layer = "2"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["ownership"]
+action = "Use Conventional Commits in commit-msg hooks and CI with the project's merge strategy."
+verify = "Check the intended commit range or squash title."
+negative = "A malformed example is rejected in CI."
+owner = "Choose the release and revert policy."
+
+[capabilities.composition]
+phase = 3
+layer = "1"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["boundaries"]
+action = "Extract a single composition root, immutable domain objects, explicit ports and reusable safe APIs. Migrate one responsibility at a time behind characterization tests."
+verify = "Exercise construction and integration through real adapters. Justify composition with source, literal evidence and reason under each engine’s rationale table."
+negative = "For a single Python CLI package, reuse the verified local.boundaries pair when it covers the risk. For other direct import restrictions use [[python.imports]] with capability composition, source and forbid."
+owner = "Agree the target layout and public contracts."
+
+[capabilities.safe-io]
+phase = 3
+layer = "1"
+tiers = [1, 2]
+packages = ["api","worker","database","agent"]
+needs = ["composition"]
+action = "Make transaction ownership, streaming, idempotency, timeouts, retry budgets and bounded concurrency explicit. Ban implicit ORM lazy loads."
+verify = "Exercise retries, partial results, cancellation and recovery."
+negative = "A duplicate request must not duplicate an irreversible effect."
+owner = "Specify failure semantics and budgets."
+
+[capabilities.authorization]
+phase = 3
+layer = "1"
+tiers = [1, 2]
+packages = ["api","agent","operations"]
+needs = ["composition"]
+action = "Validate and bound external inputs. Centralize authorization and enforce least privilege at the application boundary."
+verify = "Run independent acceptance examples for each privileged operation."
+negative = "Denied operations have no observable side effects."
+owner = "Define trust boundaries and permitted actions."
+
+[capabilities.react]
+phase = 3
+layer = "2"
+tiers = [1, 2]
+packages = ["react"]
+needs = ["boundaries"]
+action = "Enable React rules for the real UI and hook paths. Encapsulate raw effects, unsafe HTML and compiler-incompatible patterns."
+verify = "Type-check the UI and run the React guard over real components."
+negative = "An unapproved raw effect fails."
+owner = "Review the hook boundary and compiler settings."
+
+[capabilities.examples]
+phase = 4
+layer = "3a"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["junit"]
+action = "Exercise units, integration wiring and independently specified outcomes. Choose inputs where a plausible wrong rule changes the answer, including fractional rounding beyond a boundary. For fixes require a matching base assertion failure and candidate pass."
+verify = "Compare observed IDs, errors and side effects. Include a successful call omitting optional arguments and assert documented defaults."
+negative = "Verify the old implementation fails for the expected reason."
+owner = "Confirm expected outcomes independently of the implementation."
+
+[capabilities.properties]
+phase = 4
+layer = "3b"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["examples"]
+action = "Find invariants over structured inputs, serialization, migrations and transitions. Generate and shrink sequences with Hypothesis or fast-check."
+verify = "Run small deterministic edit suites and broader PR exploration."
+negative = "Detect a known invalid transition and keep the minimized counterexample."
+owner = "Review input distributions, state coverage and invariants."
+
+[capabilities.library]
+phase = 4
+layer = "3a"
+tiers = [1, 2]
+packages = ["library"]
+needs = ["examples"]
+action = "Install the built distribution outside the source tree and test public API, compatibility, import cost and allocations."
+verify = "Exercise a clean consumer with optional arguments omitted and assert the documented defaults."
+negative = "Omitting an exported module breaks the consumer test."
+owner = "Approve compatibility and deprecation guarantees."
+
+[capabilities.agents]
+phase = 4
+layer = "3b"
+tiers = [1, 2]
+packages = ["agent"]
+needs = ["authorization"]
+action = "Use deterministic model doubles, tool budgets and independent acceptance cases for untrusted inputs. Separate paid provider checks into profiles."
+verify = "Check tool effects, request counts, permission boundaries and telemetry scrubbing."
+negative = "A denied tool call cannot cause a write."
+owner = "Approve tool capabilities and escalation conditions."
+
+[capabilities.live]
+phase = 5
+layer = "3c"
+tiers = [2]
+packages = ["core"]
+needs = ["examples","evidence"]
+action = "Map real user journeys to a reusable driver. Build and boot the shipped artifact with real dependencies. Capture summary, report, trace, commit, toolchain and lock provenance. Repeat independently in CI."
+verify = "Include a successful installed invocation omitting optional arguments. Check the documented result locally and in CI."
+negative = "A broken packaged entry point or missing required journey fails."
+owner = "Choose supported runtime journeys and acceptable evidence."
+
+[capabilities.api]
+phase = 5
+layer = "3c"
+tiers = [2]
+packages = ["api"]
+needs = ["live"]
+action = "Drive real TCP requests with validation, authorization, errors, retries and dependency failure cases."
+verify = "Verify response bodies and persistent effects via an independent read."
+negative = "A rejected request cannot modify stored state."
+owner = "Review external side effects."
+
+[capabilities.database]
+phase = 5
+layer = "3c"
+tiers = [2]
+packages = ["database"]
+needs = ["live"]
+action = "Test migrations on populated data, compatibility, transaction races, restart persistence, query counts and database drift."
+verify = "Exercise upgrade and recovery on the real database engine in isolation."
+negative = "Concurrent updates must preserve the specified winner count."
+owner = "Approve destructive changes and recovery criteria."
+
+[capabilities.browser]
+phase = 5
+layer = "3c"
+tiers = [2]
+packages = ["browser"]
+needs = ["live"]
+action = "Use Playwright and CDP on the built UI. Check desktop and mobile, accessibility, keyboard paths, console, network and persistence. Capture traces and screenshots."
+verify = "Verify one end-to-end interaction and an error state."
+negative = "A broken request or uncaught browser exception fails the journey."
+owner = "Inspect visual changes and interaction quality."
+
+[capabilities.terminal]
+phase = 5
+layer = "3c"
+tiers = [2]
+packages = ["cli"]
+needs = ["live"]
+action = "Prefer [[python.terminal]] or [[ts.terminal]] in guard-rules.toml to drive the installed command in a fresh tmux pane per case. Capture output, resize, error and signal handling."
+verify = "Check status, output, interrupts, exit and cleanup. Keep timeout_ms above the startup budget. Before tightening deadlines prove a slow valid command still passes within the supported budget."
+negative = "Add probe_delay_ms to one successful terminal case for a slow pass and a real hang in parallel on separate tmux servers. For custom drivers inject {{once}} at a stable entry point away from printed output."
+owner = "Confirm supported terminals."
+
+[capabilities.worker]
+phase = 5
+layer = "3c"
+tiers = [2]
+packages = ["worker"]
+needs = ["live"]
+action = "Exercise retry exhaustion, timeouts, duplicate delivery, restart and recovery with real queues."
+verify = "Trace an item through delivery, acknowledgement and durable state."
+negative = "A duplicate delivery must not duplicate the effect."
+owner = "Define idempotency and retry guarantees."
+
+[capabilities.mobile]
+phase = 5
+layer = "3c"
+tiers = [2]
+packages = ["mobile"]
+needs = ["live"]
+action = "Keep portable checks mandatory. Route simulator and device journeys through explicit profiles with named checks and descriptive scenarios."
+verify = "Verify the device profile and inspect keyboard, layout and lifecycle captures."
+negative = "A missing required device result fails that profile."
+owner = "Select release devices and platforms."
+
+[capabilities.telemetry]
+phase = 6
+layer = "1"
+tiers = [1, 2]
+packages = ["api","worker","operations","agent"]
+needs = ["composition"]
+action = "Emit vendor-neutral OpenTelemetry traces, metrics and structured wide events. Centralize secret and personal data redaction before export."
+verify = "Inspect decoded spans, logs and artifacts with a positive signal and redaction canary."
+negative = "Reject missing expected signals and exposed canary values."
+owner = "Agree data classification and retention."
+
+[capabilities.performance]
+phase = 6
+layer = "3c"
+tiers = [1, 2]
+packages = ["core"]
+needs = ["live"]
+action = "Ban blocking async I/O, heavy eager imports, interpolated logs and high-cardinality labels. Measure deterministic query, startup, allocation and bundle budgets."
+verify = "Prefer budget_ms on one successful terminal case or a startup table with argv, output and budget_ms. These include precision checks. Keep startup requirements fixed during speed reviews. Measure the real artifact. For custom clocks compare unrounded times and include argv and budget_ms with slow_ms and defect_ms. Before shortening a deadline demonstrate both a slow success within budget and a specific rejection beyond it."
+negative = "A known extra query or oversized asset breaches its budget."
+owner = "Select budgets and representative workloads."
+
+[capabilities.benchmarks]
+phase = 6
+layer = "3c"
+tiers = [3]
+packages = ["core"]
+needs = ["performance"]
+action = "Use dedicated runners for statistical benchmarks and sampling profiles. Preserve flamegraphs and compare equivalent workloads."
+verify = "Repeat the baseline and inspect variance and hot paths."
+negative = "A controlled slowdown exceeds the agreed noise envelope."
+owner = "Choose regression thresholds and runners."
+
+[capabilities.mutation]
+phase = 7
+layer = "3d"
+tiers = [3]
+packages = ["domain"]
+needs = ["properties"]
+action = "Scope mutmut or Stryker to critical logic. Include all mutants in the denominator and ratchet the observed floor."
+verify = "Exercise the mutation gate nightly or on affected paths."
+negative = "An untested mutant must lower the measured score."
+owner = "Triage equivalent mutants and select critical code."
+
+[capabilities.model]
+phase = 7
+layer = "3e"
+tiers = [3]
+packages = ["formal"]
+needs = ["properties"]
+action = "With owner opt-in model concurrent actions in TLA+ or Quint. Track assumptions, bounded reachable states, model inputs and graph regeneration."
+verify = "Regenerate the graph and review reachable states and bounds."
+negative = "A known invalid transition must yield a counterexample."
+owner = "Explicitly approve model scope, bounds and external assumptions."
+
+[capabilities.conformance]
+phase = 7
+layer = "3e"
+tiers = [2, 3]
+packages = ["formal"]
+needs = ["model"]
+action = "Replay model transitions through real operations, generate independent traces and bind inputs, thresholds and defective variants to a protected manifest."
+verify = "Recompute the graph and validate fresh conformance evidence."
+negative = "Reject skipped transitions, undetected variants and stale covered files."
+owner = "Review abstraction and code correspondence."
+
+[capabilities.proof]
+phase = 7
+layer = "3f"
+tiers = [3]
+packages = ["formal"]
+needs = ["properties"]
+action = "With owner opt-in isolate a small critical law in Lean or Z3. Protect proof sources and check implementation correspondence."
+verify = "Recheck proofs and the implementation adapter with pinned tools."
+negative = "A false law or drifted adapter must fail."
+owner = "Approve the theorem, assumptions and trusted computing base."
+
+[capabilities.instructions]
+phase = 8
+layer = "4"
+tiers = [1]
+packages = ["core"]
+needs = ["inventory"]
+action = "Use [python.instructions] or [ts.instructions] with required phrases and optional max_lines. Keep AGENTS.md concise. Include intent, definition of done, protections, commands, escalation and untrusted-input handling. Keep skills opt-in and prune redundant advice."
+verify = "Use an unfamiliar agent to follow a real task and evaluate always-on guidance across model families."
+negative = "Verify an unsupported capability is escalated rather than assumed."
+owner = "Choose permitted capabilities and remove stale prose."
+
+[capabilities.review]
+phase = 8
+layer = "5"
+tiers = [2]
+packages = ["core"]
+needs = ["ownership","evidence"]
+action = "Review artifacts for routine work and diffs for auth, billing, migrations, dependencies, concurrency, destructive operations, agent permissions, CI and policy."
+verify = "Check representative PR routing and independent acceptance ownership."
+negative = "An unreviewed high-risk diff cannot merge."
+owner = "Assign risk owners and approve product intent and taste."
+
+[capabilities.feedback]
+phase = 8
+layer = "5"
+tiers = [2]
+packages = ["core"]
+needs = ["review"]
+action = "Fix recurring failures first in architecture, then types or lint, then verification. Use prose only for judgment. Keep bypasses as permanent negative fixtures."
+verify = "Trace a real incident to a durable prevention mechanism."
+negative = "Reproduce the original failure against the old implementation."
+owner = "Review escapes and retire obsolete exceptions."
+
+[capabilities.metrics]
+phase = 9
+layer = "5"
+tiers = [2, 3]
+packages = ["core"]
+needs = ["review"]
+action = "Track escaped defects, first-pass green, reverts, change failures, flaky tests, rollbacks and suppression growth. Monitor live p95, startup, errors and memory where applicable."
+verify = "Check denominators and feed a regression into a deterministic gate."
+negative = "A known incident appears in the correct window."
+owner = "Set exit criteria for raising or reducing autonomy."
+
+[capabilities.rollout]
+phase = 9
+layer = "5"
+tiers = [3]
+packages = ["operations"]
+needs = ["metrics"]
+action = "Dogfood behind expiring flags. Unship failed experiments. Rehearse canaries, rollback and recovery for data, secrets and external effects."
+verify = "Exercise a monitored staging rollout with stop criteria."
+negative = "A failed canary stops promotion and triggers rehearsed recovery."
+owner = "Authorize deployments and irreversible operations explicitly."
+
+[capabilities.automation]
+phase = 9
+layer = "5"
+tiers = [3]
+packages = ["operations"]
+needs = ["rollout"]
+action = "Graduate from draft to independently verified PR to human-approved merge. Consider restricted low-risk automation only after sustained results. Authenticate and deduplicate triggers, bound concurrency and spend, audit actions and provide a kill switch."
+verify = "Exercise exclusions, trigger handling, quotas and shutdown in a sandbox."
+negative = "A repeated or untrusted trigger cannot authorize a write."
+owner = "Explicitly authorize each privilege increase and periodically review it."

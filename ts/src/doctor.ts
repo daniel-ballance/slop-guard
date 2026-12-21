@@ -46,7 +46,20 @@ export interface DoctorReport {
   readonly availableTools: Readonly<Record<string, string | null>>;
 }
 
-const INSPECTED_TOOLS = ["git", "node", "pnpm", "npm", "tsc", "oxlint", "oxfmt", "knip", "vitest"];
+const INSPECTED_TOOLS = [
+  "git",
+  "node",
+  "pnpm",
+  "npm",
+  "tsc",
+  "biome",
+  "eslint",
+  "prettier",
+  "oxlint",
+  "oxfmt",
+  "knip",
+  "vitest",
+];
 
 function findExecutable(name: string, root: string): string | null {
   const localBin = path.join(root, "node_modules", ".bin", name);
@@ -68,6 +81,7 @@ function detectLockfileKind(root: string, config: SlopGuardConfig): string {
   const lock = loadLockfileFromDisk(root, config.authoritativeLockfile);
   const error = lock.parseError ?? lock.secondary?.parseError;
   if (error) return `CONFLICT: ${error}`;
+  if (lock.kind === "unsupported") return `${lock.filePath} (semver shim retirement unavailable)`;
   if (lock.secondary)
     return `${lock.filePath} (authoritative, secondary ${lock.secondary.filePath} present)`;
   if (lock.importerPrefix)

@@ -16,7 +16,6 @@ max_test_file_loc = 600
 max_function_loc = 60
 max_nesting_depth = 4
 max_public_methods = 12
-max_shim_files = 3
 max_hooks_files = 3
 required_version = ">=0.1.0"
 

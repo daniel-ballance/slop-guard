@@ -2,11 +2,23 @@
 
 from __future__ import annotations
 
+PYTHON_LOCKS = ("uv.lock", "poetry.lock")
+
+PYTHON_TOOL_CONFIGS = {
+    "ruff": (".ruff.toml", "ruff.toml", ".ruffignore"),
+    "isort": (".isort.cfg",),
+    "flake8": (".flake8",),
+    "mypy": ("mypy.ini", ".mypy.ini"),
+    "pyright": ("pyrightconfig.json",),
+    "ty": ("ty.toml", ".ty.toml"),
+}
+ROOT_TOOL_CONFIGS = frozenset(path for paths in PYTHON_TOOL_CONFIGS.values() for path in paths)
+
 TOOL_CONFIG_FILENAMES: frozenset[str] = frozenset(
     {
+        *ROOT_TOOL_CONFIGS,
         ".coveragerc",
         ".bandit",
-        ".isort.cfg",
         ".markdownlintignore",
         ".pylintrc",
         ".rumdlignore",
@@ -19,22 +31,14 @@ TOOL_CONFIG_FILENAMES: frozenset[str] = frozenset(
         ".markdownlint.yaml",
         ".markdownlint.yml",
         ".markdownlintrc",
-        ".flake8",
         ".pre-commit-config.yml",
-        "pyrightconfig.json",
-        ".mypy.ini",
         ".pre-commit-config.yaml",
         ".pytest.ini",
         ".pytest.toml",
         "pytest.toml",
-        ".ruff.toml",
-        ".ruffignore",
         ".rumdl.toml",
-        ".ty.toml",
-        "mypy.ini",
         "pyproject.toml",
         "pytest.ini",
-        "ruff.toml",
         "rumdl.toml",
         "setup.cfg",
         "sgconfig.yaml",
@@ -42,7 +46,6 @@ TOOL_CONFIG_FILENAMES: frozenset[str] = frozenset(
         "slop-guard.toml",
         "tach.toml",
         "tox.ini",
-        "ty.toml",
         "uv.toml",
         "waivers.toml",
     }

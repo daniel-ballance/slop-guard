@@ -1,0 +1,21 @@
+version = 1
+capability = "types"
+
+[python.ty]
+command = ["ty", "check"]
+diagnostics = ["invalid-argument-type"]
+
+[python.mypy]
+command = ["mypy", "--show-error-codes", "."]
+scope_keys = ["files", "packages", "modules"]
+diagnostics = ["arg-type"]
+
+[python.pyright]
+command = ["pyright"]
+diagnostics = ["reportArgumentType"]
+
+[ts.typescript]
+command = ["tsc", "--noEmit"]
+configs = ["tsconfig.json"]
+project_flags = ["-p", "--project"]
+diagnostics = ["TS2345"]

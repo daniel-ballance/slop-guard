@@ -70,9 +70,9 @@ export const CORE_RULE_TUPLES: readonly RuleTuple[] = [
   ],
   [
     "conflicting-lockfiles",
-    "Unsupported, malformed or competing locks, or a missing declared authoritative lockfile.",
+    "Malformed or competing locks, or a missing declared authoritative lockfile.",
     "A decoy lockfile can mask installed dependency versions and hide expired shims.",
-    "Use pnpm v9 or npm v2/v3 lock format. Restore missing locks and remove unsupported inputs including npm-shrinkwrap.json. Declare [ts].authoritative_lockfile for dual installs. Both locks enforce shim retirement.",
+    "Restore missing locks and resolve competing inputs including npm-shrinkwrap.json. A single other format is allowed. Semver retirement requires pnpm v9 or npm v2/v3. Declare [ts].authoritative_lockfile for dual installs. Both locks enforce shim retirement.",
     false,
   ],
   [

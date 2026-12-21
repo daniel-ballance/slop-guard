@@ -9,6 +9,8 @@ import { parseSource } from "./syntax.ts";
 
 const tools =
   /(?:^|\/)(?:\.oxlintrc\.jsonc?|\.prettierignore|(?:eslint|vite|vitest|prettier)\.config\.[cm]?[jt]s|tsconfig(?:\.[^/]*)?\.json)$/;
+const rootTools =
+  /^(?:biome\.jsonc?|\.(?:prettierrc|eslintrc)(?:\.(?:json|ya?ml|[cm]?[jt]s))?|\.eslintignore|\.oxfmtrc\.jsonc?|oxlint\.config\.[cm]?[jt]s|oxlint\.json)$/;
 const code = /\.[cm]?[jt]sx?$/;
 
 function compilerExclusions(list: readonly Manifest[]) {
@@ -63,7 +65,9 @@ export function initialInventory(root: string) {
   const configs = [...files].filter(
     (file) =>
       !config.allowedToolConfigs.includes(file) &&
-      (tools.test(file) || (assets.has(file) && file.endsWith("/package.json"))) &&
+      (tools.test(file) ||
+        rootTools.test(file) ||
+        (assets.has(file) && file.endsWith("/package.json"))) &&
       read(file) !== null,
   );
   const outside = new Set(

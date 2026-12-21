@@ -7,15 +7,34 @@ fail_guard_launch() {
 }
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [[ "${1:-}" == install ]]; then
+  destination=${2:-"$HOME/.local/bin/guard"}
+  pin=${SLOP_GUARD_PIN:-$(git -C "$root" rev-parse HEAD)}
+  [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || fail_guard_launch 'Choose a reviewed commit SHA.'
+  git -C "$root" cat-file -e "$pin:src/slop_guard/adoption/cli.py"
+  mkdir -p "$(dirname "$destination")"
+  [[ ! -e "$destination" && ! -L "$destination" ]] || fail_guard_launch "Already exists: $destination"
+  (set -C; printf '#!/usr/bin/env bash\nexport SLOP_GUARD_PIN=%q\nexec %q "$@"\n' "$pin" "$root/bin/guard" > "$destination")
+  chmod +x "$destination"
+  printf 'Installed %s at %s. Keep the reviewed checkout at %s.\n' "$destination" "$pin" "$root"
+  exit
+fi
 pin=${SLOP_GUARD_PIN:-}
 [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || fail_guard_launch 'Set SLOP_GUARD_PIN to a reviewed 40-character commit SHA.'
+entry=slop-guard
 engine=${1:-}
+export SLOP_GUARD_LAUNCHER="$root/bin/guard"
 case "$engine" in
-  python) files=(src pyproject.toml README.md) ;;
-  ts) files=(ts/src ts/package.json ts/tsconfig.json ts/pnpm-lock.yaml) ;;
-  *) fail_guard_launch 'Usage: guard <python|ts> <command> [path] [options]' ;;
+  python) shift; files=(src pyproject.toml README.md) ;;
+  ts) shift; files=(ts/src ts/package.json ts/tsconfig.json ts/pnpm-lock.yaml) ;;
+  runtime) shift; engine=python; files=(src pyproject.toml README.md); entry=slop-guard-runtime ;;
+  rules) shift; engine=python; files=(src pyproject.toml README.md); entry=slop-guard-rules ;;
+  *)
+    engine=python
+    files=(src pyproject.toml README.md)
+    entry=slop-guard-suite
+    ;;
 esac
-shift
 
 cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/slop-guard
 [[ "$cache" == /* ]] || fail_guard_launch 'Use an absolute cache directory.'
@@ -36,6 +55,6 @@ if [[ ! -d "$tool" ]]; then
   trap - EXIT
 fi
 if [[ "$engine" == python ]]; then
-  exec uvx --python "${SLOP_GUARD_PYTHON:-3.15}" --from "$tool" slop-guard "$@"
+  exec uvx --no-config --python "${SLOP_GUARD_PYTHON:-3.15}" --from "$tool" "$entry" "$@"
 fi
 exec node "$tool/ts/dist/cli.js" "$@"

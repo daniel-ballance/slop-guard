@@ -42,14 +42,17 @@ export function collect(root: string, file: string, plan: Plan) {
   try {
     const [program, ...args] = plan.runner.map((arg) => arg.replaceAll("{evidence}", folder));
     if (!program) throw new Error("Missing verification runner.");
+    const start = performance.now();
     const result = spawnSync(program, args, {
       cwd: root,
       stdio: ["ignore", 2, 2],
       env: { ...process.env, SLOP_GUARD_EVIDENCE: folder, SLOP_GUARD_PLAN: JSON.stringify(plan) },
     });
+    const seconds = (performance.now() - start) / 1000;
     if (result.error) throw result.error;
     const reports: Record<string, string> = {};
-    for (const name of plan.reports) {
+    const names = [...plan.reports, result.status ? "failure.json" : "timings.json"];
+    for (const name of names) {
       let report = path.join(folder, name);
       if (name === "coverage.info" && !fs.existsSync(report))
         report = path.join(folder, "lcov.info");
@@ -63,12 +66,22 @@ export function collect(root: string, file: string, plan: Plan) {
         Object.entries(reports).map(([name, raw]) => [name, sha256(raw)]),
       ),
       exit_code: result.status,
+      runner_seconds: seconds,
       run_id: process.env["GITHUB_RUN_ID"],
       attempt: process.env["GITHUB_RUN_ATTEMPT"],
     });
+    return seconds;
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }
+}
+
+function missingReport(name: string) {
+  const hint =
+    name === "coverage.info"
+      ? "Emit LCOV with project-relative SF and DA records even on a clean full run."
+      : "Have the runner emit it in SLOP_GUARD_EVIDENCE.";
+  return "Missing " + name + ". " + hint;
 }
 
 export function replay(file: string, plan: Plan, folder: string, errors: string[]) {
@@ -84,10 +97,13 @@ export function replay(file: string, plan: Plan, folder: string, errors: string[
   }
   runStatus(receipt, errors);
   const reports = receipt["reports"];
-  for (const name of plan.reports) {
+  const names = [...plan.reports];
+  const extra = receipt["exit_code"] ? "failure.json" : "timings.json";
+  if (isRecord(reports) && extra in reports) names.push(extra);
+  for (const name of names) {
     const raw = isRecord(reports) ? reports[name] : undefined;
     if (typeof raw !== "string") {
-      errors.push("Missing " + name + ". Have the runner emit it in SLOP_GUARD_EVIDENCE.");
+      errors.push(missingReport(name));
     } else {
       fs.writeFileSync(path.join(folder, name), raw);
       digests[name] = sha256(raw);

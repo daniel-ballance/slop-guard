@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from slop_guard.config import SlopGuardConfig
-from slop_guard.defaults import TOOL_CONFIG_FILENAMES
+from slop_guard.defaults import PYTHON_LOCKS, TOOL_CONFIG_FILENAMES
 from slop_guard.findings import Finding
 from slop_guard.git import (
     git_top_level,
@@ -30,7 +30,7 @@ def _tool_config(name: str) -> bool:
     return name in TOOL_CONFIG_FILENAMES or name.startswith(".markdownlint-cli2.")
 
 
-_SYMLINK_CHECKED_FILES = {"uv.lock", ".python-version"}
+_SYMLINK_CHECKED_FILES = {*PYTHON_LOCKS, ".python-version"}
 _PLAIN_CACHES = {
     ".venv",
     "venv",

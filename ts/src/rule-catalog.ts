@@ -133,13 +133,6 @@ const DOMAIN_AND_GATE_RULES: readonly RuleTuple[] = [
     false,
   ],
   [
-    "shim-budget-exceeded",
-    "Number of shim modules exceeds configured `max_shim_files`.",
-    "Unbounded shims turn the quarantine into a second codebase.",
-    "Retire an existing shim before adding another.",
-    true,
-  ],
-  [
     "no-unapproved-test-skip",
     "Unapproved skip, focus, todo, fails, or empty `.each([])` found in tests.",
     "Agents can silence failing tests instead of fixing the underlying defect.",

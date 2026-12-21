@@ -37,7 +37,7 @@ def _normalize_pkg(name: str) -> str:
 
 
 def load_locked_versions(lock_path: Path) -> tuple[bool, dict[str, list[Version]]]:
-    """Parse PEP 440 package versions from `uv.lock`."""
+    """Parse PEP 440 package versions from uv or Poetry."""
     if lock_path.is_symlink() or not lock_path.is_file():
         return False, {}
     data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
@@ -117,7 +117,7 @@ def _check_threshold(
                 line=1,
                 fingerprint=t_pkg,
                 blocking=True,
-                message=f"Missing {t_pkg!r} in uv.lock. Restore it or use a dated review.",
+                message=f"Missing {t_pkg!r} in the lockfile. Restore it or use a dated review.",
             )
         ]
     try:
@@ -143,7 +143,7 @@ def _check_threshold(
                 fingerprint=f"{t_pkg}>={t_ver}",
                 blocking=True,
                 message=(
-                    f"SHIM({pkg}) hit retirement threshold `{cond}` in uv.lock "
+                    f"SHIM({pkg}) hit retirement threshold `{cond}` in the lockfile "
                     f"(installed {min(installed)}). Audit and delete this shim."
                 ),
             )
@@ -266,7 +266,7 @@ def _validate_shim_tags(
                     line=1,
                     fingerprint=norm_pkg,
                     blocking=True,
-                    message=f"SHIM({pkg}) references package not present in uv.lock.",
+                    message=f"SHIM({pkg}) references package not present in the lockfile.",
                 )
             )
         reason = match.group("reason").lower().partition("remove when:")[0].strip()

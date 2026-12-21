@@ -24,6 +24,9 @@ toolchain = [
 
 [project.scripts]
 slop-guard = "slop_guard.cli:main"
+slop-guard-suite = "slop_guard.adoption.cli:main"
+slop-guard-runtime = "slop_guard.adoption.runtime:main"
+slop-guard-rules = "slop_guard.adoption.rule_runner:main"
 
 [dependency-groups]
 dev = [
@@ -85,6 +88,14 @@ ignore = [
 "src/slop_guard/display.py" = ["T201"]
 "src/slop_guard/git.py" = ["S603", "S607"]
 "src/slop_guard/verification/runner.py" = ["S603"]
+"src/slop_guard/adoption/engines.py" = ["S603"]
+"src/slop_guard/adoption/adapter.py" = ["S603"]
+"src/slop_guard/adoption/consumer.py" = ["S603"]
+"src/slop_guard/adoption/local.py" = ["S603", "S314"]
+"src/slop_guard/adoption/challenges.py" = ["S603"]
+"src/slop_guard/adoption/contracts.py" = ["S603"]
+"src/slop_guard/adoption/fresh.py" = ["S603"]
+"src/slop_guard/adoption/terminal.py" = ["S603"]
 "src/slop_guard/junit_gate.py" = ["S314"]
 
 [tool.ruff.lint.flake8-tidy-imports]

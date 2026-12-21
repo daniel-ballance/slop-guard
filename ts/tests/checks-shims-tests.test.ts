@@ -91,7 +91,7 @@ describe("shim quarantine, lockfile resolution, and test-integrity checks", () =
     expect(rules).toContain("src/_shims/mismatch-shim.ts:shim-package-mismatch");
     expect(rules).toContain("src/_shims/local-shim.ts:shim-unknown-package");
     expect(rules).toContain("src/rogue.ts:shims-must-be-quarantined");
-    expect(rules).toContain("src/_shims:shim-budget-exceeded");
+    expect(report.findings.some((f) => f.path === "src/_shims")).toBe(false);
     expect(report.findings.some((f) => f.path === "src/_shims/ok-shim.ts")).toBe(false);
   });
 
@@ -153,7 +153,7 @@ describe("shim quarantine, lockfile resolution, and test-integrity checks", () =
       ].join("\n"),
       "src/_shims/no-doc.ts": "export const bare = 1;\n",
     });
-    const dateConfig = parseConfigText('[ts]\nshim_paths = ["src/_shims"]\nmax_shim_files = 5\n', {
+    const dateConfig = parseConfigText('[ts]\nshim_paths = ["src/_shims"]\n', {
       repoRoot: dateRepo,
     });
     const dateFindings = scanWorkingTree(dateRepo, dateConfig, "2026-12-15").findings;

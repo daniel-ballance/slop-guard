@@ -83,7 +83,7 @@ Three costs drive the ordering, and they do not always agree:
   * **Shape & size:** Cap file, function, and test-file length, control-flow nesting, and public methods per class, and reject grab-bag modules (`utils`, `helpers`, `common`, `misc`) so code cannot drift into monoliths.
   * **Dead code & duplication:** Detect unused code and duplicated blocks before agents copy them further.
   * **Comments & escape hatches:** Minimize or ban explanatory code comments where agents use them as "permission slips" to justify hacks, and ban bare-string workarounds. Disallow type-system escapes (`Any`, unchecked casts, non-null assertions, monkey-patching) and casual inline linter/type-checker suppressions.
-  * **Shim quarantine:** Allow those escapes only inside a **quarantined shim boundary** with a shrinking, human-owned budget, a machine-verifiable reason, and lockfile-checked retirement triggers.
+  * **Shim quarantine:** Allow those escapes only inside a **quarantined shim boundary** with a concrete reason and a lockfile-checked retirement trigger or review deadline for each shim.
   * **Performance & telemetry anti-patterns:** Ban blocking I/O in async code, unstructured log string interpolation, high-cardinality metric labels, and eager heavy imports on startup paths.
   * **Supply chain & history:** Require human approval for new dependencies, locked installs, release cooldowns, pinned tool/image/hook revisions, vulnerability audits, secret scanning, and SBOM/image checks. Enforce **Conventional Commits** via commit-msg hooks and CI so git history stays machine-readable for automated releases and clean reverts.
 * **Why it scales:** Costs zero inference tokens, never drifts across model generations, and applies uniformly to every agent and human contributor.
@@ -184,10 +184,14 @@ When an agent games a check instead, the fix belongs in [Guardrail Integrity](#g
 
 ## Where `slop-guard` Fits
 
+The [adoption guide](ADOPTION.md) and [machine-readable catalogue](src/slop_guard/adoption/blueprint.toml) map the entire blueprint to project work. Use `guard assess` to start, then `guard next` to inspect the next task and its acceptance and rejection cases.
+
 This blueprint is tool-agnostic. `slop-guard` implements two parts of it:
 
 * **Guardrail Integrity**, in full: shadow-config bans, semantic policy-weakening notices, the differential ratchet, static test-tampering detection, JUnit/mutation/conformance evidence gates, waiver and shim expiry, and workspace hygiene—run from a pinned revision outside the target's dependency graph, with human sign-off once at PR merge time via `CODEOWNERS`.
 * **The custom Layer 2 rules off-the-shelf linters miss:** shape and size limits, domain purity, comment and escape-hatch bans, shim quarantine, duplication, and optional React footguns.
+
+**Keep the project's tool choices.** In every language, start with the owner's explicit choices and the project's existing checks. Offer an opinionated default only for an uncovered role. Test that the chosen check rejects a real defect in the intended scope. When two tools compete for the same job, surface the choice before adding either.
 
 The project's own tools run everything else—formatters, linters, type checkers, test runners, live drivers, model checkers, and provers. `slop-guard` checks that those tools cannot be quietly weakened and gates the evidence they produce. See [What `slop-guard` checks](./README.md#what-slop-guard-checks) for the rule map.
 

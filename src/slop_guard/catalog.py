@@ -233,9 +233,9 @@ RULE_CATALOG: dict[str, RuleDoc] = {
     ),
     "shim-unknown-package": RuleDoc(
         rule="shim-unknown-package",
-        summary="Shim references a package not found in `uv.lock`.",
+        summary="Shim references a package not found in the Python lockfile.",
         why="Typos in package names disable automated retirement checks.",
-        fix="Restore the package in the project uv.lock. Without a lock use review-by.",
+        fix="Restore the package in the project lockfile. Without a lock use review-by.",
         grandfatherable=False,
     ),
     "shim-retirement-due": RuleDoc(
@@ -244,12 +244,6 @@ RULE_CATALOG: dict[str, RuleDoc] = {
         why="Once the upstream fix lands, dead shims must be deleted rather than left to rot.",
         fix="Verify upstream behavior and delete the shim, or renew the expiry with evidence.",
         grandfatherable=False,
-    ),
-    "shim-budget-exceeded": RuleDoc(
-        rule="shim-budget-exceeded",
-        summary="Number of shim modules exceeds configured budget.",
-        why="Unbounded shims turn the quarantine into a second codebase.",
-        fix="Retire an existing shim before adding another.",
     ),
     "no-cross-test-import": RuleDoc(
         rule="no-cross-test-import",
