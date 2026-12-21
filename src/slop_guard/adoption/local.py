@@ -165,36 +165,40 @@ class BoundaryError(ValueError):
     pass
 
 
-def _check_imports(source: Path, text: str, entry: str) -> None:
+def _check_imports(source: Path, text: str, entries: tuple[str, ...]) -> None:
     parent = ".".join(source.parent.relative_to("src").parts)
-    if edges := _edges(text, parent, entry):
-        msg = f"Library source {source} imports the CLI boundary {entry}: {edges}"
-        raise BoundaryError(msg)
+    for entry in entries:
+        if edges := _edges(text, parent, entry):
+            msg = f"Library source {source} imports the CLI boundary {entry}: {edges}"
+            raise BoundaryError(msg)
 
 
 def _boundary(entry: str, *, negative: bool) -> None:
     package, module = entry.split(".")
     folder = Path("src") / package
-    if not (folder / (module + ".py")).is_file():
+    cli = folder / f"{module}.py"
+    if not cli.is_file():
         msg = f"Missing CLI boundary {entry}. Review entry points."
         raise ValueError(msg)
-    sources = sorted(folder.rglob("*.py"))
-    others = [p for p in sources if p != folder / (module + ".py")]
+    others = [p for p in sorted(folder.rglob("*.py")) if p not in {cli, folder / "__main__.py"}]
     if not others:
         msg = f"No library sources to check against {entry}."
         raise ValueError(msg)
-    if negative:
-        source = folder / "__init__.py"
-        text = source.read_text(encoding="utf-8")
-        _check_imports(source, text, entry)
+    forbidden = (entry, f"{package}.__main__")
+    if not negative:
+        for source in others:
+            _check_imports(source, source.read_text(encoding="utf-8"), forbidden)
+        return
+    source = folder / "__init__.py"
+    text = source.read_text(encoding="utf-8")
+    _check_imports(source, text, forbidden)
+    for target, name in ((entry, module), (f"{package}.__main__", "__main__")):
         try:
-            _check_imports(source, text + f"\nfrom . import {module}\n", entry)
+            _check_imports(source, f"{text}\nfrom . import {name}\n", (target,))
         except BoundaryError:
-            return
-        msg = f"Failed to reject a library import of {entry}."
+            continue
+        msg = f"Failed to reject a library import of {target}."
         raise ValueError(msg)
-    for source in others:
-        _check_imports(source, source.read_text(encoding="utf-8"), entry)
 
 
 def _relative(value: str, root: str) -> Path:

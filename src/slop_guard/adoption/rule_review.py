@@ -141,9 +141,10 @@ def warnings(project: Project, engine: str, settings: dict) -> list[str]:
     imports = [r for r in settings.get("imports", []) if r["capability"] == "composition"]
     if imports and (target := boundary_target(project)) is not None:
         folder = "src/" + target.split(".")[0] + "/"
+        entrypoints = {folder + "cli.py", folder + "__main__.py"}
         if all(
             r["source"].startswith(folder)
-            and r["source"] != folder + "cli.py"
+            and r["source"] not in entrypoints
             and r["forbid"] == [target]
             for r in imports
         ):
