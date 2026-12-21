@@ -135,7 +135,8 @@ def test_a_plain_ci_failure_is_not_blamed_on_the_fresh_checkout(tmp_path, monkey
         rule_runner.execute(update(tmp_path), "python", "ci")
     assert plain.value.kind == FailureKind.CI_FAILED
     assert "would be reformatted" in str(plain.value)
-    assert "missing build is not the cause" in str(plain.value)
+    assert "and again in this prepared copy" in str(plain.value)
+    assert "If it passes in your working copy" in str(plain.value)
     (tmp_path / ".gitignore").write_text("dist/\n")
     (tmp_path / "dist").mkdir()
     (tmp_path / "dist/ready").write_text("built earlier\n")
@@ -144,7 +145,7 @@ def test_a_plain_ci_failure_is_not_blamed_on_the_fresh_checkout(tmp_path, monkey
     with pytest.raises(CheckError, match="Clean CI failed") as stale:
         rule_runner.execute(update(tmp_path), "python", "ci")
     assert stale.value.kind == FailureKind.FAILED_CONTROL
-    assert "yet passes in this prepared copy" in str(stale.value)
+    assert "yet passes in this prepared copy, where earlier steps have run" in str(stale.value)
     plan = {"engine": "python", "reports": ["checks.xml"], "checks": ["adoption.ci"]}
     command = rules.command("python", "ci")
     candidate = update(tmp_path)

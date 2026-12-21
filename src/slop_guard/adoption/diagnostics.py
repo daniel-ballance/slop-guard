@@ -21,7 +21,7 @@ GUIDANCE = {
     "probe_error": "The probe could not establish the expected rejection. Inspect its setup.",
     "brittle_check": "A project script failed after a neutral rename. Avoid quoting local names.",
     "disconnected_negative": "A negative passed with its positive check disabled. Share it.",
-    "ci_failed": "The project's own CI fails on this candidate. Fix what it reports first.",
+    "ci_failed": "The project's own CI fails in a fresh checkout and in the prepared copy.",
 }
 
 

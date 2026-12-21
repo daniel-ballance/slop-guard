@@ -146,13 +146,15 @@ def _failure(
     if _passes(local, case, timeout):
         msg = (
             f"Clean CI failed. {start} after only the dependency install, yet passes in "
-            "this prepared copy. Build output, caches and ignored files from this copy "
-            "are absent there. Make the command produce what it needs.\n" + output
+            "this prepared copy, where earlier steps have run. Build output, caches and "
+            "ignored files they left are absent in a new clone. Make the command produce "
+            "what it needs.\n" + output
         )
         return CheckError(FailureKind.FAILED_CONTROL, msg)
     msg = (
-        f"Project CI failed. {start} and fails in this prepared copy as well, so a "
-        "missing build is not the cause. Fix what the command reports.\n" + output
+        f"Project CI failed. {start} and again in this prepared copy. Fix what the "
+        "command reports below. If it passes in your working copy, it depends on build "
+        "output or ignored files that a new clone lacks.\n" + output
     )
     return CheckError(FailureKind.CI_FAILED, msg)
 

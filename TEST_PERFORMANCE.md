@@ -60,7 +60,7 @@ The generated runner stops at the first unsuccessful command. A failed run inclu
 | `contract_mismatch` | Compare the installed public result with the declared example. |
 | `stale_probe` | The original source fragment is missing, ambiguous or unusable. Review the edit against the current implementation, keep the intended defect and rerun. |
 | `failed_control` | The unchanged example failed. Repair or investigate that failure first. On `adoption.ci` the project's own CI failed in a fresh checkout but passed in the prepared copy. Look for build output or ignored files the command needs. |
-| `ci_failed` | The project's own CI failed in the fresh checkout and in the prepared copy. Fix what the command reports, as for any CI failure. |
+| `ci_failed` | The project's own CI failed in the fresh checkout and in the prepared copy. Fix what the command reports. If it passes in a developer's working copy, it depends on build output or ignored files a new clone lacks. |
 | `brittle_check` | A project check or declared probe failed after Slop Guard renamed a local variable and the project's CI still passed. The script or probe names that variable. Match the code another way, use `{{id}}` in `current` and keep local names out of `defect`. |
 | `disconnected_negative` | A negative script still passed with its positive script emptied, or in an empty directory. Make it call the positive check. |
 | `missed_defect`, `wrong_failure` | The edit passed or the diagnostic did not distinguish the injected defect. Check the assertion, target and failure message. On `adoption.ci` the project's CI passed with a production number changed by one. Add a test at a value where the number matters. |
