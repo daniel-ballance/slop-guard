@@ -33,6 +33,9 @@ def test_full_plan_orders_fast_checks_before_suite_and_ci_last(tmp_path, monkeyp
         "adoption.history",
         "adoption.duplication",
         "adoption.boundaries",
+        "adoption.live",
+        "boundaries.tach",
+        "local.feedback",
         "lock.uv",
         "lint.ruff",
         "challenge.boundaries",
@@ -40,7 +43,13 @@ def test_full_plan_orders_fast_checks_before_suite_and_ci_last(tmp_path, monkeyp
         "challenge.terminal",
         "contract.live",
     ]
-    checks = [*fast, "adoption.ci", "custom.evidence", "challenge.scripts"]
+    checks = [
+        *fast,
+        "adoption.ci",
+        "adoption.evidence",
+        "custom.evidence",
+        "challenge.scripts",
+    ]
     plan = {
         "engine": "python",
         "reports": ["junit.xml", "coverage.info", "checks.xml", "mutation.txt"],
@@ -48,6 +57,10 @@ def test_full_plan_orders_fast_checks_before_suite_and_ci_last(tmp_path, monkeyp
     }
     check_cmds = {name: _log_cmd(log, f"check.{name}") for name in fast}
     check_cmds["adoption.ci"] = _log_cmd(log, "check.adoption.ci")
+    check_cmds["adoption.evidence"] = [
+        *_log_cmd(log, "check.adoption.evidence"),
+        "{evidence}/coverage.info",
+    ]
     check_cmds["challenge.scripts"] = _log_cmd(log, "check.challenge.scripts")
     check_cmds["custom.evidence"] = [
         *_log_cmd(log, "check.custom.evidence"),
@@ -72,6 +85,7 @@ def test_full_plan_orders_fast_checks_before_suite_and_ci_last(tmp_path, monkeyp
         *[f"check.{name}" for name in fast],
         "suite",
         "report.coverage.info",
+        "check.adoption.evidence",
         "check.custom.evidence",
         "check.challenge.scripts",
         "check.adoption.ci",
@@ -224,15 +238,80 @@ def test_profile_only_plan_and_malformed_command(tmp_path, monkeypatch):
 
     bad_evidence = tmp_path / "bad"
     bad_evidence.mkdir()
-    bad_plan = {"engine": "python", "reports": ["junit.xml", "checks.xml"], "checks": ["bad.cmd"]}
-    with pytest.raises(ValueError, match=r"python\.check\.bad\.cmd"):
+    bad_plan = {"engine": "python", "reports": ["junit.xml", "checks.xml"], "checks": ["lint.bad"]}
+    with pytest.raises(ValueError, match=r"python\.check\.lint\.bad"):
         adapter._run(
             bad_plan,
             bad_evidence,
-            {"suite": _log_cmd(log, "suite"), "checks": {"bad.cmd": "not-a-list"}},
+            {"suite": _log_cmd(log, "suite"), "checks": {"lint.bad": "not-a-list"}},
             None,
         )
     assert log.read_text().splitlines() == ["check.nightly.smoke"]
+
+
+def test_custom_check_reading_env_evidence_runs_after_suite(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    monkeypatch.setenv("SLOP_GUARD_EVIDENCE", str(evidence))
+    log = tmp_path / "env.log"
+    plan = {
+        "engine": "python",
+        "reports": ["junit.xml", "checks.xml"],
+        "checks": ["custom.env_reader"],
+    }
+    reader = (
+        "import os; from pathlib import Path; "
+        f"Path({str(log)!r}).open('a').write('check.custom.env_reader\\n'); "
+        "assert (Path(os.environ['SLOP_GUARD_EVIDENCE']) / 'suite-artifact.txt').read_text() "
+        "== 'suite-ready'"
+    )
+    suite_cmd = (
+        "from pathlib import Path; import sys; "
+        f"Path({str(log)!r}).open('a').write('suite\\n'); "
+        "Path(sys.argv[1]).write_text('suite-ready')"
+    )
+    settings = {
+        "suite": [sys.executable, "-I", "-c", suite_cmd, "{evidence}/suite-artifact.txt"],
+        "checks": {"custom.env_reader": [sys.executable, "-I", "-c", reader]},
+    }
+    adapter._run(plan, evidence, settings, None)
+    assert log.read_text().splitlines() == ["suite", "check.custom.env_reader"]
+    cases = parse_junit((evidence / "checks.xml").read_text()).findall("testcase")
+    assert [case.get("name") for case in cases] == ["custom.env_reader"]
+
+
+def test_installed_checks_run_after_suite_and_coverage_before_ci(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    log = tmp_path / "installed.log"
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    plan = {
+        "engine": "python",
+        "reports": ["junit.xml", "coverage.info", "checks.xml"],
+        "checks": [
+            "lint.ruff",
+            "installed.ts.abc123def456",
+            "installed.python.abc123def456",
+            "adoption.live",
+            "adoption.ci",
+        ],
+    }
+    settings = {
+        "suite": _log_cmd(log, "suite"),
+        "reports": {"coverage.info": _log_cmd(log, "report.coverage.info")},
+        "checks": {name: _log_cmd(log, f"check.{name}") for name in plan["checks"]},
+    }
+    adapter._run(plan, evidence, settings, None)
+    assert log.read_text().splitlines() == [
+        "check.lint.ruff",
+        "check.adoption.live",
+        "suite",
+        "report.coverage.info",
+        "check.installed.ts.abc123def456",
+        "check.installed.python.abc123def456",
+        "check.adoption.ci",
+    ]
 
 
 def test_verdict_accepts_reordered_checks_and_rejects_missing_or_duplicate(tmp_path):

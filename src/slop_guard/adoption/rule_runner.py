@@ -260,8 +260,13 @@ def _parser() -> _Parser:
     return parser
 
 
-def _parse_args(args: list[str]) -> argparse.Namespace:
-    parsed = _parser().parse_args(args)
+def _parse_args(args: list[str]) -> argparse.Namespace | None:
+    try:
+        parsed = _parser().parse_args(args)
+    except SystemExit as exc:
+        if type(exc.code) is int and exc.code == 0:
+            return None
+        raise
     if parsed.list and parsed.key != fresh.KEY:
         msg = "--list is only supported for key 'ci'."
         raise _UsageError(msg)
@@ -288,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
         return USAGE_ERROR
     try:
         parsed = _parse_args(args)
+        if parsed is None:
+            return 0
         project = inspect_project(Path.cwd())
         if parsed.list:
             payload = list_constants(project, parsed.engine)
@@ -295,8 +302,6 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(output + "\n")
             return 0
         execute(project, parsed.engine, parsed.key, use_cache=in_verification)
-    except SystemExit as exc:
-        return int(exc.code) if isinstance(exc.code, int) else 0
     except (
         GitTrustError,
         KeyError,

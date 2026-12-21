@@ -94,7 +94,7 @@ def test_stub_missing_or_invalid_launchers_exit_127_without_traceback(tmp_path, 
     non_exec = tmp_path / "not-executable"
     non_exec.write_text("#!/bin/sh\nexit 0\n")
     non_exec.chmod(0o644)
-    for bad_launcher in (str(tmp_path / "no-such-guard"), str(non_exec)):
+    for bad_launcher in (str(tmp_path / "no-such-guard"), str(non_exec), ""):
         res = subprocess.run(
             [sys.executable, "-I", str(stub), "python", "history"],
             capture_output=True,
@@ -103,6 +103,8 @@ def test_stub_missing_or_invalid_launchers_exit_127_without_traceback(tmp_path, 
             check=False,
         )
         assert res.returncode == 127
+        assert "SLOP_GUARD_LAUNCHER" in res.stderr
+        assert "bin/guard install" in res.stderr
         assert "Traceback" not in res.stderr
 
     bin_dir = tmp_path / "bin"
@@ -253,13 +255,15 @@ def test_attestation_paths_still_require_exact_current_template(tmp_path):
     assert automation.generated_local(inspect_project(tmp_path))
     assert automation.boundary_target(inspect_project(tmp_path)) is None
 
-    (tmp_path / launchers.BRIDGE).write_text(OLD_BRIDGE)
-    assert rules.generated_bridge(tmp_path)
     report: dict[str, object] = {
         "ok": True,
+        "plan": {"checks": ["adoption.ci", "adoption.history", "challenge.history"]},
         "observed": {"checks": {"cases": ["adoption.ci", "adoption.history", "challenge.history"]}},
     }
-    assert rules._confirmed(inspect_project(tmp_path), "python", report) == set()
+    assert rules._confirmed(candidate, "python", report) == {"ci", "history"}
+    (tmp_path / launchers.BRIDGE).write_text(OLD_BRIDGE)
+    assert rules.generated_bridge(tmp_path)
+    assert rules._confirmed(candidate, "python", report) == set()
     plan = {"engine": "python", "checks": ["adoption.ci"], "reports": ["checks.xml"]}
     kind = diagnostics._check_kind(
         inspect_project(tmp_path),

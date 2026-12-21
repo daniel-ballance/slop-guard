@@ -259,3 +259,28 @@ def test_standalone_ci_does_not_read_or_write_trial_cache(tmp_path, monkeypatch)
     assert rule_runner.main(["python", "ci"]) == 0
     assert trials_dir.is_dir()
     assert len(list(trials_dir.iterdir())) == 1
+
+
+def test_system_exit_not_caught_from_execute_or_converted_to_zero(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    project(tmp_path)
+
+    for code in ("boom", 1, False):
+
+        def fail_execute(*_a, _code=code, **_kw):
+            raise SystemExit(_code)
+
+        monkeypatch.setattr(rule_runner, "execute", fail_execute)
+        with pytest.raises(SystemExit) as exc:
+            rule_runner.main(["python", "history"])
+        assert exc.value.code == code
+
+    for code in ("bad-parse", 2, False):
+
+        def fail_parse(_self, _args, _code=code):
+            raise SystemExit(_code)
+
+        monkeypatch.setattr(rule_runner._Parser, "parse_args", fail_parse)
+        with pytest.raises(SystemExit) as exc:
+            rule_runner.main(["python", "history"])
+        assert exc.value.code == code

@@ -56,13 +56,13 @@ if python := os.getenv("SLOP_GUARD_SCANNER_PYTHON"):
     entry = "from slop_guard.adoption.rule_runner import main; sys.exit(main())"
     try:
         os.execv(python, [python, "-I", "-c", "import sys; " + entry, *sys.argv[1:]])
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         sys.stderr.write(f"Cannot start SLOP_GUARD_SCANNER_PYTHON ({python}): {exc}\\n")
         sys.exit(127)
 guard = os.getenv("SLOP_GUARD_LAUNCHER", "guard")
 try:
     os.execvp(guard, [guard, "rules", *sys.argv[1:]])
-except OSError as exc:
+except (OSError, ValueError) as exc:
     sys.stderr.write(
         f"Cannot start Slop Guard launcher {guard!r} ({exc}). "
         "Run bin/guard install and put guard on PATH, or set SLOP_GUARD_LAUNCHER "
@@ -82,13 +82,13 @@ args = ["{task}", sys.executable, *sys.argv[1:]]
 if python := os.getenv("SLOP_GUARD_SCANNER_PYTHON"):
     try:
         os.execv(python, [python, "-I", "-m", "slop_guard.adoption.runtime", *args])
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         sys.stderr.write(f"Cannot start SLOP_GUARD_SCANNER_PYTHON ({{python}}): {{exc}}\\n")
         sys.exit(127)
 guard = os.getenv("SLOP_GUARD_LAUNCHER", "guard")
 try:
     os.execvp(guard, [guard, "runtime", *args])
-except OSError as exc:
+except (OSError, ValueError) as exc:
     sys.stderr.write(
         f"Cannot start Slop Guard launcher {{guard!r}} ({{exc}}). "
         "Run bin/guard install and put guard on PATH, or set SLOP_GUARD_LAUNCHER "

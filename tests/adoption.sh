@@ -88,7 +88,7 @@ result=0
 env -i PATH="$empty_path" "$python_bin" -I verification/check-installed > "$work/stub" 2>&1 || result=$?
 test "$result" = 127
 grep -F 'SLOP_GUARD_LAUNCHER' "$work/stub"
-! grep -F 'Traceback' "$work/stub"
+if grep -qF 'Traceback' "$work/stub"; then exit 1; fi
 git add .
 git -c user.name=Fixture -c user.email=fixture@example.org commit -qm 'Adopt CLI checks'
 ../guard adopt --tasks

@@ -18,6 +18,15 @@ from slop_guard.adoption import noise
 
 TASKS = "verification/guard-tasks.toml"
 MAX_REPORT = 8_000_000
+_FAST_PREFIXES = (
+    "lint.",
+    "lock.",
+    "boundaries.",
+    "local.",
+    "adoption.",
+    "challenge.",
+    "contract.",
+)
 
 
 def valid_argument(value: object) -> bool:
@@ -106,6 +115,14 @@ def _uses_evidence(command: object) -> bool:
     )
 
 
+def _is_fast(name: str, command: object) -> bool:
+    return (
+        name.startswith(_FAST_PREFIXES)
+        and name not in {"adoption.ci", "challenge.scripts"}
+        and not _uses_evidence(command)
+    )
+
+
 def _partition_checks(
     plan: dict, settings: dict
 ) -> tuple[list[tuple[str, object]], list[tuple[str, object]], list[tuple[str, object]]]:
@@ -125,10 +142,10 @@ def _partition_checks(
             ci_group.insert(0, (phase, command))
         elif ci_key and _shared_key(phase, command, settings) == ci_key:
             ci_group.append((phase, command))
-        elif name == "challenge.scripts" or _uses_evidence(command):
-            post.append((phase, command))
-        else:
+        elif _is_fast(name, command):
             early.append((phase, command))
+        else:
+            post.append((phase, command))
     return early, post, ci_group
 
 
