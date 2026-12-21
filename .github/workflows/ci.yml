@@ -267,10 +267,6 @@ jobs:
             echo "::notice::Transition from legacy approval-gated base; reconciling evidence with candidate engine for this change."
             GUARD_ROOT="$GITHUB_WORKSPACE/candidate"
           fi
-          if ! grep -q 'plan\["reports"\] = sorted' trusted/src/slop_guard/verification/verdict.py; then
-            echo "::notice::Transition to first-edit coverage. The base scanner cannot recompute a plan that requires coverage.info on a change without source lines; reconciling evidence with the candidate engine for this change."
-            GUARD_ROOT="$GITHUB_WORKSPACE/candidate"
-          fi
           (cd "$GUARD_ROOT/ts" && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
           validate() {
             local project="$1" receipt="$2"
