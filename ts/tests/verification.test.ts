@@ -72,6 +72,7 @@ it("requires the union of transitive checks, validates new reports and binds rep
   });
   expect(run(args(root, "evidence")).code).toBe(0);
   expect(run(["evidence", root, "--base", "HEAD"]).stdout).toContain("PASS");
+  expect(run(["verify", root, "--base", "HEAD"]).stdout).toMatch(/Runner {2}\d+\.\d{3}s/);
   fs.writeFileSync(path.join(root, "src/a.ts"), "export const a=3;\n");
   expect(run(args(root, "evidence")).stdout).toContain("Stale evidence");
 });

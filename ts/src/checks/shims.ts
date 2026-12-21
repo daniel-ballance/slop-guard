@@ -271,9 +271,6 @@ function validateShimModule(
   return findings;
 }
 
-/**
- * Validate shim quarantine placement, barrel index purity, metadata tags, and lockfile triggers.
- */
 export function checkShims(
   parsedFiles: readonly ParsedSource[],
   config: SlopGuardConfig,
