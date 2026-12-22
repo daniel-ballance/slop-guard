@@ -15,6 +15,7 @@ import base64
 import hmac
 import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -40,7 +41,6 @@ ROLES: tuple[str, ...] = ("builder", "reviewer", "reporter")
 ROLE_PERMISSIONS: dict[str, dict[str, str]] = {
     "builder": {
         "contents": "write",
-        "issues": "write",
         "pull_requests": "write",
         "checks": "read",
         "actions": "read",
@@ -61,7 +61,7 @@ ROLE_PERMISSIONS: dict[str, dict[str, str]] = {
 }
 
 ROLE_DESCRIPTIONS: dict[str, str] = {
-    "builder": "Agent builder persona: pushes branches, opens/updates PRs, comments on issues.",
+    "builder": "Agent builder persona: pushes branches and opens/updates PRs (no issue or workflow writes).",
     "reviewer": "Agent reviewer persona: read-only code access, reviews PRs and issues.",
     "reporter": "Agent reporter persona: files and comments on issues only (no code or PR access).",
 }
@@ -114,16 +114,23 @@ def _format_host_port(host: str, port: int) -> str:
     return f"{host}:{port}"
 
 
-def build_manifest(prefix: str, role: str, callback_host: str, port: int, nonce: str) -> dict[str, Any]:
+def build_manifest(
+    prefix: str,
+    role: str,
+    callback_host: str,
+    port: int,
+    nonce: str | None = None,
+) -> dict[str, Any]:
+    del nonce
     if role not in ROLE_PERMISSIONS:
         raise ValueError(f"Unknown role: {role!r}")
     host_port = _format_host_port(callback_host, port)
-    redirect_url = f"http://{host_port}/callback/{role}?state={urllib.parse.quote(nonce, safe='')}"
+    redirect_url = f"http://{host_port}/callback/{role}"
     return {
         "name": f"{prefix}-{role}",
         "description": ROLE_DESCRIPTIONS[role],
         "url": DEFAULT_APP_URL,
-        "hook_attributes": {"active": False},
+        "hook_attributes": {"url": f"{DEFAULT_APP_URL}/webhook", "active": False},
         "redirect_url": redirect_url,
         "public": False,
         "default_permissions": dict(ROLE_PERMISSIONS[role]),
@@ -253,7 +260,7 @@ def sync_installations() -> int:
             bot_login = f"{slug}[bot]" if slug else str(persona.get("bot_login") or "")
             bot_user_id: int | None = None
             if bot_login:
-                bot_user = _api_request("GET", f"/users/{urllib.parse.quote(bot_login, safe='')}", bearer=jwt_token)
+                bot_user = _api_request("GET", f"/users/{urllib.parse.quote(bot_login, safe='')}", bearer=None)
                 if isinstance(bot_user, dict) and bot_user.get("id") is not None:
                     bot_user_id = int(bot_user["id"])
 
@@ -346,7 +353,7 @@ def _render_index_html(
             all_created = False
         is_installed = bool(persona and persona.get("installation_id"))
 
-        manifest = build_manifest(prefix, role, callback_host, port, nonces[role])
+        manifest = build_manifest(prefix, role, callback_host, port)
         manifest_json = json.dumps(manifest, separators=(",", ":"))
 
         perms_html = "".join(
@@ -361,8 +368,9 @@ def _render_index_html(
         else:
             badge = '<span class="badge pending">Not Created</span>'
 
+        action_url = f"https://github.com/settings/apps/new?state={urllib.parse.quote(nonces[role], safe='')}"
         create_form = (
-            '<form method="post" action="https://github.com/settings/apps/new">'
+            f'<form method="post" action="{html.escape(action_url, quote=True)}">'
             f'<input type="hidden" name="manifest" value="{html.escape(manifest_json, quote=True)}">'
             f'<button type="submit" class="btn primary">Create {html.escape(prefix)}-{html.escape(role)} on GitHub</button>'
             "</form>"
@@ -601,7 +609,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--callback-host",
         default=None,
-        help="Hostname or IP used in GitHub redirect_url (default: same as --bind; e.g. Tailscale IP)",
+        help="Hostname used in GitHub redirect_url (default: localhost for loopback --bind, else --bind; use a hostname like <host>.<tailnet>.ts.net — GitHub rejects raw IPs)",
     )
     parser.add_argument(
         "--port",
@@ -625,7 +633,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
-    callback_host = args.callback_host or args.bind
+    default_callback = "localhost" if args.bind in {"127.0.0.1", "::1"} else args.bind
+    callback_host = args.callback_host or default_callback
 
     if args.sync_installations:
         return sync_installations()
@@ -637,12 +646,23 @@ def main(argv: list[str] | None = None) -> int:
                 role=role,
                 callback_host=callback_host,
                 port=args.port,
-                nonce=secrets.token_urlsafe(32),
             )
             for role in ROLES
         }
         print(json.dumps(manifests, indent=2))
         return 0
+
+    try:
+        ipaddress.ip_address(callback_host.strip("[]"))
+    except ValueError:
+        pass
+    else:
+        print(
+            f"Warning: --callback-host {callback_host!r} is a raw IP address; "
+            "GitHub rejects raw IPs in manifest redirect_url. Use a hostname such as "
+            "localhost or a Tailscale MagicDNS name (<host>.<tailnet>.ts.net).",
+            file=sys.stderr,
+        )
 
     _ensure_private_dir(CONFIG_DIR)
     server = create_server(prefix=args.prefix, bind=args.bind, callback_host=callback_host, port=args.port)

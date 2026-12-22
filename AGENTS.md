@@ -10,7 +10,7 @@ Minimal operating rules for `slop-guard` itself.
 - `ts/` — TypeScript + optional React 19 + Svelte `<script lang="ts">` guardrail engine (`oxc-parser`), differential ratchet, JUnit/Stryker gates, and CLI (dogfooded against its own 350-LOC & zero-comment rules).
 - `action.yml` and `ts/action.yml` — Composite GitHub Actions running isolated from the target repository's dependency graph.
 - `skills/slop-guard-adopt/` and `skills/slop-guard-adopt-ts/` — Thin opt-in adoption skills.
-- `PIPELINE.md` — Authoritative autonomous issue-to-PR and multi-model PR review pipeline guide (general architecture + T3 Code/GitHub reference implementation).
+- `PIPELINE.md` and `pipelines/` — Authoritative Pipeline v2 architecture (`PIPELINE.md`), T3 Code + GitHub reference setup (`pipelines/t3-github/`), and planned CLI spec (`pipelines/ROADMAP.md`).
 - `tools/github-bots/` — Zero-dependency GitHub App persona helpers (`gh-bot-token`, `gh-bot-setup`, `bots.example.json`) accompanying `PIPELINE.md`.
 - `reference/` — Full Python 3.15 service exemplar (`refsvc`) consuming `slop-guard`.
 - `reference-ts/` — Full TypeScript 7 / React 19 service exemplar (`refsvc-ts`) consuming `slop-guard-ts`.
@@ -24,7 +24,7 @@ uv run --locked ruff check . && uv run --locked ruff format --check .
 uv run --locked ty check && uv run --locked tach check && uv run --locked tach check-external
 uv run --locked slop-guard check .
 uv run --locked vulture src --min-confidence 85
-uv run --locked rumdl check README.md ADOPTION.md ADAPTERS.md VERIFICATION.md PIPELINE.md skills/slop-guard-adopt/references/*.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
+uv run --locked rumdl check README.md ADOPTION.md ADAPTERS.md VERIFICATION.md PIPELINE.md pipelines/ROADMAP.md pipelines/t3-github/*.md skills/slop-guard-adopt/references/*.md AGENTS.md CONCEPT.md SPEC_PYTHON.md SPEC_TYPESCRIPT.md skills/slop-guard-adopt/SKILL.md skills/slop-guard-adopt-ts/SKILL.md
 uv run --locked pytest
 
 # TypeScript engine
