@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import stat
 import subprocess
 import sys
@@ -119,9 +120,7 @@ def build_manifest(
     role: str,
     callback_host: str,
     port: int,
-    nonce: str | None = None,
 ) -> dict[str, Any]:
-    del nonce
     if role not in ROLE_PERMISSIONS:
         raise ValueError(f"Unknown role: {role!r}")
     host_port = _format_host_port(callback_host, port)
@@ -477,15 +476,27 @@ gh-bot-token --status --live</code></pre>
 """
 
 
+def _address_family_for_bind(bind_host: str) -> socket.AddressFamily:
+    stripped = bind_host.strip("[]")
+    try:
+        ip = ipaddress.ip_address(stripped.split("%", 1)[0])
+    except ValueError:
+        return socket.AF_INET
+    return socket.AF_INET6 if isinstance(ip, ipaddress.IPv6Address) else socket.AF_INET
+
+
 class SetupHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, server_address: tuple[str, int], prefix: str, callback_host: str) -> None:
+        bind_host, bind_port = server_address
+        clean_host = bind_host.strip("[]")
+        self.address_family = _address_family_for_bind(clean_host)
         self.prefix = prefix
         self.callback_host = callback_host
         self.lock = threading.Lock()
         self.nonces: dict[str, str] = {role: secrets.token_urlsafe(32) for role in ROLES}
-        super().__init__(server_address, SetupRequestHandler)
+        super().__init__((clean_host, bind_port), SetupRequestHandler)
 
 
 class SetupRequestHandler(BaseHTTPRequestHandler):

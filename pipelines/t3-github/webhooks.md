@@ -144,7 +144,7 @@ Wakes `builder[bot]` on the existing canonical `agent/*` PR whenever either `rev
 ]
 ```
 
-*Reconciler behavior:* Confirm active authorization holds on the linked issue (open, carries `go`, lacks `no-agent`, fresh contract) and compute the deterministic unified fix round count (distinct superseded `commit_id`s with `CHANGES_REQUESTED` reviews at or after `<OWNER_LOGIN>`'s most recent action). If rounds `< 3`, wake `builder[bot]` to fix verified blockers, re-run local gates, push to the same `agent/*` branch, and resolve addressed threads. If rounds `>= 3`, escalate to `<OWNER_LOGIN>` without auto-settling.
+*Reconciler behavior:* Confirm the full Active Authorization Precondition holds on the linked issue (open, `go` applied by `actor.login == <OWNER_LOGIN>`, lacks `no-agent`, fresh contract with `contract.updated_at < go_applied_at` and matching canonical `source_sha256`, no later merged/closed canonical PR) and compute the deterministic unified fix round count (distinct superseded `commit_id`s with `CHANGES_REQUESTED` reviews plus failed-without-push `builder[bot]` attempts at or after `<OWNER_LOGIN>`'s most recent action). If rounds `< 3`, acquire the per-repo slot lock/lease and wake `builder[bot]` to fix verified blockers, re-run local gates, push to the same `agent/*` branch, and resolve addressed threads (recording a failed-without-push attempt if it exits without pushing). If rounds `>= 3`, escalate to `<OWNER_LOGIN>` without auto-settling.
 
 ---
 
@@ -170,8 +170,8 @@ Releases the 1-active-PR slot when a canonical `agent/*` PR closes.
 
 *Reconciler behavior:*
 
-- **Merged (`pull_request.merged == true`):** Scan open issues carrying `go` (without `no-agent` and with a fresh frozen Intent Contract where `contract.updated_at < go_applied_at`) and acquire the per-repo slot lock to start the oldest eligible issue in the freed slot.
-- **Closed unmerged (`pull_request.merged == false`):** Strip `go` from the linked issue via `reviewer[bot]` (so the rejected attempt does not silently restart), leave a brief note on the issue, and then advance the freed slot by starting the oldest *other* eligible queued `go` issue (or emit `noop` and settle if none are queued).
+- **Merged (`pull_request.merged == true`):** If the merged PR's canonically linked issue (`Closes #<N>`) is still open, strip stale `go` via `reviewer[bot]`. Scan open issues carrying `go`, stripping any `go` whose latest `labeled` timeline event has `actor.login != <OWNER_LOGIN>` via `reviewer[bot]`. Filter to issues that satisfy the full Active Authorization Precondition (open, `<OWNER_LOGIN>`-applied `go`, lacks `no-agent`, fresh frozen contract with `contract.updated_at < go_applied_at` and matching canonical `source_sha256`, and **no** linked canonical `agent/*` PR merged after `go_applied_at`), then acquire the per-repo slot lock to start the oldest eligible issue in the freed slot.
+- **Closed unmerged (`pull_request.merged == false`):** Only if `pr.closed_at > latest <OWNER_LOGIN> go_applied_at` **and** no newer open canonical `agent/*` PR exists for the linked issue, strip `go` via `reviewer[bot]` (so a rejected attempt does not silently restart while a delayed close webhook cannot strip a newer `go`) and leave a brief note on the issue; then advance the freed slot by starting the oldest *other* eligible queued `go` issue (or emit `noop` and settle if none are queued).
 
 ---
 
@@ -186,9 +186,12 @@ Webhooks can be dropped during host restarts, network blips, or GitHub delivery 
 }
 ```
 
-1. Fetch all open canonical `agent/*` PRs (same-repo `<owner>/<repo>` and authored by `<PREFIX>-builder[bot]`), closed unmerged canonical `agent/*` PRs linked to open `go` issues, and open issues lacking `no-agent` that either carry `go` or were recently updated by `<OWNER_LOGIN>` / `<PREFIX>-reporter[bot]`.
-2. **Heal missed unmerged closes first:** For each open `go` issue, if a linked canonical `agent/*` PR was closed unmerged *after* the issue's latest `go` `labeled` event, strip `go` via `reviewer[bot]` and post a brief note so a missed Signal 5 webhook never restarts a rejected build.
-3. Reconcile any active canonical `agent/*` PR next (stale contract pause, missed CI completion, unaddressed `CHANGES_REQUESTED`, or approved Draft PR awaiting `builder[bot]` `pr ready`).
-4. If no active canonical `agent/*` PR exists, acquire the per-repo slot lock and check whether an oldest eligible `go` issue is waiting; if so, start it.
-5. Check whether any open non-`bot-found` maintainer issue lacks a current Intent Contract (or has unabsorbed maintainer comments newer than the latest contract) and draft/revise `vN+1`.
+1. Fetch all open canonical `agent/*` PRs (same-repo `<owner>/<repo>`, authored by `<PREFIX>-builder[bot]`, linked via `Closes #<N>`), closed canonical `agent/*` PRs (both **merged** and **unmerged**) linked to open `go` issues, and open issues lacking `no-agent` that either carry `go` or were recently updated by `<OWNER_LOGIN>` / `<PREFIX>-reporter[bot]`.
+2. **Heal unauthorized, merged, and rejected `go` labels first:** For each open `go` issue:
+   - Verify the latest `go` `labeled` timeline event has `actor.login == <OWNER_LOGIN>`; if applied by anyone else (including `reviewer[bot]` or `reporter[bot]`), strip `go` via `reviewer[bot]`.
+   - If a linked canonical `agent/*` PR (`Closes #<N>`) was **merged** after `go_applied_at` and the issue remained open, strip stale `go` via `reviewer[bot]` and exclude it from rebuilds.
+   - If a linked canonical `agent/*` PR was **closed unmerged** after `go_applied_at` and no newer open canonical `agent/*` PR exists for the issue, strip `go` via `reviewer[bot]` and post a brief note so a missed Signal 5 webhook never restarts a rejected build.
+3. Reconcile any active canonical `agent/*` PR next (verify full Active Authorization Precondition including live `source_sha256` match, stale-contract pause, missed CI completion with green-CI re-review guard, unaddressed `CHANGES_REQUESTED` under the per-repo slot lock and unified 3-round + failed-attempt cap, or approved Draft PR awaiting `builder[bot]` `pr ready`).
+4. If no active canonical `agent/*` PR exists, acquire the per-repo slot lock and check whether an oldest eligible `go` issue (passing all Active Authorization Precondition checks and unified `< 3` attempt cap) is waiting; if so, start it.
+5. Check whether any open non-`bot-found` maintainer issue lacks a current Intent Contract or has a live canonical `source_sha256` that differs from its latest contract (catching both missed `issues.edited` webhooks and unabsorbed maintainer comments); if so, draft/revise `vN+1`, strip stale `go` if set, and assign `<OWNER_LOGIN>` (pausing any open canonical PR).
 6. Emit `noop` and auto-settle if tracker state is already convergent.

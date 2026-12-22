@@ -286,16 +286,21 @@ def _run_git(persona_name: str, git_args: list[str]) -> int:
         "credential.helper=",
         "-c",
         f"credential.helper={helper_cmd}",
+        "-c",
+        "core.sshCommand=false",
         *git_args,
     ]
     with tempfile.TemporaryDirectory(prefix="gh-bot-config-") as tmp_gh_dir:
         env = os.environ.copy()
         env["GH_CONFIG_DIR"] = tmp_gh_dir
+        env["GIT_SSH_COMMAND"] = "false"
         for ambient_key in (
             "GH_TOKEN",
             "GITHUB_TOKEN",
             "GH_ENTERPRISE_TOKEN",
             "GITHUB_ENTERPRISE_TOKEN",
+            "GIT_SSH",
+            "SSH_AUTH_SOCK",
         ):
             env.pop(ambient_key, None)
         if git_name:

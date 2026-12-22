@@ -23,7 +23,7 @@ Every implementation of Pipeline v2 must preserve eight non-negotiable invariant
 5. **Guardrail integrity stays immutable:** The differential ratchet (`--base`), structural budgets, banned-API rules, test/coverage/conformance evidence, and policy-weakening detection remain enforced throughout. Any `Policy weakened` notice blocks unless explicitly approved via `CODEOWNERS` at PR merge time.
 6. **Always open as Draft; never auto-merge:** Automation creates Draft PRs only. A PR flips from Draft to Ready only after CI is green on the current head SHA and the independent review panel approves it. Final merge always belongs to a human maintainer.
 7. **Gate multi-model PR review behind green CI and keep reviewers strictly read-only:** Never burn cross-model review cycles on failing builds. Post-PR reviewers run read-only (`contents: read`), submit native `APPROVE` or `REQUEST_CHANGES` reviews, and file out-of-scope findings—they never commit, push, merge, or close PRs.
-8. **Bound every automated loop and prevent recursion:** Cap automated fixes at **3 rounds since the maintainer's last action** across a unified fix queue (both red CI and `CHANGES_REQUESTED` reviews) before escalating to the maintainer. File out-of-scope findings atomically with `bot-found` so they never self-trigger, and auto-settle agent sessions on every clean terminal exit.
+8. **Bound every automated loop and prevent recursion:** Cap automated fixes at **3 rounds since the maintainer's last action** across a unified fix queue (red CI, `CHANGES_REQUESTED` reviews, and failed-without-push builder attempts) before escalating to the maintainer. File out-of-scope findings atomically with `bot-found` so they never self-trigger, and auto-settle agent sessions on every clean terminal exit.
 
 ---
 
@@ -114,7 +114,7 @@ forbid:
   - .github/workflows/**
   - src/slop_guard/**
 outcomes: [A1, A2]
-source_sha256: "<hash of canonical issue + maintainer comments>"
+source_sha256: "<sha256 of canonical issue title/body + maintainer comments>"
 ```
 
 </details>
@@ -124,8 +124,11 @@ source_sha256: "<hash of canonical issue + maintainer comments>"
 Contract lifecycle rules:
 
 - **Mobile-first brevity:** Keep the visible prose at **`<=90` words** and **`A1..A5`** concrete outcomes. Capture sensible defaults under `I'm assuming` so the maintainer can approve with a single `go` tap instead of typing answers on mobile.
+- **Canonical content hashes (`source_sha256` & `contract_sha256`):**
+  - `source_sha256` is the lowercase hex SHA-256 of the canonical UTF-8 JSON object (sorted keys, compact separators, LF-normalized strings) `{"title": issue.title, "body": issue.body, "maintainer_comments": [{"id": c.id, "updated_at": c.updated_at, "body": c.body}, ...]}` ordered by ascending `id` for comments authored by the maintainer (excluding bot comments).
+  - `contract_sha256` is the lowercase hex SHA-256 of the UTF-8, LF-normalized (`\r\n` → `\n`, trailing whitespace trimmed) full comment body of the frozen `<!-- intent-contract:vN issue=M -->` Intent Contract.
 - **Frozen boundary:** Once `go` is applied, the builder receives **only the frozen Intent Contract** (and repository code/docs)—never raw public issue text or third-party comments.
-- **Revisions invalidate authorization:** Any new maintainer comment on the issue (even if an `agent/*` PR is already open) triggers Signal 1 to draft `vN+1`, clears stale `go`, pauses automated PR transitions, and requires a fresh `go` (contract `updated_at` must precede `go` authorization). Removing `go` revokes build authorization at the next checkpoint.
+- **Edits and revisions invalidate authorization:** Any issue title/body edit or maintainer comment that changes `source_sha256` (even if an `agent/*` PR is already open, or if an `issues.edited` webhook was dropped) triggers Signal 1 or the reconciler/sweep to draft `vN+1`, clears stale `go`, pauses automated PR transitions, and requires a fresh `go` (contract `updated_at` must precede `go` authorization and `source_sha256` must match live issue state). Removing `go` revokes build authorization at the next checkpoint.
 
 ---
 
@@ -138,7 +141,7 @@ Pipeline v2 pairs deterministic mechanical checks with an adversarial semantic c
 Deterministic enforcement extends Slop Guard's verification engine without adding merge hotspots:
 
 - **`slop-guard intent lint`:** Checks contract word budget (`<=90` words), outcome/assumption caps, required sections, and valid machine metadata before freezing.
-- **`slop-guard intent check`:** Verifies changed files stay within `touches`, never hit `forbid`, flags unapproved new dependencies/CLI flags/public APIs, checks `contract.updated_at < go`, and flags unabsorbed maintainer comments.
+- **`slop-guard intent check`:** Verifies changed files stay within `touches`, never hit `forbid`, flags unapproved new dependencies/CLI flags/public APIs, checks `contract.updated_at < go`, verifies `source_sha256` against canonical issue title/body + maintainer comments, and flags unabsorbed maintainer edits or comments.
 - **Conflict-free proof artifacts:** Per-issue proof files (`verification/intent/<N>.toml`) and flow-split feature maps eliminate hotspot merge conflicts on `pyproject.toml` and `verification/feature_map.yaml`.
 - **Outcome proofs via `regressions` gate:** New outcomes (`A1..A5`) must fail on the base revision and pass on the candidate; must-not-change invariants must pass on both.
 
@@ -156,10 +159,10 @@ Deterministic tests prove *what passes*, not whether the diff matches what the m
 
 ### Rebase-Aware Review Caching
 
-Clean rebases onto an updated `main` change commit SHAs without changing patch semantics. Key the panel's approval record on `(git patch-id --verbatim, contract_sha256)`—**never** `git patch-id --stable`, which strips whitespace including Python indentation and string-literal spaces:
+Clean rebases onto an updated `main` change commit SHAs without changing patch semantics. Key the panel's approval record on `(git patch-id --verbatim, contract_sha256)`—**never** `git patch-id --stable`, which strips whitespace including Python indentation and string-literal spaces—where `contract_sha256` is the SHA-256 of the canonical LF-normalized frozen Intent Contract comment body:
 
 - Persist the full `patch_id` and full `contract_sha256` in a machine-readable footer on the `APPROVE` review so stateless runs can match it exactly.
-- If a PR is rebased cleanly onto `main` (verified clean rebase with no patch alterations) and CI finishes green on the new head SHA with an identical `(patch_id, contract_sha256)`, reuse the existing panel sign-off instead of burning a redundant multi-model review pass.
+- If a PR is rebased cleanly onto `main` (verified clean rebase with no patch alterations) and CI finishes green on the new head SHA with an identical `(patch_id, contract_sha256)` matching a prior `APPROVE` (including one automatically `DISMISSED` by stale-approval protection, never one manually dismissed by the maintainer or superseded by `CHANGES_REQUESTED`), post a fresh lightweight `APPROVE` on the new head SHA instead of burning a redundant multi-model review pass.
 - Any code or whitespace edit, conflict resolution that alters the patch, or contract revision changes the key and triggers a fresh Blind Readback + Review Panel.
 
 ---
@@ -205,7 +208,7 @@ All six remaining v1 workflow labels are replaced by native tracker state and ev
 
 - **Crisp severity bar:** Fix in-scope blockers in the current PR; drop minor style nits; deduplicate genuine out-of-scope issues (pre-existing bugs, LOC-ceiling cleanups, deferred edge cases) against open/closed issues and file them atomically with `bot-found`.
 - **Atomic suppression:** Always attach `bot-found` in the `create issue` API call itself—never in a follow-up edit—so the initial `issues.opened` event carries the suppression label.
-- **Unified 3-round cap:** Count builder fix iterations across both red CI and `CHANGES_REQUESTED` reviews since the maintainer's last action. At round 3, stop automated retries and escalate to the maintainer with the exact blocker.
+- **Unified 3-round cap:** Count builder fix iterations across red CI, `CHANGES_REQUESTED` reviews, and failed-without-push builder attempts since the maintainer's last action. At round 3, stop automated retries and escalate to the maintainer with the exact blocker.
 - **Auto-settle on every clean exit:** Short-lived webhook and sweep sessions settle automatically on `noop`, contract handoff, PR promotion, and clean builder turns. Only unexpected runtime failures or max-round escalations remain unsettled in the operator's inbox.
 
 ---

@@ -115,7 +115,7 @@ Bot workers must never inherit or fall back to the human maintainer's personal G
     gh pr view 53 --repo owner/repo
   ```
 
-- **Git identity & credential isolation:** Always use `gh-bot-token --git builder -- <args...>` so git uses an ephemeral credential helper scoped strictly to `github.com`, isolates `GH_CONFIG_DIR` to a temporary directory, strips ambient GitHub token env vars (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`), and commits as `<slug>[bot]` (`<id>+<slug>[bot]@users.noreply.github.com`) without persisting tokens in `.git/config`.
+- **Git identity, HTTPS-only & credential isolation:** Always use `gh-bot-token --git builder -- <args...>` against an **HTTPS `origin` remote** (`https://github.com/<owner>/<repo>.git`). `--git` configures an ephemeral credential helper scoped strictly to `github.com`, disables SSH transport (`-c core.sshCommand=false`, `GIT_SSH_COMMAND=false`, unsetting `GIT_SSH` and `SSH_AUTH_SOCK`) so SSH remotes fail closed instead of authenticating with the maintainer's personal SSH key, isolates `GH_CONFIG_DIR` to a temporary directory, strips ambient GitHub token env vars (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`), and commits as `<slug>[bot]` (`<id>+<slug>[bot]@users.noreply.github.com`) without persisting tokens in `.git/config`.
 
 - **Tooling & OS boundaries:** Do not expose personal T3 GitHub write tools or `t3_pending_request` to pipeline worker prompts. As the long-term OS boundary, run the T3 pipeline worker daemon under a dedicated Unix service user that has zero read access to the maintainer's `~/.config/gh`, SSH keys, or personal git credentials.
 
@@ -127,14 +127,15 @@ Enforce containment on GitHub itself so a compromised or buggy builder cannot by
 
 1. **Protect `main` (Admin-only & Human Merge Gate):**
    - Require pull requests before merging (no direct pushes to `main`; bypass restricted to repository admins only—never add `builder[bot]` or `reviewer[bot]`).
-   - **Prevent `builder[bot]` self-merge & enforce human approval:** Enable **Require a pull request before merging** with at least 1 approving review, **Dismiss stale pull request approvals when new commits are pushed**, and **Require review from Code Owners** (with human maintainers—never bot accounts—listed in `CODEOWNERS`, e.g., `* @<OWNER_LOGIN>` or explicit path ownership). Because `reviewer[bot]` is not a Code Owner and `builder[bot]` cannot bypass the ruleset, `builder[bot]` (`contents: write` + `pull_requests: write`) cannot merge its own green PR even after `reviewer[bot]` posts `APPROVE`.
+   - **Prevent `builder[bot]` self-merge & enforce human approval:** Enable **Require a pull request before merging** with at least 1 approving review, **Dismiss stale pull request approvals when new commits are pushed**, and **Require review from Code Owners** with a required catch-all `* @<OWNER_LOGIN>` entry in `CODEOWNERS` (human maintainers only—never bot accounts). Because every file is Code Owner-protected, `reviewer[bot]` is not a Code Owner, and `builder[bot]` cannot bypass the ruleset, `builder[bot]` (`contents: write` + `pull_requests: write`) cannot merge its own green PR even after `reviewer[bot]` posts `APPROVE`.
    - Require all CI status checks (including `slop-guard` static ratchet, verification evidence reconciliation, and test suites) to pass on the exact head commit.
    - Require conversation resolution and block force-pushes and branch deletion.
-2. **Contain `builder[bot]` to `agent/**` (`~ALL` excluding `refs/heads/agent/**`):**
-   - A ruleset targeting `agent/**` cannot block pushes to other branches. Instead, create a branch ruleset targeting **`~ALL`** with exclusion **`refs/heads/agent/**`**, enable **Restrict creations**, **Restrict updates**, and **Restrict deletions**, and allow bypass for **Repository admins only** (never `builder[bot]`). GitHub then rejects any `builder[bot]` branch creation, push, or deletion outside `agent/**`.
+2. **Contain `builder[bot]` to `agent/**` (`~ALL` excluding `refs/heads/agent/**` and `~DEFAULT_BRANCH`):**
+   - A ruleset targeting `agent/**` cannot block pushes to other branches. Instead, create a branch ruleset targeting **`~ALL`** with exclusions **`refs/heads/agent/**`** and **`~DEFAULT_BRANCH`**, enable **Restrict creations**, **Restrict updates**, and **Restrict deletions**, and allow bypass for **Repository admins only** (never `builder[bot]`). Excluding `~DEFAULT_BRANCH` lets normal human PR merges into `main` succeed without admin bypass (`main` is already protected by Ruleset 1), while GitHub rejects any `builder[bot]` branch creation, push, or deletion outside `agent/**`.
    - Because `builder[bot]` also lacks `workflows: write`, GitHub rejects any push touching `.github/workflows/**` even on `agent/**`.
-3. **Protect guardrails with enforced `CODEOWNERS`:**
-   - Assign human maintainer ownership to `*` (or at minimum `.github/**`, `pyproject.toml`, `tach.toml`, `slop-guard.toml`, `verification/**`, and `CODEOWNERS` itself).
+3. **Protect all paths & guardrails with enforced catch-all `CODEOWNERS`:**
+   - **Require `* @<OWNER_LOGIN>` in `CODEOWNERS`** (human maintainers only—never bot accounts). Do not rely on partial path rules alone: any file not matched by `CODEOWNERS` skips Code Owner review, which would allow `builder[bot]` to merge its own PR after `reviewer[bot]` posts `APPROVE`.
+   - You may optionally add explicit path ownership lines (e.g., `.github/**`, `pyproject.toml`, `tach.toml`, `slop-guard.toml`, `verification/**`, `CODEOWNERS`) alongside `* @<OWNER_LOGIN>`, never instead of it.
    - `CODEOWNERS` alone only *requests* review; enforcement requires **Require review from Code Owners** enabled in the `main` ruleset above.
 
 ---

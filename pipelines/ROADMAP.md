@@ -18,7 +18,7 @@ Deterministic linter validating an Intent Contract before it is frozen and autho
 2. **Required sections:** Contains `You said` (verbatim quote), `Will do`, `Won't do`, and `I'm assuming`.
 3. **Outcome & assumption caps:** `Will do` lists between 1 and 5 concrete items (`A1..A5`); `I'm assuming` is capped (default `<=3` items) to avoid hiding major design choices inside assumptions.
 4. **Version & issue marker:** Ends with a valid HTML marker `<!-- intent-contract:v<N> issue=<M> -->` matching the metadata block.
-5. **Valid machine metadata:** Collapsed YAML/TOML block parses cleanly and defines non-empty `touches` globs, valid `forbid` globs, `outcomes` matching `A1..An`, and `source_sha256`.
+5. **Valid machine metadata:** Collapsed YAML/TOML block parses cleanly and defines non-empty `touches` globs, valid `forbid` globs, `outcomes` matching `A1..An`, and `source_sha256` (lowercase hex SHA-256 of canonical issue title/body + maintainer comments).
 
 ### Proposed CLI Interface
 
@@ -43,8 +43,8 @@ Deterministic diff-vs-contract verifier run locally by `builder[bot]` and in CI 
    - Zero touched paths (old or new) match any `forbid` glob.
 2. **Unapproved surface expansion:**
    - Flags new runtime/dev dependencies in `pyproject.toml` / `package.json`, new CLI subcommands/flags, or new public exported symbols unless explicitly declared in the contract metadata.
-3. **Contract freshness & comment absorption:**
-   - When given issue metadata (`--issue-state` or GitHub API metadata), verifies `contract.updated_at < go_applied_at` and fails if any maintainer comment was posted after `contract.updated_at` without producing `vN+1`.
+3. **Contract freshness & edit/comment absorption:**
+   - When given issue metadata (`--issue-state` or GitHub API metadata), verifies `contract.updated_at < go_applied_at`, confirms the latest `go` `labeled` event actor is `<OWNER_LOGIN>`, verifies embedded `source_sha256` matches the canonical hash of live issue title/body + maintainer comments, and fails if any maintainer edit or comment occurred without producing `vN+1`.
 4. **Per-issue proof files (`verification/intent/<N>.toml`) & flow-split feature maps:**
    - Stores issue-scoped intent/outcome proof declarations in `verification/intent/<N>.toml` rather than appending to shared files.
    - Splits monolithic `verification/feature_map.yaml` into per-flow files (e.g., `verification/flows/<flow>.yaml`) so parallel or sequential agent PRs never collide on `pyproject.toml` or `verification/feature_map.yaml`.
@@ -57,7 +57,7 @@ Deterministic diff-vs-contract verifier run locally by `builder[bot]` and in CI 
 ```toml
 issue = 53
 contract_version = 1
-contract_sha256 = "<sha256-of-frozen-contract>"
+contract_sha256 = "<sha256-of-canonical-lf-normalized-frozen-contract-comment-body>"
 
 [scope]
 touches = ["PIPELINE.md", "pipelines/**", "tools/github-bots/**", "tests/test_github_bots*.py"]
@@ -93,7 +93,7 @@ Read-only preflight auditor that verifies a repository and host environment sati
 
 | Category | Verified Conditions |
 | :--- | :--- |
-| **Repository rulesets** | `main` ruleset requires PRs, admin-only bypass, required CI checks, **Require review from Code Owners** + human-only approval/merge enforcement (preventing `builder[bot]` self-merge), stale-approval dismissal, conversation resolution, and blocks force-push/deletion; containment ruleset targets `~ALL` excluding `refs/heads/agent/**` restricting creations/updates/deletions with admin-only bypass; human-only `CODEOWNERS` covers `.github/**`, `pyproject.toml`, `tach.toml`, `slop-guard.toml`, `verification/**`, and `CODEOWNERS`. |
+| **Repository rulesets** | `main` ruleset requires PRs, admin-only bypass, required CI checks, **Require review from Code Owners** + human-only approval/merge enforcement (preventing `builder[bot]` self-merge), stale-approval dismissal, conversation resolution, and blocks force-push/deletion; containment ruleset targets `~ALL` excluding `refs/heads/agent/**` and `~DEFAULT_BRANCH` (since `main` is already protected by Ruleset 1) restricting creations/updates/deletions with admin-only bypass; human-only `CODEOWNERS` requires catch-all `* @<OWNER_LOGIN>` (covering every file, including `.github/**`, `pyproject.toml`, `tach.toml`, `slop-guard.toml`, `verification/**`, and `CODEOWNERS`, with zero bot accounts). |
 | **Bot GitHub App permissions** | Live `GET /app` audit confirms `reporter` has `issues: write` + `metadata: read` only; `builder` has **no `issues: write`** and **no `workflows: write`**; `reviewer` has **`contents: read`**. |
 | **Label taxonomy & webhooks** | Exactly the 3 v2 labels (`go`, `no-agent`, `bot-found`) exist (warns on leftover v1 labels); all 6 physical T3 webhook tasks (covering the 5 logical signals: `1a`, `1b`, `2`, `3`, `4`, `5`) + daily `fixed_time` sweep are registered with HMAC secrets, same-repo/author trust filters, and strict sender allowlists. |
 | **Ambient credential isolation** | `~/.config/agent-bots` and `~/.cache/agent-bots` are `0700`, `bots.json` and `*.pem` are `0600`; verifies worker shell/environment does not expose ambient `~/.config/gh` or personal tokens to `builder`/`reviewer`/`reporter` invocations. |

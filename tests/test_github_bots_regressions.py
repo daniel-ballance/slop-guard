@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import errno
 import html
 import http.client
 import importlib.machinery
 import importlib.util
+import inspect
 import json
 import os
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -142,24 +145,16 @@ def _write_fake_env_cli(path: Path) -> None:
         "    'git_committer_name': os.environ.get('GIT_COMMITTER_NAME'),\n"
         "    'git_author_email': os.environ.get('GIT_AUTHOR_EMAIL'),\n"
         "    'git_committer_email': os.environ.get('GIT_COMMITTER_EMAIL'),\n"
+        "    'git_ssh_command': os.environ.get('GIT_SSH_COMMAND'),\n"
+        "    'git_ssh': os.environ.get('GIT_SSH'),\n"
+        "    'ssh_auth_sock': os.environ.get('SSH_AUTH_SOCK'),\n"
         "}))\n",
         encoding="utf-8",
     )
     path.chmod(0o755)
 
 
-def _setup_isolated_cli_env(
-    tmp_path: Path, cli_name: str, port: int
-) -> tuple[Path, dict[str, str]]:
-    priv = _generate_rsa_key(tmp_path)
-    cfg_dir, cache_dir = tmp_path / "config", tmp_path / "cache"
-    ambient_gh, fake_bin = tmp_path / "ambient-gh", tmp_path / "bin"
-    for directory in (cfg_dir, cache_dir, ambient_gh, fake_bin):
-        directory.mkdir(mode=0o700)
-    (ambient_gh / "hosts.yml").write_text(
-        "github.com:\n  oauth_token: ghp_leak\n", encoding="utf-8"
-    )
-    _write_fake_env_cli(fake_bin / cli_name)
+def _write_builder_bots_json(cfg_dir: Path, priv: Path) -> None:
     bots_json = cfg_dir / "bots.json"
     bots_json.write_text(
         json.dumps(
@@ -176,6 +171,21 @@ def _setup_isolated_cli_env(
         encoding="utf-8",
     )
     bots_json.chmod(0o600)
+
+
+def _setup_isolated_cli_env(
+    tmp_path: Path, cli_name: str, port: int
+) -> tuple[Path, dict[str, str]]:
+    priv = _generate_rsa_key(tmp_path)
+    cfg_dir, cache_dir = tmp_path / "config", tmp_path / "cache"
+    ambient_gh, fake_bin = tmp_path / "ambient-gh", tmp_path / "bin"
+    for directory in (cfg_dir, cache_dir, ambient_gh, fake_bin):
+        directory.mkdir(mode=0o700)
+    (ambient_gh / "hosts.yml").write_text(
+        "github.com:\n  oauth_token: ghp_leak\n", encoding="utf-8"
+    )
+    _write_fake_env_cli(fake_bin / cli_name)
+    _write_builder_bots_json(cfg_dir, priv)
     env = {
         **os.environ,
         "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
@@ -187,6 +197,9 @@ def _setup_isolated_cli_env(
         "GITHUB_TOKEN": "ghp_ambient_leak",
         "GH_ENTERPRISE_TOKEN": "ghp_ambient_ghe",
         "GITHUB_ENTERPRISE_TOKEN": "ghp_ambient_github_ghe",
+        "GIT_SSH": "/usr/bin/ssh",
+        "GIT_SSH_COMMAND": f"ssh -i {tmp_path / 'personal_key'}",
+        "SSH_AUTH_SOCK": str(tmp_path / "personal-ssh-agent.sock"),
     }
     return ambient_gh, env
 
@@ -367,10 +380,59 @@ def test_bot_token_git_isolates_config_dir_and_strips_ambient_tokens(tmp_path: P
         )
         assert "credential.helper=" in observed["argv"]
         assert any("--git-credential builder" in arg for arg in observed["argv"])
+        assert "core.sshCommand=false" in observed["argv"]
+        assert observed["git_ssh_command"] == "false"
+        assert observed["git_ssh"] is None
+        assert observed["ssh_auth_sock"] is None
         assert observed["argv"][-1] == "status"
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_bot_token_git_blocks_ssh_remote_transport(tmp_path: Path) -> None:
+    priv = _generate_rsa_key(tmp_path)
+    cfg_dir = tmp_path / "config"
+    cache_dir = tmp_path / "cache"
+    fake_bin = tmp_path / "bin"
+    for directory in (cfg_dir, cache_dir, fake_bin):
+        directory.mkdir(mode=0o700)
+    marker = tmp_path / "ssh_was_invoked"
+    fake_ssh = fake_bin / "ssh"
+    fake_ssh.write_text(
+        f"#!{sys.executable}\n"
+        "from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text('leaked', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    fake_ssh.chmod(0o755)
+    _write_builder_bots_json(cfg_dir, priv)
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+        "AGENT_BOTS_CONFIG_DIR": str(cfg_dir),
+        "AGENT_BOTS_CACHE_DIR": str(cache_dir),
+        "GIT_SSH": str(fake_ssh),
+        "GIT_SSH_COMMAND": str(fake_ssh),
+        "SSH_AUTH_SOCK": str(tmp_path / "personal-ssh-agent.sock"),
+    }
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(BOT_TOKEN_SCRIPT),
+            "--git",
+            "builder",
+            "--",
+            "ls-remote",
+            "git@example.invalid:acme/repo.git",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert not marker.exists()
 
 
 def test_bot_setup_loopback_defaults_to_localhost_and_warns_on_raw_ip(
@@ -474,3 +536,58 @@ def test_bot_setup_callback_converts_manifest_rotates_nonce_and_rejects_replay(
         server.server_close()
         api_server.shutdown()
         api_server.server_close()
+
+
+def _ipv6_loopback_available() -> bool:
+    if not socket.has_ipv6:
+        return False
+    probe = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    try:
+        probe.bind(("::1", 0))
+    except OSError as exc:
+        if exc.errno in {errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL, errno.EPERM}:
+            return False
+        raise
+    finally:
+        probe.close()
+    return True
+
+
+def test_bot_setup_ipv6_loopback_bind_starts_and_serves_index(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir(mode=0o700)
+    monkeypatch.setenv("AGENT_BOTS_CONFIG_DIR", str(cfg_dir))
+    mod = _load_script("gh_bot_setup_ipv6_test", BOT_SETUP_SCRIPT)
+
+    assert "nonce" not in inspect.signature(mod.build_manifest).parameters
+    assert mod._address_family_for_bind("::1") == socket.AF_INET6
+    assert mod._address_family_for_bind("[::1]") == socket.AF_INET6
+    assert mod._address_family_for_bind("127.0.0.1") == socket.AF_INET
+
+    if not _ipv6_loopback_available():
+        return
+
+    server = mod.create_server(
+        prefix="acme-bot",
+        bind="::1",
+        callback_host="localhost",
+        port=0,
+    )
+    assert server.address_family == socket.AF_INET6
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("::1", port, timeout=5)
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8")
+        assert resp.status == 200
+        assert f"http://localhost:{port}/callback/builder" in body
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
