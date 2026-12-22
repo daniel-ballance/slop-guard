@@ -541,15 +541,13 @@ def test_bot_setup_callback_converts_manifest_rotates_nonce_and_rejects_replay(
 def _ipv6_loopback_available() -> bool:
     if not socket.has_ipv6:
         return False
-    probe = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
     try:
-        probe.bind(("::1", 0))
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
     except OSError as exc:
         if exc.errno in {errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL, errno.EPERM}:
             return False
         raise
-    finally:
-        probe.close()
     return True
 
 
