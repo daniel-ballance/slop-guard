@@ -18,6 +18,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 import urllib.error
@@ -87,14 +88,20 @@ def _mint_jwt(app_id: str, private_key_path: Path) -> str:
     return f"{header}.{payload}.{_b64url(proc.stdout)}"
 
 
-def _api_request(method: str, path: str, bearer: str, body: dict[str, object] | None = None) -> Any:
+def _api_request(
+    method: str,
+    path: str,
+    bearer: str | None = None,
+    body: dict[str, object] | None = None,
+) -> Any:
     data = json.dumps(body).encode() if body is not None else None
     headers = {
         "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {bearer}",
         "X-GitHub-Api-Version": API_VERSION,
         "User-Agent": "gh-bot-token/2.0",
     }
+    if bearer:
+        headers["Authorization"] = f"Bearer {bearer}"
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{API_BASE}{path}", data=data, headers=headers, method=method)
@@ -176,7 +183,7 @@ def _discover_data(app_id: str, key_path: Path) -> dict[str, Any]:
     bot_login = f"{slug}[bot]" if slug else ""
     bot_user: Any = {}
     if bot_login:
-        bot_user = _api_request("GET", f"/users/{urllib.parse.quote(bot_login, safe='')}", jwt_token)
+        bot_user = _api_request("GET", f"/users/{urllib.parse.quote(bot_login, safe='')}", bearer=None)
     bot_id = bot_user.get("id") if isinstance(bot_user, dict) else None
     return {
         "app_id": str(app_info.get("id", app_id)),
@@ -272,24 +279,38 @@ def _run_git(persona_name: str, git_args: list[str]) -> int:
     persona = _get_persona(persona_name)
     helper_bin = shlex.quote(str(Path(__file__).resolve()))
     helper_cmd = f"!{helper_bin} --git-credential {shlex.quote(persona_name)}"
-    env = os.environ.copy()
     git_name, git_email = _resolve_git_identity(persona)
-    if git_name:
-        env["GIT_AUTHOR_NAME"] = git_name
-        env["GIT_COMMITTER_NAME"] = git_name
-    if git_email:
-        env["GIT_AUTHOR_EMAIL"] = git_email
-        env["GIT_COMMITTER_EMAIL"] = git_email
     cmd = [
         "git",
         "-c",
         "credential.helper=",
         "-c",
         f"credential.helper={helper_cmd}",
+        "-c",
+        "core.sshCommand=false",
         *git_args,
     ]
-    proc = subprocess.run(cmd, env=env, check=False)
-    return proc.returncode
+    with tempfile.TemporaryDirectory(prefix="gh-bot-config-") as tmp_gh_dir:
+        env = os.environ.copy()
+        env["GH_CONFIG_DIR"] = tmp_gh_dir
+        env["GIT_SSH_COMMAND"] = "false"
+        for ambient_key in (
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GIT_SSH",
+            "SSH_AUTH_SOCK",
+        ):
+            env.pop(ambient_key, None)
+        if git_name:
+            env["GIT_AUTHOR_NAME"] = git_name
+            env["GIT_COMMITTER_NAME"] = git_name
+        if git_email:
+            env["GIT_AUTHOR_EMAIL"] = git_email
+            env["GIT_COMMITTER_EMAIL"] = git_email
+        proc = subprocess.run(cmd, env=env, check=False)
+        return proc.returncode
 
 
 def _validate_private_key(pem_path: Path) -> Path:
@@ -503,8 +524,8 @@ def _print_usage(stream: Any) -> None:
     print(
         "Usage:\n"
         "  gh-bot-token <persona>                               Print installation token\n"
-        "  gh-bot-token --gh <persona> [--] <gh args...>        Run gh CLI with persona token\n"
-        "  gh-bot-token --git <persona> [--] <git args...>      Run git with persona credential helper & identity\n"
+        "  gh-bot-token --gh <persona> [--] <gh args...>        Run gh CLI with persona token and isolated GH_CONFIG_DIR\n"
+        "  gh-bot-token --git <persona> [--] <git args...>      Run git with persona credential helper, identity & isolated GH env\n"
         "  gh-bot-token --git-credential <persona> <op>         Git credential helper (get|store|erase)\n"
         "  gh-bot-token --git-env <persona>                     Print shell-safe GIT_AUTHOR/COMMITTER exports\n"
         "  gh-bot-token --discover <app_id> <pem_path>          Discover installation_id & bot metadata\n"
@@ -567,10 +588,14 @@ def main(argv: list[str]) -> int:
         if not gh_args:
             raise SystemExit("Usage: gh-bot-token --gh <persona> [--] <gh args...>")
         token = _get_token(persona_name, _get_persona(persona_name))
-        env = os.environ.copy()
-        env["GH_TOKEN"] = token
-        proc = subprocess.run(["gh", *gh_args], env=env, check=False)
-        return proc.returncode
+        with tempfile.TemporaryDirectory(prefix="gh-bot-config-") as tmp_gh_dir:
+            env = os.environ.copy()
+            env["GH_CONFIG_DIR"] = tmp_gh_dir
+            env["GH_TOKEN"] = token
+            for ambient_key in ("GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+                env.pop(ambient_key, None)
+            proc = subprocess.run(["gh", *gh_args], env=env, check=False)
+            return proc.returncode
 
     if cmd.startswith("-"):
         raise SystemExit(f"Unknown option: {cmd}. Run `gh-bot-token --help` for usage.")

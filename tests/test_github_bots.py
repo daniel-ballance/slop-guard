@@ -61,10 +61,22 @@ def test_bot_setup_dry_run_enforces_least_privilege_manifests() -> None:
 
     assert manifests["builder"]["name"] == "acme-bot-builder"
     assert manifests["builder"]["public"] is False
-    assert manifests["builder"]["hook_attributes"] == {"active": False}
-    assert manifests["builder"]["default_permissions"]["contents"] == "write"
-    assert manifests["builder"]["default_permissions"]["pull_requests"] == "write"
-    assert manifests["builder"]["default_permissions"]["issues"] == "write"
+    assert manifests["builder"]["default_permissions"] == {
+        "contents": "write",
+        "pull_requests": "write",
+        "checks": "read",
+        "actions": "read",
+        "metadata": "read",
+    }
+    assert "issues" not in manifests["builder"]["default_permissions"]
+    assert "workflows" not in manifests["builder"]["default_permissions"]
+    for role in ("builder", "reviewer", "reporter"):
+        hook = manifests[role]["hook_attributes"]
+        assert hook["active"] is False
+        assert isinstance(hook.get("url"), str)
+        assert hook["url"].startswith("https://")
+        assert "?" not in manifests[role]["redirect_url"]
+        assert "state=" not in manifests[role]["redirect_url"]
 
     assert manifests["reviewer"]["default_permissions"]["contents"] == "read"
     assert manifests["reviewer"]["default_permissions"]["pull_requests"] == "write"
