@@ -2,7 +2,7 @@
 
 Concrete Part 2 setup guide accompanying [`PIPELINE.md`](../../PIPELINE.md) for running Pipeline v2 across GitHub repositories hosted on a single T3 Code machine connected via **T3 Connect**.
 
-- **5 Webhooks + Daily Sweep:** [`webhooks.md`](./webhooks.md)
+- **Webhooks (5 Signals / 6 T3 Tasks) + Daily Sweep:** [`webhooks.md`](./webhooks.md)
 - **Deterministic State-Reconciler & Templates:** [`reconciler.md`](./reconciler.md)
 - **Planned CLI Spec (`intent lint`/`check`, `pipeline doctor`):** [`../ROADMAP.md`](../ROADMAP.md)
 
@@ -16,7 +16,7 @@ Pipeline v2 removes v1's single-account and polling workarounds in favor of leas
 | :--- | :--- |
 | Single-account `COMMENT`-only reviews (`HTTP 422` self-review block) | Separate `builder[bot]` and `reviewer[bot]` GitHub Apps issuing native `APPROVE` / `REQUEST_CHANGES` reviews |
 | Verdict & workflow labels (`agent:review`, `agent:changes-requested`, `human:review`, `needs-decision`, `needs-info`) | Native GitHub events (`workflow_run.completed`, `pull_request_review`, PR review requests, issue assignment) + 3 labels (`go`, `no-agent`, `bot-found`) |
-| SHA marker comments (`<!-- pr-review-panel:round=N sha=... -->`) | Canonical PR review state + `(git patch-id, contract_hash)` rebase-aware review cache |
+| SHA marker comments (`<!-- pr-review-panel:round=N sha=... -->`) | Canonical PR review state + `(git patch-id --verbatim, contract_sha256)` rebase-aware review cache |
 | Long-lived `watch_pull_request(until="merged")` author threads | Event-driven stateless reconciler runs woken by webhooks + daily sweep |
 | Thread-to-thread `t3_thread_send` handoffs | Tracker state as single source of truth; every run reads canonical GitHub state and auto-settles |
 
@@ -105,15 +105,17 @@ Bot workers must never inherit or fall back to the human maintainer's personal G
 
 - **Automatic `GH_CONFIG_DIR` isolation:** `gh-bot-token --gh <persona> -- <args...>` spawns `gh` with a fresh temporary `GH_CONFIG_DIR`, sets `GH_TOKEN` to the short-lived installation token, and unsets `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, and `GITHUB_ENTERPRISE_TOKEN`.
 
-- **Defense-in-depth for direct CLI invocations:** Any pipeline prompt or shell wrapper calling `gh` directly must also export an empty temporary `GH_CONFIG_DIR`:
+- **Defense-in-depth for direct CLI invocations:** Any pipeline prompt or shell wrapper calling `gh` directly (rather than `gh-bot-token --gh`) must export an empty temporary `GH_CONFIG_DIR`, unset ambient token env vars, and pass a freshly minted persona token:
 
   ```bash
   tmp_gh=$(mktemp -d)
   trap 'rm -rf "$tmp_gh"' EXIT
-  GH_CONFIG_DIR="$tmp_gh" gh-bot-token --gh builder -- pr view 53 --repo owner/repo
+  env -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN \
+    GH_CONFIG_DIR="$tmp_gh" GH_TOKEN="$(gh-bot-token builder)" \
+    gh pr view 53 --repo owner/repo
   ```
 
-- **Git identity & credential isolation:** Always use `gh-bot-token --git builder -- <args...>` so git uses an ephemeral credential helper scoped strictly to `github.com` and commits as `<slug>[bot]` (`<id>+<slug>[bot]@users.noreply.github.com`) without persisting tokens in `.git/config`.
+- **Git identity & credential isolation:** Always use `gh-bot-token --git builder -- <args...>` so git uses an ephemeral credential helper scoped strictly to `github.com`, isolates `GH_CONFIG_DIR` to a temporary directory, strips ambient GitHub token env vars (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`), and commits as `<slug>[bot]` (`<id>+<slug>[bot]@users.noreply.github.com`) without persisting tokens in `.git/config`.
 
 - **Tooling & OS boundaries:** Do not expose personal T3 GitHub write tools or `t3_pending_request` to pipeline worker prompts. As the long-term OS boundary, run the T3 pipeline worker daemon under a dedicated Unix service user that has zero read access to the maintainer's `~/.config/gh`, SSH keys, or personal git credentials.
 
@@ -123,15 +125,17 @@ Bot workers must never inherit or fall back to the human maintainer's personal G
 
 Enforce containment on GitHub itself so a compromised or buggy builder cannot bypass guardrails:
 
-1. **Protect `main` (Admin-only):**
-   - Require pull requests before merging (no direct pushes to `main`; bypass restricted to repository admins only).
+1. **Protect `main` (Admin-only & Human Merge Gate):**
+   - Require pull requests before merging (no direct pushes to `main`; bypass restricted to repository admins only—never add `builder[bot]` or `reviewer[bot]`).
+   - **Prevent `builder[bot]` self-merge & enforce human approval:** Enable **Require a pull request before merging** with at least 1 approving review, **Dismiss stale pull request approvals when new commits are pushed**, and **Require review from Code Owners** (with human maintainers—never bot accounts—listed in `CODEOWNERS`, e.g., `* @<OWNER_LOGIN>` or explicit path ownership). Because `reviewer[bot]` is not a Code Owner and `builder[bot]` cannot bypass the ruleset, `builder[bot]` (`contents: write` + `pull_requests: write`) cannot merge its own green PR even after `reviewer[bot]` posts `APPROVE`.
    - Require all CI status checks (including `slop-guard` static ratchet, verification evidence reconciliation, and test suites) to pass on the exact head commit.
    - Require conversation resolution and block force-pushes and branch deletion.
-2. **Restrict agent branches (`agent/**`):**
-   - Configure a branch ruleset covering `agent/**` allowing `builder[bot]` to create and update `agent/**` branches while blocking pushes to non-`agent/**` branches.
-   - Because `builder[bot]` lacks `workflows: write`, GitHub rejects any push touching `.github/workflows/**`.
-3. **Protect guardrails with `CODEOWNERS`:**
-   - Assign maintainer ownership to `.github/**`, `pyproject.toml`, `tach.toml`, `slop-guard.toml`, `verification/**`, and `CODEOWNERS` itself so policy changes require explicit human review at merge time.
+2. **Contain `builder[bot]` to `agent/**` (`~ALL` excluding `refs/heads/agent/**`):**
+   - A ruleset targeting `agent/**` cannot block pushes to other branches. Instead, create a branch ruleset targeting **`~ALL`** with exclusion **`refs/heads/agent/**`**, enable **Restrict creations**, **Restrict updates**, and **Restrict deletions**, and allow bypass for **Repository admins only** (never `builder[bot]`). GitHub then rejects any `builder[bot]` branch creation, push, or deletion outside `agent/**`.
+   - Because `builder[bot]` also lacks `workflows: write`, GitHub rejects any push touching `.github/workflows/**` even on `agent/**`.
+3. **Protect guardrails with enforced `CODEOWNERS`:**
+   - Assign human maintainer ownership to `*` (or at minimum `.github/**`, `pyproject.toml`, `tach.toml`, `slop-guard.toml`, `verification/**`, and `CODEOWNERS` itself).
+   - `CODEOWNERS` alone only *requests* review; enforcement requires **Require review from Code Owners** enabled in the `main` ruleset above.
 
 ---
 

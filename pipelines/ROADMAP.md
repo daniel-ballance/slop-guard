@@ -37,13 +37,14 @@ Deterministic diff-vs-contract verifier run locally by `builder[bot]` and in CI 
 
 ### Checks Enforced
 
-1. **Path containment (`touches` / `forbid`):**
-   - Every file changed in `git diff --name-only <base>...HEAD` matches at least one `touches` glob (or repo-configured always-allowed paths).
-   - Zero changed files match any `forbid` glob.
+1. **Rename-aware path containment (`touches` / `forbid`):**
+   - Inspects `git diff --name-status <base>...HEAD` and checks **both** the old and new paths on every rename/copy (`R*`/`C*`) entry so renaming a file out of a forbidden path cannot bypass containment.
+   - Every touched path (including both endpoints of renames/copies) matches at least one `touches` glob (or repo-configured always-allowed paths).
+   - Zero touched paths (old or new) match any `forbid` glob.
 2. **Unapproved surface expansion:**
    - Flags new runtime/dev dependencies in `pyproject.toml` / `package.json`, new CLI subcommands/flags, or new public exported symbols unless explicitly declared in the contract metadata.
 3. **Contract freshness & comment absorption:**
-   - When given issue metadata (`--issue-json` or GitHub API metadata), verifies `contract.updated_at < go_applied_at` and fails if any maintainer comment was posted after `contract.updated_at` without producing `vN+1`.
+   - When given issue metadata (`--issue-state` or GitHub API metadata), verifies `contract.updated_at < go_applied_at` and fails if any maintainer comment was posted after `contract.updated_at` without producing `vN+1`.
 4. **Per-issue proof files (`verification/intent/<N>.toml`) & flow-split feature maps:**
    - Stores issue-scoped intent/outcome proof declarations in `verification/intent/<N>.toml` rather than appending to shared files.
    - Splits monolithic `verification/feature_map.yaml` into per-flow files (e.g., `verification/flows/<flow>.yaml`) so parallel or sequential agent PRs never collide on `pyproject.toml` or `verification/feature_map.yaml`.
@@ -92,9 +93,9 @@ Read-only preflight auditor that verifies a repository and host environment sati
 
 | Category | Verified Conditions |
 | :--- | :--- |
-| **Repository rulesets** | `main` requires PRs, admin-only bypass, required CI checks, and blocks force-push/deletion; `agent/**` branch rule restricts `builder[bot]` writes to `agent/**`; `CODEOWNERS` covers `.github/**`, `pyproject.toml`, `tach.toml`, and `verification/**`. |
+| **Repository rulesets** | `main` ruleset requires PRs, admin-only bypass, required CI checks, **Require review from Code Owners** + human-only approval/merge enforcement (preventing `builder[bot]` self-merge), stale-approval dismissal, conversation resolution, and blocks force-push/deletion; containment ruleset targets `~ALL` excluding `refs/heads/agent/**` restricting creations/updates/deletions with admin-only bypass; human-only `CODEOWNERS` covers `.github/**`, `pyproject.toml`, `tach.toml`, `slop-guard.toml`, `verification/**`, and `CODEOWNERS`. |
 | **Bot GitHub App permissions** | Live `GET /app` audit confirms `reporter` has `issues: write` + `metadata: read` only; `builder` has **no `issues: write`** and **no `workflows: write`**; `reviewer` has **`contents: read`**. |
-| **Label taxonomy & webhooks** | Exactly the 3 v2 labels (`go`, `no-agent`, `bot-found`) exist (warns on leftover v1 labels); all 5 webhook hooks + daily sweep are registered with HMAC secrets and strict sender allowlists. |
+| **Label taxonomy & webhooks** | Exactly the 3 v2 labels (`go`, `no-agent`, `bot-found`) exist (warns on leftover v1 labels); all 6 physical T3 webhook tasks (covering the 5 logical signals: `1a`, `1b`, `2`, `3`, `4`, `5`) + daily `fixed_time` sweep are registered with HMAC secrets, same-repo/author trust filters, and strict sender allowlists. |
 | **Ambient credential isolation** | `~/.config/agent-bots` and `~/.cache/agent-bots` are `0700`, `bots.json` and `*.pem` are `0600`; verifies worker shell/environment does not expose ambient `~/.config/gh` or personal tokens to `builder`/`reviewer`/`reporter` invocations. |
 
 ### Proposed CLI Interface

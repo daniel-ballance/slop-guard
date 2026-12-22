@@ -52,11 +52,11 @@ Pipeline v2 replaces polling loops, long-lived PR watcher threads, and verdict-l
                                 │
                                 ▼
   [3. Evidence Ready] (CI workflow completed on `agent/*`)
-     ├─ CI Red   ──► Reviewer posts `CHANGES_REQUESTED` (unified fix queue)
-     └─ CI Green ──► Rebase cache hit (`patch-id` + contract hash)?
+     ├─ CI Red   ──► Reviewer submits `REQUEST_CHANGES` (unified fix queue)
+     └─ CI Green ──► Rebase cache hit (`patch-id --verbatim` + contract hash)?
                        ├─ Yes ──► Reuse sign-off ──► Builder marks Ready
                        └─ No  ──► Blind Readback + Review Panel
-                                    ├─ Blockers ──► `CHANGES_REQUESTED`
+                                    ├─ Blockers ──► `REQUEST_CHANGES`
                                     └─ Clean    ──► `APPROVE` + Intent Proof Card
                                                     + request maintainer review
                                                     ──► Builder marks Ready
@@ -71,7 +71,7 @@ Pipeline v2 replaces polling loops, long-lived PR watcher threads, and verdict-l
 | :--- | :--- | :--- |
 | **1. Intent changed** | Issue opened/edited or maintainer comments on issue (not `no-agent` / `bot-found` on initial open) | Read-only reviewer drafts or revises Intent Contract (`vN+1`) and assigns issue to maintainer. |
 | **2. Intent authorized** | Maintainer applies `go` (or removes `go` to revoke) | If `go` applied and no active `agent/*` PR exists, launch builder from the frozen contract; if a PR is already active, leave queued. If `go` removed, halt at next checkpoint. |
-| **3. Evidence ready** | CI workflow completes on an `agent/*` PR head SHA | **Green:** check rebase-aware review cache; if uncached, run Blind Readback + Review Panel. **Red:** post `CHANGES_REQUESTED` into the unified fix queue (within the 3-round cap, else escalate). |
+| **3. Evidence ready** | CI workflow completes on an `agent/*` PR head SHA | **Green:** check rebase-aware review cache; if uncached, run Blind Readback + Review Panel. **Red:** submit `REQUEST_CHANGES` (state: `CHANGES_REQUESTED`) into the unified fix queue (within the 3-round cap, else escalate). |
 | **4. Changes requested** | Native `CHANGES_REQUESTED` review from reviewer persona or maintainer | If rounds since maintainer's last action `< 3`, wake builder on the same PR to fix, re-verify, and push. At `>= 3`, escalate to maintainer. |
 | **5. Slot free** | Active `agent/*` PR is closed | **Merged:** start the next queued `go` issue (oldest eligible first). **Closed unmerged:** strip `go` so the rejected build does not automatically restart. |
 
@@ -81,7 +81,7 @@ Pipeline v2 replaces polling loops, long-lived PR watcher threads, and verdict-l
 
 Before any code is written, an independent read-only reviewer translates the issue into a concise, mobile-scannable **Intent Contract** posted on the issue:
 
-```markdown
+````markdown
 ### Intent Contract
 
 **You said**
@@ -119,13 +119,13 @@ source_sha256: "<hash of canonical issue + maintainer comments>"
 
 </details>
 <!-- intent-contract:v1 issue=53 -->
-```
+````
 
 Contract lifecycle rules:
 
 - **Mobile-first brevity:** Keep the visible prose at **`<=90` words** and **`A1..A5`** concrete outcomes. Capture sensible defaults under `I'm assuming` so the maintainer can approve with a single `go` tap instead of typing answers on mobile.
 - **Frozen boundary:** Once `go` is applied, the builder receives **only the frozen Intent Contract** (and repository code/docs)—never raw public issue text or third-party comments.
-- **Revisions invalidate authorization:** Any new maintainer comment on the issue triggers Signal 1 to draft `vN+1` and requires a fresh `go` (contract `updated_at` must precede `go` authorization). Removing `go` revokes build authorization at the next checkpoint.
+- **Revisions invalidate authorization:** Any new maintainer comment on the issue (even if an `agent/*` PR is already open) triggers Signal 1 to draft `vN+1`, clears stale `go`, pauses automated PR transitions, and requires a fresh `go` (contract `updated_at` must precede `go` authorization). Removing `go` revokes build authorization at the next checkpoint.
 
 ---
 
@@ -151,15 +151,16 @@ Deterministic tests prove *what passes*, not whether the diff matches what the m
 1. **Blind Readback Reviewer (fresh context, read-only):** Reads **only the git diff**—never the builder's PR title, PR description, commit messages, or Intent Contract—and writes **3 plain-language lines** describing what the diff actually changes.
 2. **Parallel Code Audit (fresh contexts, read-only):** Independent reviewers audit architecture, security, guardrail/policy compliance, edge cases, and regression/negative test rigor with exact `path:line` citations.
 3. **Judge Synthesis:** Compares the Blind Readback against `You said` and the frozen Intent Contract (`Will do` / `Won't do`), verifies every cited finding directly against the checked-out code, drops false positives and minor nits, and emits either:
-   - **`CHANGES_REQUESTED`:** Inline blocker findings on the PR.
-   - **`APPROVE` + 6-Line Intent Proof Card:** Concise mobile-scannable summary posted directly on the PR (`Blind readback`, `Contract coverage A1..An`, `Policy & CI`, `Follow-ups filed`).
+   - **`REQUEST_CHANGES` (review state `CHANGES_REQUESTED`):** Inline blocker findings on the PR.
+   - **`APPROVE` + 6-Line Intent Proof Card:** Concise mobile-scannable summary posted directly on the PR (`Blind readback`, `Contract coverage A1..An`, `Policy & CI`, `Follow-ups filed`) with a machine-readable footer persisting the full cache key.
 
 ### Rebase-Aware Review Caching
 
-Clean rebases onto an updated `main` change commit SHAs without changing patch semantics. Key the panel's approval record on `(git patch-id, intent_contract_hash)`:
+Clean rebases onto an updated `main` change commit SHAs without changing patch semantics. Key the panel's approval record on `(git patch-id --verbatim, contract_sha256)`—**never** `git patch-id --stable`, which strips whitespace including Python indentation and string-literal spaces:
 
-- If a PR is rebased cleanly onto `main` and CI finishes green on the new head SHA with an identical `(patch-id, contract_hash)`, reuse the existing panel sign-off instead of burning a redundant multi-model review pass.
-- Any code edit, conflict resolution that alters the patch, or contract revision changes the key and triggers a fresh Blind Readback + Review Panel.
+- Persist the full `patch_id` and full `contract_sha256` in a machine-readable footer on the `APPROVE` review so stateless runs can match it exactly.
+- If a PR is rebased cleanly onto `main` (verified clean rebase with no patch alterations) and CI finishes green on the new head SHA with an identical `(patch_id, contract_sha256)`, reuse the existing panel sign-off instead of burning a redundant multi-model review pass.
+- Any code or whitespace edit, conflict resolution that alters the patch, or contract revision changes the key and triggers a fresh Blind Readback + Review Panel.
 
 ---
 
@@ -212,6 +213,6 @@ All six remaining v1 workflow labels are replaced by native tracker state and ev
 ## Reference Implementation & Roadmap
 
 - **Part 2 — T3 Code + GitHub Reference Guide:** [`pipelines/t3-github/README.md`](./pipelines/t3-github/README.md) covers the 3-label setup, Tailscale MagicDNS mobile onboarding wizard, ambient credential isolation, repository rulesets, Hybrid Mobile Cockpit, cross-model roster, and thin repo-local skills.
-  - **5 Webhooks + Daily Sweep:** [`pipelines/t3-github/webhooks.md`](./pipelines/t3-github/webhooks.md)
+  - **Webhooks (5 Signals / 6 T3 Tasks) + Daily Sweep:** [`pipelines/t3-github/webhooks.md`](./pipelines/t3-github/webhooks.md)
   - **Deterministic Reconciler & Templates:** [`pipelines/t3-github/reconciler.md`](./pipelines/t3-github/reconciler.md)
 - **Intent & Doctor CLI Roadmap:** [`pipelines/ROADMAP.md`](./pipelines/ROADMAP.md) specifies the planned `slop-guard intent lint`, `slop-guard intent check`, per-issue proof files (`verification/intent/<N>.toml`), flow-split feature maps, and `pipeline doctor` checks.

@@ -279,14 +279,7 @@ def _run_git(persona_name: str, git_args: list[str]) -> int:
     persona = _get_persona(persona_name)
     helper_bin = shlex.quote(str(Path(__file__).resolve()))
     helper_cmd = f"!{helper_bin} --git-credential {shlex.quote(persona_name)}"
-    env = os.environ.copy()
     git_name, git_email = _resolve_git_identity(persona)
-    if git_name:
-        env["GIT_AUTHOR_NAME"] = git_name
-        env["GIT_COMMITTER_NAME"] = git_name
-    if git_email:
-        env["GIT_AUTHOR_EMAIL"] = git_email
-        env["GIT_COMMITTER_EMAIL"] = git_email
     cmd = [
         "git",
         "-c",
@@ -295,8 +288,24 @@ def _run_git(persona_name: str, git_args: list[str]) -> int:
         f"credential.helper={helper_cmd}",
         *git_args,
     ]
-    proc = subprocess.run(cmd, env=env, check=False)
-    return proc.returncode
+    with tempfile.TemporaryDirectory(prefix="gh-bot-config-") as tmp_gh_dir:
+        env = os.environ.copy()
+        env["GH_CONFIG_DIR"] = tmp_gh_dir
+        for ambient_key in (
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        ):
+            env.pop(ambient_key, None)
+        if git_name:
+            env["GIT_AUTHOR_NAME"] = git_name
+            env["GIT_COMMITTER_NAME"] = git_name
+        if git_email:
+            env["GIT_AUTHOR_EMAIL"] = git_email
+            env["GIT_COMMITTER_EMAIL"] = git_email
+        proc = subprocess.run(cmd, env=env, check=False)
+        return proc.returncode
 
 
 def _validate_private_key(pem_path: Path) -> Path:
@@ -511,7 +520,7 @@ def _print_usage(stream: Any) -> None:
         "Usage:\n"
         "  gh-bot-token <persona>                               Print installation token\n"
         "  gh-bot-token --gh <persona> [--] <gh args...>        Run gh CLI with persona token and isolated GH_CONFIG_DIR\n"
-        "  gh-bot-token --git <persona> [--] <git args...>      Run git with persona credential helper & identity\n"
+        "  gh-bot-token --git <persona> [--] <git args...>      Run git with persona credential helper, identity & isolated GH env\n"
         "  gh-bot-token --git-credential <persona> <op>         Git credential helper (get|store|erase)\n"
         "  gh-bot-token --git-env <persona>                     Print shell-safe GIT_AUTHOR/COMMITTER exports\n"
         "  gh-bot-token --discover <app_id> <pem_path>          Discover installation_id & bot metadata\n"
