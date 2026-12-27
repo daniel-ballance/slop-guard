@@ -14,7 +14,8 @@ GIT_LOCATION = frozenset(
     {"GIT_COMMON_DIR", "GIT_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX"}
     | {"GIT_WORK_TREE", "VIRTUAL_ENV"}
 )
-TAIL_LINES = 20
+TAIL_LINES = 40
+MATCH_LINES = 3
 
 
 class ReplayError(Exception):
@@ -129,7 +130,8 @@ def replay(options: argparse.Namespace) -> bool:
             proven = False
             report(commit[:12], f"NOT PROVEN: exit {code} without the expected text", output)
         else:
-            report(commit[:12], f"fails as expected, exit {code}")
+            found = [line for line in output.splitlines() if options.expect in line]
+            report(commit[:12], f"fails as expected, exit {code}", "\n".join(found[:MATCH_LINES]))
     return proven
 
 

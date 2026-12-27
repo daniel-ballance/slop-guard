@@ -54,7 +54,7 @@ def test_a_check_that_catches_the_old_bug_is_proven(project):
     before = git(root, "status", "--short", "--branch"), git(root, "worktree", "list")
     done = replay(root, "--bad", bad, "--copy", "check.py", "--expect", "double is wrong")
     assert (done.returncode, done.stderr) == (0, "")
-    assert "fails as expected" in done.stdout
+    assert "fails as expected, exit 1\n    double is wrong\n" in done.stdout
     assert (git(root, "status", "--short", "--branch"), git(root, "worktree", "list")) == before
 
 
