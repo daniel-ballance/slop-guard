@@ -84,6 +84,7 @@ ignore = [
   "S607",
   "SLF001",
 ]
+"skills/**/scripts/*.py" = ["INP001", "S603", "S607", "T201"]
 "src/slop_guard/cli.py" = ["T201"]
 "src/slop_guard/display.py" = ["T201"]
 "src/slop_guard/git.py" = ["S603", "S607"]
