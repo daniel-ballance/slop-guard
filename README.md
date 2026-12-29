@@ -46,6 +46,7 @@ You don't need to know the name of a technique to need it.
 | A comment explaining why a hack is fine | [Comments](skills/slop-guard/references/static-analysis.md#comments) and [quarantined workarounds](skills/slop-guard/references/codebase.md#quarantine-workarounds) |
 | The same API misused again and again | [One right way](skills/slop-guard/references/codebase.md#one-right-way), then [your own rule](skills/slop-guard/references/static-analysis.md#your-own-rules) |
 | "It works" when it doesn't | [Let the agent run the real thing](skills/slop-guard/references/verification.md#let-the-agent-run-the-real-thing) |
+| A rule that holds in one place but not another | [Every route](skills/slop-guard/references/verification.md#every-route), then [one right way](skills/slop-guard/references/codebase.md#one-right-way) |
 | Bugs from inputs nobody thought of | [Property tests](skills/slop-guard/references/verification.md#property-tests) and [fuzzing](skills/slop-guard/references/verification.md#fuzzing) |
 | Bugs that need several steps to appear | [Random sequences](skills/slop-guard/references/verification.md#random-sequences) |
 | Races, retries and sync bugs | [Break it on purpose](skills/slop-guard/references/verification.md#break-it-on-purpose), then [model checking](skills/slop-guard/references/verification.md#model-checking) |

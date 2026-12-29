@@ -26,6 +26,16 @@ You choose an input and state the answer. These are fast and easy to read, and t
 
 **It misleads you when** the test repeats what the code does, replaces everything with fakes, or never checks the result. See [mutation testing](#mutation-testing).
 
+## Every route
+
+**You notice:** a safety rule holds in the main flow, but not in the side door someone added later.
+
+List every way to do the thing: the page, the API, the import, the background job. Run the same check on each one. For example, a rule that hides passwords should hold for the live request, the retry and the summary written overnight.
+
+**Worth it when** breaking the rule is serious, such as for privacy, permissions or money.
+
+**It misleads you when** a new route isn't on the list. Add [your own rule](static-analysis.md#your-own-rules) that stops new ones until they are.
+
 ## Property tests
 
 **You notice:** bugs from inputs nobody thought to try.

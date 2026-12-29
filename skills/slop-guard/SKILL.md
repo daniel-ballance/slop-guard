@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 The aim is that nobody has to make the same correction twice. There are two ways to use this skill.
 
-- **After a correction** (the default): make the last correction in this conversation stick.
+- **After a correction** (the default): make the last correction in this conversation stick. A bug report or a review comment counts too.
 - **"What am I missing?"**: look at the project and suggest techniques that would have prevented real trouble.
 
 ## The layers
@@ -26,14 +26,15 @@ The chapters say what each technique is, when to use it and how it can mislead y
 
 ## After a correction
 
-1. **Name the kind of mistake** in one sentence, wider than the one example. Say it back to the person if you are unsure. If there is no correction in the conversation, ask which one they mean.
+1. **Name the kind of mistake** in one sentence, wider than the one example. Say it back to the person if you are unsure. If you can't find a correction, ask which one they mean.
 2. **Decide whether it is worth it.** If it won't happen again, just fix it and say so.
-3. **Pick the highest layer that works**, and read its chapter. Prefer the tools the project already has. Ask before you add a dependency.
-4. **Build it.** Any failure message must say what to do instead, because the next agent will read it.
-5. **Prove it.** Run it on the code from before the fix and see it fail for the right reason. A missing import or a bad option is not a catch. Then see it pass on the fix. If nothing is fixed yet, it should find the problem as it is now. For a design change, show that the old way no longer compiles or is blocked. Guidance can't be proved like this, so say so.
-6. **Find the other cases.** Fix them if there are few. If there are many, stop new ones now, report the count and suggest how to clean up the rest.
-7. **Make sure it runs without being asked**, in the project's usual check command and in CI.
-8. **Report briefly:** the kind of mistake, the layer you chose, the proof, and what you found elsewhere.
+3. **Find the other cases before you build.** Test the ones you suspect, because reading alone misleads. They show whether you need a small fix or one shared path.
+4. **Pick the highest layer that works**, and read its chapter. Prefer the tools the project already has. Ask before you add a dependency.
+5. **Build it.** Any failure message must say what to do instead, because the next agent will read it.
+6. **Prove it.** Run it on the code from before the fix and see it fail for the right reason. A missing import, a bad option or a mistake in the test is not a catch. Then see it pass on the fix. If nothing is fixed yet, it should find the problem as it is now. For a design change, show that the old way no longer compiles or is blocked. Guidance can't be proved like this, so say so.
+7. **Clean up the other cases** if there are few. If there are many, stop new ones now, report the count and suggest how to clean up the rest.
+8. **Make sure it runs without being asked**, in the project's usual check command and in CI.
+9. **Report briefly:** the kind of mistake, the layer you chose, the proof, and what you found elsewhere.
 
 ## What am I missing?
 
