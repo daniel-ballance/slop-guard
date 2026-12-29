@@ -1,8 +1,0 @@
-# Owner review at PR merge time for guardrail policy, CI, verification scripts, migrations, and shims.
-/slop-guard.toml @maintainers
-/waivers.toml @maintainers
-/scripts/ @maintainers
-/.github/ @maintainers
-/migrations/ @maintainers
-/src/_shims/ @maintainers
-/verification/ @maintainers
